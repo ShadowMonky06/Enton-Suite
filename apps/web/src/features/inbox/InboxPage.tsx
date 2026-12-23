@@ -1,0 +1,1191 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertCircle,
+  Building2,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  Globe,
+  Handshake,
+  Inbox as InboxIcon,
+  Instagram,
+  Lock,
+  Mail,
+  MessageCircle,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Sparkles,
+  UserRound,
+  Zap,
+} from 'lucide-react';
+import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
+import { Modal } from '../../components/ui/Modal';
+import { useAuth } from '../../context/AuthContext';
+import { apiClient } from '../../lib/apiClient';
+import {
+  formatDateTime,
+  formatMoneyFromCents,
+  getInitials,
+  LIFECYCLE_META,
+  SOURCE_LABELS,
+} from '../../lib/formatters';
+import {
+  ConversationStatus,
+  InboxChannel,
+  InboxMessage,
+  LifecycleStage,
+  QuickReply,
+} from '../../types/api';
+
+const CHANNEL_META: Record<
+  InboxChannel,
+  {
+    label: string;
+    badge: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }
+> = {
+  WHATSAPP: {
+    label: 'WhatsApp',
+    badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    icon: MessageCircle,
+  },
+  EMAIL: {
+    label: 'Correo',
+    badge: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    icon: Mail,
+  },
+  INSTAGRAM: {
+    label: 'Instagram',
+    badge: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30',
+    icon: Instagram,
+  },
+  WEBCHAT: {
+    label: 'Webchat',
+    badge: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    icon: Globe,
+  },
+};
+
+function interpolateTemplate(
+  body: string,
+  contactFirstName?: string,
+  companyName?: string | null
+): string {
+  return body
+    .replace(/\{\{nombre\}\}/gi, contactFirstName || 'cliente')
+    .replace(/\{\{empresa\}\}/gi, companyName || 'tu empresa');
+}
+
+const DeliveryIcon: React.FC<{ msg: InboxMessage }> = ({ msg }) => {
+  if (msg.direction !== 'outbound') return null;
+  if (msg.delivery_status === 'failed') {
+    return (
+      <span
+        className="inline-flex items-center gap-0.5 text-rose-400"
+        title={msg.error_message || 'Error al enviar'}
+      >
+        <AlertCircle className="h-3 w-3" />
+      </span>
+    );
+  }
+  if (msg.delivery_status === 'read') {
+    return <CheckCheck className="h-3 w-3 text-sky-300" />;
+  }
+  if (msg.delivery_status === 'delivered') {
+    return <CheckCheck className="h-3 w-3 text-slate-300" />;
+  }
+  return <Check className="h-3 w-3 text-slate-300" />;
+};
+
+export const InboxPage: React.FC = () => {
+  const qc = useQueryClient();
+  const { activeTenant } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const currency = activeTenant?.currency || 'USD';
+
+  const [statusFilter, setStatusFilter] = useState<ConversationStatus | 'all'>(
+    'open'
+  );
+  const [assignedFilter, setAssignedFilter] = useState<
+    'all' | 'me' | 'unassigned'
+  >('all');
+  const [channelFilter, setChannelFilter] = useState<InboxChannel | 'ALL'>(
+    'ALL'
+  );
+  const [search, setSearch] = useState('');
+
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(
+    () => searchParams.get('conv') || null
+  );
+
+  // Composer state
+  const [composerMode, setComposerMode] = useState<'outbound' | 'internal_note'>(
+    'outbound'
+  );
+  const [draftBody, setDraftBody] = useState('');
+  const [draftSubject, setDraftSubject] = useState('');
+  const [showQuickReplies, setShowQuickReplies] = useState(false);
+
+  // Modals
+  const [newConvOpen, setNewConvOpen] = useState(false);
+  const [newContactId, setNewContactId] = useState('');
+  const [newChannel, setNewChannel] = useState<InboxChannel>('WHATSAPP');
+  const [newSubject, setNewSubject] = useState('');
+
+  const [simModalOpen, setSimModalOpen] = useState(false);
+  const [simText, setSimText] = useState('');
+
+  const [quickDealOpen, setQuickDealOpen] = useState(false);
+  const [quickDealTitle, setQuickDealTitle] = useState('');
+  const [quickDealAmount, setQuickDealAmount] = useState('');
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const { data: listData, isLoading: listLoading } = useQuery({
+    queryKey: [
+      'inbox-conversations',
+      {
+        status: statusFilter,
+        assigned: assignedFilter,
+        channel: channelFilter,
+        q: search,
+      },
+    ],
+    queryFn: () =>
+      apiClient.getConversations({
+        status: statusFilter,
+        assigned: assignedFilter,
+        channel: channelFilter,
+        q: search || undefined,
+      }),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const conversations = listData?.conversations ?? [];
+
+  // Auto-seleccionar primera conversación si no hay ninguna seleccionada
+  useEffect(() => {
+    const paramConv = searchParams.get('conv');
+    if (paramConv && paramConv !== selectedConvId) {
+      setSelectedConvId(paramConv);
+      return;
+    }
+    if (!selectedConvId && conversations.length > 0) {
+      setSelectedConvId(conversations[0].id);
+    }
+  }, [conversations, selectedConvId, searchParams]);
+
+  const { data: detail, isLoading: detailLoading } = useQuery({
+    queryKey: ['inbox-conversation', selectedConvId],
+    queryFn: () => apiClient.getConversationDetail(selectedConvId!),
+    enabled: Boolean(selectedConvId),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const { data: teamData } = useQuery({
+    queryKey: ['team-active'],
+    queryFn: () => apiClient.getTeam(false),
+  });
+
+  const { data: quickRepliesData } = useQuery({
+    queryKey: ['quick-replies'],
+    queryFn: apiClient.getQuickReplies,
+  });
+
+  const { data: contactsData } = useQuery({
+    queryKey: ['contacts-options'],
+    queryFn: () => apiClient.getContacts({ page_size: 100 }),
+    enabled: newConvOpen,
+  });
+
+  useEffect(() => {
+    if (detail?.conversation.subject) {
+      setDraftSubject(detail.conversation.subject);
+    } else {
+      setDraftSubject('');
+    }
+  }, [detail?.conversation.id, detail?.conversation.subject]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [detail?.messages.length, selectedConvId]);
+
+  const invalidateInbox = () => {
+    qc.invalidateQueries({ queryKey: ['inbox-conversations'] });
+    qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+    qc.invalidateQueries({ queryKey: ['inbox-unread-count'] });
+  };
+
+  const sendMutation = useMutation({
+    mutationFn: () =>
+      apiClient.sendMessage(selectedConvId!, {
+        body: draftBody,
+        direction: composerMode,
+        subject:
+          detail?.conversation.channel === 'EMAIL' && draftSubject.trim()
+            ? draftSubject.trim()
+            : null,
+      }),
+    onSuccess: () => {
+      setDraftBody('');
+      setShowQuickReplies(false);
+      invalidateInbox();
+    },
+  });
+
+  const patchConvMutation = useMutation({
+    mutationFn: (patch: Parameters<typeof apiClient.patchConversation>[1]) =>
+      apiClient.patchConversation(selectedConvId!, patch),
+    onSuccess: invalidateInbox,
+  });
+
+  const openConvMutation = useMutation({
+    mutationFn: () =>
+      apiClient.openConversation({
+        contact_id: newContactId,
+        channel: newChannel,
+        subject: newChannel === 'EMAIL' ? newSubject || 'Seguimiento' : null,
+      }),
+    onSuccess: (res) => {
+      setNewConvOpen(false);
+      setNewContactId('');
+      setNewSubject('');
+      setSelectedConvId(res.id);
+      setSearchParams({ conv: res.id });
+      qc.invalidateQueries({ queryKey: ['inbox-conversations'] });
+    },
+  });
+
+  const simulateMutation = useMutation({
+    mutationFn: () => apiClient.simulateInboundMessage(selectedConvId!, simText),
+    onSuccess: () => {
+      setSimModalOpen(false);
+      setSimText('');
+      invalidateInbox();
+    },
+  });
+
+  const moveDealMutation = useMutation({
+    mutationFn: ({ dealId, stageId }: { dealId: string; stageId: string }) =>
+      apiClient.moveDeal(dealId, { stage_id: stageId, position: 0 }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    },
+  });
+
+  const updateLifecycleMutation = useMutation({
+    mutationFn: ({
+      contactId,
+      stage,
+    }: {
+      contactId: string;
+      stage: LifecycleStage;
+    }) => apiClient.patchContact(contactId, { lifecycle_stage: stage }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+      qc.invalidateQueries({ queryKey: ['contacts'] });
+    },
+  });
+
+  const createQuickDealMutation = useMutation({
+    mutationFn: () =>
+      apiClient.createDeal({
+        title: quickDealTitle,
+        primary_contact_id: detail!.crm_context.contact.id,
+        company_id: detail!.crm_context.contact.company_id ?? null,
+        amount_cents: Math.round((Number(quickDealAmount) || 0) * 100),
+        source: detail!.crm_context.contact.source,
+      }),
+    onSuccess: () => {
+      setQuickDealOpen(false);
+      setQuickDealTitle('');
+      setQuickDealAmount('');
+      qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    },
+  });
+
+  const activeConv = detail?.conversation ?? null;
+  const activeChannelMeta = activeConv
+    ? CHANNEL_META[activeConv.channel]
+    : null;
+  const quickReplies = (quickRepliesData?.quick_replies ?? []).filter(
+    (qr) =>
+      !activeConv || qr.channel === 'ALL' || qr.channel === activeConv.channel
+  );
+
+  const handlePickQuickReply = (qr: QuickReply) => {
+    const interpolated = interpolateTemplate(
+      qr.body,
+      detail?.crm_context.contact.first_name,
+      detail?.crm_context.company?.name
+    );
+    setDraftBody(interpolated);
+    setShowQuickReplies(false);
+  };
+
+  const handleSelectConversation = (id: string) => {
+    setSelectedConvId(id);
+    setSearchParams({ conv: id });
+  };
+
+  return (
+    <div className="h-[calc(100vh-5.5rem)] flex flex-col gap-3">
+      {/* Cabecera compacta */}
+      <div className="flex items-center justify-between gap-3 flex-wrap shrink-0">
+        <div>
+          <h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+            Bandeja de Entrada Omnicanal
+            {(listData?.unread_total ?? 0) > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                {listData?.unread_total} sin leer
+              </span>
+            )}
+          </h1>
+          <p className="text-xs text-slate-400">
+            Responde a leads B2C (WhatsApp/Instagram/Webchat) y B2B (Correo/WhatsApp) sin salir del CRM.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link
+            to="/settings/channels"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
+            title="Configurar conexión oficial de Meta WhatsApp Cloud API (Mockup)"
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            Meta WhatsApp (Mockup)
+          </Link>
+          <button
+            type="button"
+            onClick={() => setNewConvOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+          >
+            <Plus className="h-4 w-4" />
+            Nueva conversación
+          </button>
+        </div>
+      </div>
+
+      {/* Layout 3 Columnas */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
+        {/* COLUMNA 1: Lista de conversaciones */}
+        <div className="lg:col-span-3 flex flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden">
+          <div className="p-3 border-b border-slate-800 space-y-2.5">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar chat, teléfono, empresa..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            {/* Tabs estado */}
+            <div className="grid grid-cols-3 gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              {(
+                [
+                  { id: 'open', label: 'Abiertas' },
+                  { id: 'pending', label: 'Pend.' },
+                  { id: 'resolved', label: 'Resueltas' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                    statusFilter === tab.id
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Filtros asignación + canal */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={assignedFilter}
+                onChange={(e) =>
+                  setAssignedFilter(
+                    e.target.value as 'all' | 'me' | 'unassigned'
+                  )
+                }
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300"
+              >
+                <option value="all">Todo el equipo</option>
+                <option value="me">Mis chats</option>
+                <option value="unassigned">Sin asignar</option>
+              </select>
+              <select
+                value={channelFilter}
+                onChange={(e) =>
+                  setChannelFilter(e.target.value as InboxChannel | 'ALL')
+                }
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300"
+              >
+                <option value="ALL">Todos canales</option>
+                <option value="WHATSAPP">WhatsApp</option>
+                <option value="EMAIL">Correo</option>
+                <option value="INSTAGRAM">Instagram</option>
+                <option value="WEBCHAT">Webchat</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
+            {listLoading ? (
+              <p className="p-6 text-center text-xs text-slate-500">
+                Cargando chats...
+              </p>
+            ) : conversations.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                <InboxIcon className="h-6 w-6 mx-auto mb-2 opacity-50" />
+                Sin conversaciones en esta vista.
+              </div>
+            ) : (
+              conversations.map((cv) => {
+                const isSelected = cv.id === selectedConvId;
+                const chMeta = CHANNEL_META[cv.channel];
+                const ChIcon = chMeta.icon;
+                return (
+                  <button
+                    key={cv.id}
+                    type="button"
+                    onClick={() => handleSelectConversation(cv.id)}
+                    className={`w-full p-3 text-left transition-colors flex items-start gap-2.5 ${
+                      isSelected
+                        ? 'bg-indigo-500/15 border-l-2 border-l-indigo-500'
+                        : 'hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="h-9 w-9 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-xs font-semibold text-slate-200 shrink-0">
+                      {getInitials(cv.contact_name)}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <p className="text-xs font-semibold text-slate-100 truncate">
+                          {cv.contact_name}
+                        </p>
+                        {cv.unread_count > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white leading-none shrink-0">
+                            {cv.unread_count}
+                          </span>
+                        )}
+                      </div>
+                      {cv.company_name && (
+                        <p className="text-[10px] text-indigo-300 truncate">
+                          {cv.company_name}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {cv.last_message_preview || 'Sin mensajes'}
+                      </p>
+                      <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${chMeta.badge}`}
+                        >
+                          <ChIcon className="h-2.5 w-2.5" />
+                          {chMeta.label}
+                        </span>
+                        <span className="truncate">
+                          {formatDateTime(cv.last_message_at)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* COLUMNA 2: Hilo de conversación + Compositor */}
+        <div className="lg:col-span-6 flex flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden">
+          {!selectedConvId ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-slate-500 p-6 text-center">
+              <InboxIcon className="h-10 w-10 mb-3 opacity-40" />
+              <p className="text-sm font-medium text-slate-300">
+                Selecciona una conversación
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                O inicia un nuevo chat con cualquier contacto desde el botón superior.
+              </p>
+            </div>
+          ) : detailLoading || !detail || !activeConv ? (
+            <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+              Cargando hilo de mensajes...
+            </div>
+          ) : (
+            <>
+              {/* Header hilo */}
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap bg-slate-950/50">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-sm font-semibold text-slate-100 truncate">
+                      {detail.crm_context.contact.first_name}{' '}
+                      {detail.crm_context.contact.last_name}
+                    </h2>
+                    {activeChannelMeta && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${activeChannelMeta.badge}`}
+                      >
+                        <activeChannelMeta.icon className="h-3 w-3" />
+                        {activeChannelMeta.label}
+                      </span>
+                    )}
+                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400 border border-slate-700">
+                      {detail.channel_status.status === 'connected'
+                        ? 'En vivo'
+                        : 'Modo Sandbox'}
+                    </span>
+                  </div>
+                  {activeConv.subject && (
+                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                      Asunto: {activeConv.subject}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={activeConv.assigned_to_user_id ?? ''}
+                    onChange={(e) =>
+                      patchConvMutation.mutate({
+                        assigned_to_user_id: e.target.value || null,
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                    title="Asignar asesor"
+                  >
+                    <option value="">Sin asignar</option>
+                    {(teamData?.members ?? []).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchConvMutation.mutate({
+                        status:
+                          activeConv.status === 'resolved' ? 'open' : 'resolved',
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                      activeConv.status === 'resolved'
+                        ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                    }`}
+                  >
+                    {activeConv.status === 'resolved' ? (
+                      <>
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reabrir
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Resolver
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Mensajes */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-950/35">
+                {detail.messages.map((m) => {
+                  if (m.direction === 'internal_note') {
+                    return (
+                      <div
+                        key={m.id}
+                        className="mx-auto max-w-[85%] p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-amber-400/90 mb-1">
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Lock className="h-3 w-3" />
+                            Nota interna · {m.sender_user_name || 'Equipo'}
+                          </span>
+                          <span>{formatDateTime(m.created_at)}</span>
+                        </div>
+                        <p className="whitespace-pre-wrap leading-relaxed">
+                          {m.body}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  const isOutbound = m.direction === 'outbound';
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${
+                        isOutbound ? 'items-end' : 'items-start'
+                      }`}
+                    >
+                      <div
+                        className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed shadow-sm ${
+                          isOutbound
+                            ? 'bg-indigo-600 text-white rounded-br-sm'
+                            : 'bg-slate-800/90 text-slate-100 border border-slate-700/80 rounded-bl-sm'
+                        }`}
+                      >
+                        {m.subject && activeConv.channel === 'EMAIL' && (
+                          <p className="text-[10px] font-semibold opacity-80 mb-1 pb-1 border-b border-white/15">
+                            {m.subject}
+                          </p>
+                        )}
+                        <p className="whitespace-pre-wrap">{m.body}</p>
+                        {m.delivery_status === 'failed' && m.error_message && (
+                          <p className="mt-1.5 text-[10px] text-rose-200 bg-rose-950/60 px-2 py-1 rounded">
+                            Error de envío: {m.error_message}
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 px-1">
+                        <span>
+                          {isOutbound
+                            ? m.sender_user_name || 'Asesor'
+                            : detail.crm_context.contact.first_name}
+                        </span>
+                        <span>·</span>
+                        <span>{formatDateTime(m.created_at)}</span>
+                        <DeliveryIcon msg={m} />
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Compositor de respuesta */}
+              <div className="p-3 border-t border-slate-800 bg-slate-900/90 relative">
+                {showQuickReplies && (
+                  <div className="absolute bottom-full left-3 right-3 mb-2 rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2 max-h-56 overflow-y-auto z-20">
+                    <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Respuestas rápidas (clic para insertar)
+                    </p>
+                    {quickReplies.length === 0 ? (
+                      <p className="px-2 py-3 text-xs text-slate-500">
+                        Sin plantillas creadas aún. Configúralas en Configuración → Canales.
+                      </p>
+                    ) : (
+                      quickReplies.map((qr) => (
+                        <button
+                          key={qr.id}
+                          type="button"
+                          onClick={() => handlePickQuickReply(qr)}
+                          className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-slate-800 transition-colors"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-indigo-300">
+                              /{qr.shortcut}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              {qr.title}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {qr.body}
+                          </p>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                  <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('outbound')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        composerMode === 'outbound'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Responder al lead
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('internal_note')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        composerMode === 'internal_note'
+                          ? 'bg-amber-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Lock className="h-3 w-3" />
+                      Nota interna
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickReplies((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700"
+                    >
+                      <Zap className="h-3 w-3 text-amber-400" />
+                      Respuestas rápidas
+                    </button>
+                    {detail.channel_status.status !== 'connected' && (
+                      <button
+                        type="button"
+                        onClick={() => setSimModalOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-[11px] text-slate-400 hover:text-slate-200 border border-slate-800"
+                        title="Simular mensaje entrante del lead en modo Sandbox"
+                      >
+                        <Sparkles className="h-3 w-3 text-indigo-400" />
+                        Simular lead
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {activeConv.channel === 'EMAIL' &&
+                  composerMode === 'outbound' && (
+                    <input
+                      value={draftSubject}
+                      onChange={(e) => setDraftSubject(e.target.value)}
+                      placeholder="Asunto del correo..."
+                      className="w-full mb-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500"
+                    />
+                  )}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!draftBody.trim()) return;
+                    sendMutation.mutate();
+                  }}
+                  className="flex items-end gap-2"
+                >
+                  <textarea
+                    rows={2}
+                    value={draftBody}
+                    onChange={(e) => setDraftBody(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (draftBody.trim()) sendMutation.mutate();
+                      }
+                    }}
+                    placeholder={
+                      composerMode === 'internal_note'
+                        ? 'Escribe una nota interna solo visible para tu equipo...'
+                        : `Escribe tu respuesta por ${activeChannelMeta?.label}... (Enter para enviar)`
+                    }
+                    className={`flex-1 px-3 py-2 rounded-xl border text-xs resize-none focus:outline-none ${
+                      composerMode === 'internal_note'
+                        ? 'bg-amber-500/5 border-amber-500/30 text-amber-100 placeholder:text-amber-200/40 focus:border-amber-400'
+                        : 'bg-slate-950 border-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-indigo-500'
+                    }`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendMutation.isPending || !draftBody.trim()}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                      composerMode === 'internal_note'
+                        ? 'bg-amber-600 hover:bg-amber-500'
+                        : 'bg-indigo-600 hover:bg-indigo-500'
+                    }`}
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    Enviar
+                  </button>
+                </form>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* COLUMNA 3: Panel lateral Contexto CRM en vivo */}
+        <div className="lg:col-span-3 flex flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-y-auto p-4 space-y-4">
+          {!detail ? (
+            <p className="text-xs text-slate-500 text-center py-8">
+              Contexto CRM del lead seleccionado.
+            </p>
+          ) : (
+            <>
+              {/* Ficha Contacto */}
+              <div className="space-y-2.5 pb-4 border-b border-slate-800">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <Link
+                      to={`/contacts/${detail.crm_context.contact.id}`}
+                      className="text-sm font-bold text-slate-100 hover:text-indigo-400 flex items-center gap-1.5"
+                    >
+                      <UserRound className="h-4 w-4 text-sky-400 shrink-0" />
+                      <span className="truncate">
+                        {detail.crm_context.contact.first_name}{' '}
+                        {detail.crm_context.contact.last_name}
+                      </span>
+                    </Link>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Origen: {SOURCE_LABELS[detail.crm_context.contact.source]}
+                    </p>
+                  </div>
+                  <select
+                    value={detail.crm_context.contact.lifecycle_stage}
+                    onChange={(e) =>
+                      updateLifecycleMutation.mutate({
+                        contactId: detail.crm_context.contact.id,
+                        stage: e.target.value as LifecycleStage,
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-transparent cursor-pointer ${
+                      LIFECYCLE_META[detail.crm_context.contact.lifecycle_stage]
+                        .className
+                    }`}
+                  >
+                    <option value="lead" className="bg-slate-900 text-slate-100">
+                      Lead
+                    </option>
+                    <option
+                      value="qualified"
+                      className="bg-slate-900 text-slate-100"
+                    >
+                      Calificado
+                    </option>
+                    <option
+                      value="customer"
+                      className="bg-slate-900 text-slate-100"
+                    >
+                      Cliente
+                    </option>
+                    <option
+                      value="inactive"
+                      className="bg-slate-900 text-slate-100"
+                    >
+                      Inactivo
+                    </option>
+                  </select>
+                </div>
+
+                {detail.crm_context.contact.interest && (
+                  <p className="text-xs text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 rounded-xl px-2.5 py-2">
+                    Interés: {detail.crm_context.contact.interest}
+                  </p>
+                )}
+
+                <div className="space-y-1 text-xs text-slate-300">
+                  {detail.crm_context.contact.phone && (
+                    <p className="truncate">
+                      Tel: {detail.crm_context.contact.phone}
+                    </p>
+                  )}
+                  {detail.crm_context.contact.email && (
+                    <p className="truncate">
+                      Email: {detail.crm_context.contact.email}
+                    </p>
+                  )}
+                  {detail.crm_context.contact.city && (
+                    <p className="text-slate-400">
+                      Ciudad: {detail.crm_context.contact.city}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <CustomFieldsSection
+                entityType="contact"
+                entityId={detail.crm_context.contact.id}
+                initialValues={detail.crm_context.contact.custom_fields}
+                invalidateKeys={[['inbox-detail', selectedConvId]]}
+              />
+
+              {/* Empresa asociada (B2B / Híbrido) */}
+              {detail.crm_context.company && (
+                <div className="pb-4 border-b border-slate-800">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                    Empresa (B2B)
+                  </p>
+                  <Link
+                    to={`/companies/${detail.crm_context.company.id}`}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-indigo-500/40"
+                  >
+                    <Building2 className="h-4 w-4 text-indigo-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-100 truncate">
+                        {detail.crm_context.company.name}
+                      </p>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {detail.crm_context.company.industry}
+                      </p>
+                    </div>
+                  </Link>
+                </div>
+              )}
+
+              {/* Oportunidades con cambio rápido de etapa */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Oportunidades ({detail.crm_context.deals.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickDealTitle(
+                        detail.crm_context.contact.interest
+                          ? `Venta: ${detail.crm_context.contact.interest}`
+                          : ''
+                      );
+                      setQuickDealOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:underline"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Crear
+                  </button>
+                </div>
+
+                {detail.crm_context.deals.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Sin oportunidades activas todavía.
+                  </p>
+                ) : (
+                  detail.crm_context.deals.map((dl) => (
+                    <div
+                      key={dl.id}
+                      className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <Link
+                          to={`/deals/${dl.id}`}
+                          className="text-xs font-semibold text-slate-100 hover:text-indigo-400 flex items-center gap-1.5 leading-snug"
+                        >
+                          <Handshake className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                          <span className="line-clamp-2">{dl.title}</span>
+                        </Link>
+                      </div>
+                      <p className="text-xs font-bold text-emerald-400">
+                        {formatMoneyFromCents(dl.amount_cents, dl.currency)}
+                      </p>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-1">
+                          Mover etapa desde el chat:
+                        </label>
+                        <select
+                          value={dl.stage_id}
+                          onChange={(e) =>
+                            moveDealMutation.mutate({
+                              dealId: dl.id,
+                              stageId: e.target.value,
+                            })
+                          }
+                          className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-100"
+                        >
+                          {detail.crm_context.stages.map((stg) => (
+                            <option key={stg.id} value={stg.id}>
+                              {stg.name} ({stg.probability_pct}%)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Modal Iniciar Conversación */}
+      <Modal
+        open={newConvOpen}
+        onClose={() => setNewConvOpen(false)}
+        title="Iniciar nueva conversación"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newContactId) return;
+            openConvMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Contacto / Lead *
+            </label>
+            <select
+              required
+              value={newContactId}
+              onChange={(e) => setNewContactId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            >
+              <option value="">Seleccionar contacto...</option>
+              {(contactsData?.contacts ?? []).map((ct) => (
+                <option key={ct.id} value={ct.id}>
+                  {ct.first_name} {ct.last_name}{' '}
+                  {ct.phone ? `(${ct.phone})` : ct.email ? `(${ct.email})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Canal</label>
+            <select
+              value={newChannel}
+              onChange={(e) => setNewChannel(e.target.value as InboxChannel)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            >
+              <option value="WHATSAPP">WhatsApp</option>
+              <option value="EMAIL">Correo Electrónico</option>
+              <option value="INSTAGRAM">Instagram DM</option>
+              <option value="WEBCHAT">Webchat</option>
+            </select>
+          </div>
+          {newChannel === 'EMAIL' && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Asunto</label>
+              <input
+                value={newSubject}
+                onChange={(e) => setNewSubject(e.target.value)}
+                placeholder="Ej. Propuesta comercial / Seguimiento"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setNewConvOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={openConvMutation.isPending}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              Abrir chat
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Simular mensaje entrante (Sandbox) */}
+      <Modal
+        open={simModalOpen}
+        onClose={() => setSimModalOpen(false)}
+        title="Simular mensaje entrante del lead (Sandbox)"
+        subtitle="Prueba el flujo completo de entrada, contador de no leídos y respuesta sin credenciales externas."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!simText.trim()) return;
+            simulateMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          <textarea
+            required
+            rows={3}
+            value={simText}
+            onChange={(e) => setSimText(e.target.value)}
+            placeholder="Ej. Hola, sí me interesa! ¿Me pasas el número de cuenta para transferir?"
+            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSimModalOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={simulateMutation.isPending}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              Inyectar mensaje entrante
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Crear Oportunidad rápida desde Inbox */}
+      <Modal
+        open={quickDealOpen}
+        onClose={() => setQuickDealOpen(false)}
+        title="Crear oportunidad desde el chat"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createQuickDealMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Título / Producto o servicio *
+            </label>
+            <input
+              required
+              value={quickDealTitle}
+              onChange={(e) => setQuickDealTitle(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Monto ({currency})
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={quickDealAmount}
+              onChange={(e) => setQuickDealAmount(e.target.value)}
+              placeholder="150"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setQuickDealOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={createQuickDealMutation.isPending}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              Guardar oportunidad
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+

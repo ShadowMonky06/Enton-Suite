@@ -1,0 +1,167 @@
+import { Hono } from 'hono';
+import {
+  requireAuth,
+  requireTenantContext,
+} from '../../middleware/auth.middleware';
+import { AppEnv } from '../../types/env';
+
+export const dashboardRoutes = new Hono<AppEnv>();
+
+dashboardRoutes.use('*', requireAuth, requireTenantContext);
+
+dashboardRoutes.get('/summary', async (c) => {
+  const tenantId = c.get('tenantId');
+  const now = new Date();
+  const todayPrefix = now.toISOString().slice(0, 10);
+  const monthPrefix = now.toISOString().slice(0, 7); // YYYY-MM
+
+  const [
+    tenantRow,
+    kpisRow,
+    wonMonthRow,
+    tasksRow,
+    countsRow,
+    funnelRes,
+    upcomingTasksRes,
+    recentDealsRes,
+  ] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT id, name, currency, business_model FROM tenants WHERE id = ?'
+    )
+      .bind(tenantId)
+      .first<{
+        id: string;
+        name: string;
+        currency: string;
+        business_model: 'B2C' | 'B2B' | 'HYBRID';
+      }>(),
+    c.env.DB.prepare(
+      `SELECT
+         COUNT(CASE WHEN d.status = 'open' THEN 1 END) AS open_deals_count,
+         COALESCE(SUM(CASE WHEN d.status = 'open' THEN d.amount_cents ELSE 0 END), 0) AS open_pipeline_cents,
+         COALESCE(SUM(CASE WHEN d.status = 'open' THEN CAST(ROUND(d.amount_cents * ps.probability_pct / 100.0) AS INTEGER) ELSE 0 END), 0) AS weighted_forecast_cents,
+         COUNT(CASE WHEN d.status = 'won' THEN 1 END) AS total_won_count,
+         COUNT(CASE WHEN d.status = 'lost' THEN 1 END) AS total_lost_count
+       FROM deals d
+       JOIN pipeline_stages ps ON ps.id = d.stage_id AND ps.tenant_id = d.tenant_id
+       WHERE d.tenant_id = ? AND d.deleted_at IS NULL`
+    )
+      .bind(tenantId)
+      .first<{
+        open_deals_count: number;
+        open_pipeline_cents: number;
+        weighted_forecast_cents: number;
+        total_won_count: number;
+        total_lost_count: number;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT
+         COUNT(*) AS won_month_count,
+         COALESCE(SUM(amount_cents), 0) AS won_month_cents
+       FROM deals
+       WHERE tenant_id = ? AND deleted_at IS NULL AND status = 'won'
+         AND substr(COALESCE(closed_at, updated_at), 1, 7) = ?`
+    )
+      .bind(tenantId, monthPrefix)
+      .first<{ won_month_count: number; won_month_cents: number }>(),
+    c.env.DB.prepare(
+      `SELECT
+         COUNT(CASE WHEN completed_at IS NULL AND due_at IS NOT NULL AND substr(due_at, 1, 10) < ? THEN 1 END) AS overdue_tasks_count,
+         COUNT(CASE WHEN completed_at IS NULL AND due_at IS NOT NULL AND substr(due_at, 1, 10) = ? THEN 1 END) AS today_tasks_count,
+         COUNT(CASE WHEN completed_at IS NULL THEN 1 END) AS total_pending_tasks_count
+       FROM activities
+       WHERE tenant_id = ? AND type = 'task'`
+    )
+      .bind(todayPrefix, todayPrefix, tenantId)
+      .first<{
+        overdue_tasks_count: number;
+        today_tasks_count: number;
+        total_pending_tasks_count: number;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM companies WHERE tenant_id = ? AND deleted_at IS NULL) AS companies_count,
+         (SELECT COUNT(*) FROM contacts WHERE tenant_id = ? AND deleted_at IS NULL) AS contacts_count`
+    )
+      .bind(tenantId, tenantId)
+      .first<{ companies_count: number; contacts_count: number }>(),
+    c.env.DB.prepare(
+      `SELECT ps.id AS stage_id,
+              ps.name AS stage_name,
+              ps.color,
+              ps.position,
+              ps.stage_type,
+              ps.probability_pct,
+              COUNT(d.id) AS deals_count,
+              COALESCE(SUM(d.amount_cents), 0) AS amount_cents
+       FROM pipeline_stages ps
+       JOIN pipelines p ON p.id = ps.pipeline_id AND p.tenant_id = ps.tenant_id
+       LEFT JOIN deals d ON d.stage_id = ps.id AND d.tenant_id = ps.tenant_id AND d.deleted_at IS NULL
+       WHERE ps.tenant_id = ? AND p.is_default = 1
+       GROUP BY ps.id, ps.name, ps.color, ps.position, ps.stage_type, ps.probability_pct
+       ORDER BY ps.position ASC`
+    )
+      .bind(tenantId)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT a.id, a.title, a.due_at, a.priority, a.company_id, a.contact_id, a.deal_id,
+              cp.name AS company_name,
+              TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
+              d.title AS deal_title, u.name AS assigned_to_name
+       FROM activities a
+       LEFT JOIN companies cp ON cp.id = a.company_id AND cp.tenant_id = a.tenant_id
+       LEFT JOIN contacts ct ON ct.id = a.contact_id AND ct.tenant_id = a.tenant_id
+       LEFT JOIN deals d ON d.id = a.deal_id AND d.tenant_id = a.tenant_id
+       LEFT JOIN users u ON u.id = a.assigned_to_user_id
+       WHERE a.tenant_id = ? AND a.type = 'task' AND a.completed_at IS NULL
+       ORDER BY COALESCE(a.due_at, '9999-12-31') ASC
+       LIMIT 6`
+    )
+      .bind(tenantId)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT d.id, d.title, d.amount_cents, d.currency, d.status, d.expected_close_date, d.updated_at,
+              ps.name AS stage_name, ps.color AS stage_color,
+              cp.name AS company_name,
+              TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS primary_contact_name,
+              u.name AS owner_name
+       FROM deals d
+       JOIN pipeline_stages ps ON ps.id = d.stage_id AND ps.tenant_id = d.tenant_id
+       LEFT JOIN companies cp ON cp.id = d.company_id AND cp.tenant_id = d.tenant_id
+       LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
+       LEFT JOIN users u ON u.id = d.owner_id
+       WHERE d.tenant_id = ? AND d.deleted_at IS NULL
+       ORDER BY d.updated_at DESC
+       LIMIT 6`
+    )
+      .bind(tenantId)
+      .all(),
+  ]);
+
+  const totalWon = Number(kpisRow?.total_won_count ?? 0);
+  const totalLost = Number(kpisRow?.total_lost_count ?? 0);
+  const totalClosed = totalWon + totalLost;
+  const winRatePct =
+    totalClosed > 0 ? Math.round((totalWon / totalClosed) * 1000) / 10 : 0;
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'USD',
+    business_model: tenantRow?.business_model ?? 'B2C',
+    kpis: {
+      open_deals_count: Number(kpisRow?.open_deals_count ?? 0),
+      open_pipeline_cents: Number(kpisRow?.open_pipeline_cents ?? 0),
+      weighted_forecast_cents: Number(kpisRow?.weighted_forecast_cents ?? 0),
+      won_month_count: Number(wonMonthRow?.won_month_count ?? 0),
+      won_month_cents: Number(wonMonthRow?.won_month_cents ?? 0),
+      win_rate_pct: winRatePct,
+      overdue_tasks_count: Number(tasksRow?.overdue_tasks_count ?? 0),
+      today_tasks_count: Number(tasksRow?.today_tasks_count ?? 0),
+      total_pending_tasks_count: Number(tasksRow?.total_pending_tasks_count ?? 0),
+      companies_count: Number(countsRow?.companies_count ?? 0),
+      contacts_count: Number(countsRow?.contacts_count ?? 0),
+    },
+    funnel: funnelRes.results,
+    upcoming_tasks: upcomingTasksRes.results,
+    recent_deals: recentDealsRes.results,
+  });
+});

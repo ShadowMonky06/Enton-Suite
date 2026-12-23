@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "enton-suite-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "vars": {
+    "APP_ENV": "production",
+    "CORS_ORIGINS": "https://entonsuite.monniagency.com,https://monniagency.com"
+  },
+  "routes": [
+    {
+      "pattern": "api-entonsuite.monniagency.com",
+      "custom_domain": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "enton-suite-db",
+      "database_id": "c5dd54b0-adad-4fee-86c2-7773d00b48f7",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

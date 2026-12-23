@@ -1,0 +1,1414 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Building2,
+  CalendarDays,
+  Check,
+  CheckSquare,
+  ChevronRight,
+  ChevronsUpDown,
+  DollarSign,
+  Inbox,
+  Kanban,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  LayoutGrid,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  Package,
+  PieChart,
+  Puzzle,
+  Search,
+  Settings,
+  Sliders,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Target,
+  TrendingUp,
+  Users,
+  Webhook,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
+import { apiClient } from '../../lib/apiClient';
+import { getTenantEnabledModules } from '../../lib/modules';
+import { CrmModuleId, Tenant } from '../../types/api';
+import { TenantModulesModal } from '../../features/agency/TenantModulesModal';
+import {
+  DEFAULT_ENTON_CRM_BRAND,
+  tenantToActiveBrand,
+} from '../auth/DynamicBrandBackdrop';
+import { EntonLogo } from '../common/EntonLogo';
+import { ChangePasswordForm } from '../security/ChangePasswordForm';
+import { Modal } from '../ui/Modal';
+import { GlobalSearchModal } from './GlobalSearchModal';
+
+export const NAV_ITEMS: Array<{
+  id: CrmModuleId;
+  to: string;
+  label: string;
+  mobileLabel: string;
+  subtitle: string;
+  shortcut?: string;
+  group: 'core' | 'addon' | 'extension';
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  {
+    id: 'dashboard',
+    to: '/',
+    label: 'Resumen',
+    mobileLabel: 'Resumen',
+    subtitle: 'Metas y estado del día',
+    shortcut: 'D',
+    group: 'core',
+    icon: LayoutDashboard,
+  },
+  {
+    id: 'inbox',
+    to: '/inbox',
+    label: 'Bandeja',
+    mobileLabel: 'Bandeja',
+    subtitle: 'WhatsApp, IG y web',
+    shortcut: 'I',
+    group: 'core',
+    icon: Inbox,
+  },
+  {
+    id: 'pipeline',
+    to: '/pipeline',
+    label: 'Embudo de Ventas',
+    mobileLabel: 'Embudo',
+    subtitle: 'Oportunidades y cierres',
+    shortcut: 'P',
+    group: 'core',
+    icon: Kanban,
+  },
+  {
+    id: 'contacts',
+    to: '/contacts',
+    label: 'Contactos',
+    mobileLabel: 'Contactos',
+    subtitle: 'Leads y clientes',
+    shortcut: 'C',
+    group: 'core',
+    icon: Users,
+  },
+  {
+    id: 'reports',
+    to: '/reports',
+    label: 'Reportes',
+    mobileLabel: 'Reportes',
+    subtitle: 'Diario y operacional',
+    shortcut: 'R',
+    group: 'core',
+    icon: BarChart3,
+  },
+  {
+    id: 'tasks',
+    to: '/tasks',
+    label: 'Tareas',
+    mobileLabel: 'Tareas',
+    subtitle: 'Seguimiento comercial',
+    shortcut: 'T',
+    group: 'core',
+    icon: CheckSquare,
+  },
+  {
+    id: 'profitability',
+    to: '/profitability',
+    label: 'Rentabilidad',
+    mobileLabel: 'Margen',
+    subtitle: 'Costos y utilidad neta',
+    group: 'addon',
+    icon: PieChart,
+  },
+  {
+    id: 'appointments',
+    to: '/appointments',
+    label: 'Agenda y Citas',
+    mobileLabel: 'Agenda',
+    subtitle: 'Calendario y reservas',
+    shortcut: 'A',
+    group: 'addon',
+    icon: CalendarDays,
+  },
+  {
+    id: 'catalog',
+    to: '/catalog',
+    label: 'Productos',
+    mobileLabel: 'Catálogo',
+    subtitle: 'Cotizaciones y abonos',
+    group: 'addon',
+    icon: Package,
+  },
+  {
+    id: 'companies',
+    to: '/companies',
+    label: 'Empresas',
+    mobileLabel: 'Empresas',
+    subtitle: 'Cuentas corporativas',
+    group: 'addon',
+    icon: Building2,
+  },
+  {
+    id: 'growth',
+    to: '/growth/overview',
+    label: 'EntonGrowth',
+    mobileLabel: 'Growth',
+    subtitle: 'Pauta, CAPI y rentabilidad',
+    shortcut: 'G',
+    group: 'extension',
+    icon: TrendingUp,
+  },
+  {
+    id: 'settings',
+    to: '/settings/pipeline',
+    label: 'Configuración',
+    mobileLabel: 'Config',
+    subtitle: 'Equipo, reglas y canales',
+    group: 'core',
+    icon: Settings,
+  },
+];
+
+/**
+ * Menú contextual dedicado para la extensión EntonGrowth
+ * (reemplaza el sidebar principal al entrar, con botón "← Volver a Enton Suite").
+ */
+export const ENTON_GROWTH_MENU_ITEMS = [
+  {
+    id: 'overview',
+    to: '/growth/overview',
+    label: 'Resumen y Metas',
+    mobileLabel: 'Resumen',
+    subtitle: 'Objetivos del mes',
+    icon: Target,
+  },
+  {
+    id: 'capi',
+    to: '/growth/capi',
+    label: 'Visitas y Medición',
+    mobileLabel: 'CAPI',
+    subtitle: 'CAPI y calidad EMQ',
+    icon: Activity,
+  },
+  {
+    id: 'creatives',
+    to: '/growth/creatives',
+    label: 'Anuncios y Videos',
+    mobileLabel: 'Anuncios',
+    subtitle: 'Resultados y notas',
+    icon: Layers,
+  },
+  {
+    id: 'profitability',
+    to: '/growth/profitability',
+    label: 'Ganancias por Producto',
+    mobileLabel: 'Ganancias',
+    subtitle: 'Costos y recompra LTA',
+    icon: DollarSign,
+  },
+  {
+    id: 'recommendations',
+    to: '/growth/recommendations',
+    label: 'Acciones Sugeridas',
+    mobileLabel: 'Acciones',
+    subtitle: 'Prioridades P1 → P4',
+    icon: Sparkles,
+  },
+  {
+    id: 'settings',
+    to: '/growth/settings',
+    label: 'Comisiones y Metas',
+    mobileLabel: 'Metas',
+    subtitle: 'Tarifas y objetivos',
+    icon: Sliders,
+  },
+] as const;
+
+/**
+ * Menú contextual dedicado para Configuración
+ * (patrón Linear / Stripe: reemplaza el sidebar principal y permite retroceder).
+ */
+export const SETTINGS_MENU_ITEMS = [
+  {
+    id: 'pipeline',
+    to: '/settings/pipeline',
+    label: 'Embudo y Etiquetas',
+    mobileLabel: 'Embudo',
+    subtitle: 'Etapas, rotting y etiquetas',
+    icon: Sliders,
+  },
+  {
+    id: 'team',
+    to: '/settings/team',
+    label: 'Equipo y Privacidad',
+    mobileLabel: 'Equipo',
+    subtitle: 'Asesores y anti-fuga',
+    icon: Users,
+  },
+  {
+    id: 'fields',
+    to: '/settings/fields',
+    label: 'Campos del Rubro',
+    mobileLabel: 'Campos',
+    subtitle: 'Atributos a medida',
+    icon: SlidersHorizontal,
+  },
+  {
+    id: 'channels',
+    to: '/settings/channels',
+    label: 'Canales y Meta WhatsApp',
+    mobileLabel: 'Canales',
+    subtitle: 'Inbox, Meta y atajos /',
+    icon: MessageSquare,
+  },
+  {
+    id: 'webhooks',
+    to: '/settings/webhooks',
+    label: 'Webhooks y Automatización',
+    mobileLabel: 'Webhooks',
+    subtitle: 'Round-Robin e integraciones',
+    icon: Webhook,
+  },
+  {
+    id: 'security',
+    to: '/settings/security',
+    label: 'Seguridad y Clave',
+    mobileLabel: 'Clave',
+    subtitle: 'Contraseña y sesiones',
+    icon: KeyRound,
+  },
+] as const;
+
+type SidebarContext = 'main' | 'growth' | 'settings';
+
+export const WorkspaceLayout: React.FC = () => {
+  const {
+    user,
+    activeTenant,
+    logout,
+    clearTenantWorkspace,
+    selectTenantWorkspace,
+  } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [modulesModalOpen, setModulesModalOpen] = useState(false);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
+  const gChordRef = useRef<number>(0);
+  const lastMainRouteRef = useRef<string>('/');
+
+  const isAgency = user?.role === 'AGENCY_ADMIN';
+  const canExploreCatalog =
+    user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
+  const brand = activeTenant
+    ? tenantToActiveBrand(activeTenant)
+    : DEFAULT_ENTON_CRM_BRAND;
+
+  const businessModel = activeTenant?.business_model ?? 'B2C';
+  const tenantModules = getTenantEnabledModules(activeTenant);
+  const inboxEnabled = tenantModules.has('inbox');
+  const growthEnabled = tenantModules.has('growth');
+  const settingsEnabled = tenantModules.has('settings');
+
+  // Contexto activo de la barra lateral según la ruta (escalable para futuras extensiones)
+  const sidebarContext: SidebarContext = location.pathname.startsWith('/growth')
+    ? 'growth'
+    : location.pathname.startsWith('/settings')
+      ? 'settings'
+      : 'main';
+
+  // Recordar la última ruta principal de Enton Suite para retroceder al punto exacto
+  useEffect(() => {
+    if (sidebarContext === 'main') {
+      lastMainRouteRef.current = location.pathname || '/';
+    }
+  }, [sidebarContext, location.pathname]);
+
+  const { data: agencyTenantsData } = useQuery({
+    queryKey: ['agency-tenants'],
+    queryFn: apiClient.getAgencyTenants,
+    enabled: isAgency,
+    staleTime: 60_000,
+  });
+  const agencyTenants = agencyTenantsData?.tenants ?? [];
+
+  const { data: unreadData } = useQuery({
+    queryKey: ['inbox-unread-count', activeTenant?.id],
+    queryFn: apiClient.getInboxUnreadCount,
+    enabled: inboxEnabled,
+    refetchInterval: 25_000,
+    refetchIntervalInBackground: false,
+  });
+  const unreadTotal = inboxEnabled ? (unreadData?.unread_total ?? 0) : 0;
+
+  const { data: growthRecsData } = useQuery({
+    queryKey: ['growth-recommendations-count', activeTenant?.id],
+    queryFn: apiClient.getGrowthRecommendations,
+    enabled: growthEnabled,
+    staleTime: 60_000,
+  });
+  const pendingGrowthRecs = growthEnabled
+    ? (growthRecsData?.recommendations ?? []).filter(
+        (r) => r.status === 'pending'
+      ).length
+    : 0;
+
+  const visibleNav = NAV_ITEMS.filter((item) => tenantModules.has(item.id));
+  const coreItems = visibleNav.filter(
+    (item) => item.group === 'core' && item.id !== 'settings'
+  );
+  const addonItems = visibleNav.filter((item) => item.group === 'addon');
+
+  // Atajos de teclado globales (Ctrl+K y G+tecla)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setTenantMenuOpen(false);
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      const now = Date.now();
+      if (key === 'g' && now - gChordRef.current > 900) {
+        gChordRef.current = now;
+        return;
+      }
+
+      if (now - gChordRef.current <= 900) {
+        const match = visibleNav.find(
+          (item) => item.shortcut?.toLowerCase() === key
+        );
+        if (match) {
+          e.preventDefault();
+          gChordRef.current = 0;
+          navigate(match.to);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigate, visibleNav]);
+
+  const handleReturnToSuite = () => {
+    setMobileMenuOpen(false);
+    const target = lastMainRouteRef.current || '/';
+    navigate(target);
+  };
+
+  const handleBackToAgency = () => {
+    clearTenantWorkspace();
+    navigate('/agency/tenants');
+  };
+
+  const handleSwitchTenant = (tenant: Tenant) => {
+    setTenantMenuOpen(false);
+    setMobileMenuOpen(false);
+    selectTenantWorkspace(tenant);
+    navigate('/');
+  };
+
+  const handleLogout = async () => {
+    setMobileMenuOpen(false);
+    await logout();
+    navigate('/login');
+  };
+
+  const renderMainNavLink = (item: (typeof NAV_ITEMS)[number]) => {
+    const Icon = item.icon;
+    return (
+      <NavLink
+        key={item.id}
+        to={item.to}
+        end={item.to === '/'}
+        onClick={() => setMobileMenuOpen(false)}
+        className={({ isActive }) =>
+          `relative w-full flex items-center gap-3 px-3 py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+            isActive
+              ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+              : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
+          }`
+        }
+      >
+        {({ isActive }) => (
+          <>
+            {isActive && (
+              <span
+                aria-hidden="true"
+                className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full"
+                style={{ backgroundColor: brand.brand_primary }}
+              />
+            )}
+            <Icon
+              className={`h-4 w-4 shrink-0 ${
+                isActive ? 'text-indigo-400' : 'text-slate-500'
+              }`}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium truncate">
+                  {item.label}
+                </span>
+                {item.id === 'inbox' && unreadTotal > 0 && (
+                  <span
+                    aria-label={`${unreadTotal} mensajes sin leer`}
+                    className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none"
+                  >
+                    {unreadTotal > 99 ? '99+' : unreadTotal}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 truncate">
+                {item.subtitle}
+              </p>
+            </div>
+          </>
+        )}
+      </NavLink>
+    );
+  };
+
+  // Accesos rápidos móviles contextuales según la vista del sidebar
+  const mobileMainQuickItems = coreItems.slice(0, 4);
+  const mobileMainOverflow =
+    visibleNav.length > 4 || growthEnabled || canExploreCatalog;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-indigo-600 focus:text-white focus:text-xs focus:font-semibold focus:shadow-xl"
+      >
+        Saltar al contenido principal
+      </a>
+
+      {/* Backdrop móvil (< lg) */}
+      <div
+        aria-hidden="true"
+        onClick={() => setMobileMenuOpen(false)}
+        className={`fixed inset-0 z-40 bg-black/60 backdrop-blur-sm transition-opacity duration-200 lg:hidden ${
+          mobileMenuOpen
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
+        }`}
+      />
+
+      {/* Sidebar Contextual Drill-Down (Enton Suite <-> EntonGrowth <-> Configuración <-> Futuras Extensiones) */}
+      <aside
+        aria-label="Navegación principal"
+        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-slate-800/80 bg-slate-950/95 backdrop-blur-xl flex flex-col transform transition-transform duration-300 ease-out lg:static lg:z-auto lg:w-64 lg:max-w-none lg:shrink-0 lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen ${
+          mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
+        }`}
+      >
+        {/* Cabecera de marca */}
+        <div className="h-14 sm:h-16 px-4 sm:px-5 flex items-center justify-between gap-2 border-b border-slate-800/80 shrink-0">
+          <EntonLogo
+            subtitle={
+              sidebarContext === 'growth'
+                ? 'Extensión · EntonGrowth'
+                : sidebarContext === 'settings'
+                  ? 'Configuración del Espacio'
+                  : activeTenant?.workspace_mode === 'standalone'
+                    ? 'Modo Standalone'
+                    : 'Gestión Comercial'
+            }
+          />
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Cerrar menú"
+            className="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* =================== VISTA CONTEXTUAL: ENTONGROWTH =================== */}
+        {sidebarContext === 'growth' ? (
+          <div
+            key="ctx-growth"
+            className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
+          >
+            <div className="p-3 border-b border-slate-800/80 space-y-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleReturnToSuite}
+                className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Volver a Enton Suite</span>
+              </button>
+
+              <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25">
+                <div className="h-8 w-8 rounded-lg bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center shrink-0">
+                  <TrendingUp className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    Enton<span className="text-indigo-400">Growth</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {brand.name} · Pauta y rentabilidad
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <nav
+              aria-label="Secciones de EntonGrowth"
+              className="flex-1 p-3 space-y-1 overflow-y-auto"
+            >
+              <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Secciones ({ENTON_GROWTH_MENU_ITEMS.length})
+              </p>
+              {ENTON_GROWTH_MENU_ITEMS.map((sub, idx) => {
+                const SubIcon = sub.icon;
+                return (
+                  <NavLink
+                    key={sub.id}
+                    to={sub.to}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={({ isActive }) =>
+                      `relative w-full flex items-center gap-3 px-3 py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+                        isActive
+                          ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-indigo-400"
+                          />
+                        )}
+                        <SubIcon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-indigo-400' : 'text-slate-500'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium truncate">
+                              {sub.label}
+                            </span>
+                            {sub.id === 'recommendations' &&
+                              pendingGrowthRecs > 0 && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none">
+                                  {pendingGrowthRecs}
+                                </span>
+                              )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            Paso {idx + 1} · {sub.subtitle}
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
+            </nav>
+          </div>
+        ) : sidebarContext === 'settings' ? (
+          /* =================== VISTA CONTEXTUAL: CONFIGURACIÓN =================== */
+          <div
+            key="ctx-settings"
+            className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
+          >
+            <div className="p-3 border-b border-slate-800/80 space-y-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleReturnToSuite}
+                className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Volver a Enton Suite</span>
+              </button>
+
+              <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                <div className="h-8 w-8 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 flex items-center justify-center shrink-0">
+                  <Settings className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    Configuración
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {brand.name} · Ajustes del CRM
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <nav
+              aria-label="Secciones de Configuración"
+              className="flex-1 p-3 space-y-1 overflow-y-auto"
+            >
+              <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Ajustes ({SETTINGS_MENU_ITEMS.length})
+              </p>
+              {SETTINGS_MENU_ITEMS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.id}
+                    to={item.to}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={({ isActive }) =>
+                      `relative w-full flex items-center gap-3 px-3 py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+                        isActive
+                          ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full"
+                            style={{ backgroundColor: brand.brand_primary }}
+                          />
+                        )}
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-indigo-400' : 'text-slate-500'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="text-xs font-medium truncate block">
+                            {item.label}
+                          </span>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {item.subtitle}
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
+
+              {isAgency && activeTenant && (
+                <div className="pt-3 mt-3 border-t border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setModulesModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">Plan, Add-Ons y Extensiones</span>
+                  </button>
+                </div>
+              )}
+            </nav>
+          </div>
+        ) : (
+          /* =================== VISTA PRINCIPAL: ENTON SUITE =================== */
+          <div
+            key="ctx-main"
+            className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
+          >
+            {isAgency && (
+              <div className="px-3 pt-3 space-y-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleBackToAgency();
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Volver a Vista de Agencia
+                </button>
+                {activeTenant && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setModulesModalOpen(true);
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors"
+                  >
+                    <LayoutGrid
+                      className="h-3.5 w-3.5 text-emerald-400"
+                      aria-hidden="true"
+                    />
+                    Plan, Add-Ons y Extensiones
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Tarjeta de Empresa Activa */}
+            <div className="px-3 pt-3 pb-2.5 border-b border-slate-800/80 relative shrink-0">
+              {isAgency && agencyTenants.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTenantMenuOpen((o) => !o)}
+                    aria-expanded={tenantMenuOpen}
+                    aria-haspopup="listbox"
+                    className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 transition-colors text-left"
+                  >
+                    <div
+                      className="h-8 w-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0 overflow-hidden border border-slate-700"
+                      style={{
+                        background: brand.logo_url
+                          ? `linear-gradient(135deg, ${brand.brand_primary}28, #0f172a)`
+                          : `linear-gradient(135deg, ${brand.brand_primary}, ${brand.brand_secondary})`,
+                      }}
+                    >
+                      {brand.logo_url ? (
+                        <img
+                          src={brand.logo_url}
+                          alt={brand.name}
+                          className="h-full w-full object-contain p-0.5"
+                        />
+                      ) : (
+                        brand.initials
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-100 truncate">
+                        {brand.name}
+                      </p>
+                      <p className="text-[10px] text-slate-400 uppercase tracking-wide truncate">
+                        {agencyTenants.length} negocios · Cambiar
+                      </p>
+                    </div>
+                    <ChevronsUpDown
+                      className="h-3.5 w-3.5 text-slate-400 shrink-0"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {tenantMenuOpen && (
+                    <div
+                      role="listbox"
+                      aria-label="Cambiar de empresa"
+                      className="absolute left-3 right-3 top-[60px] z-30 rounded-xl bg-slate-900 border border-slate-800 shadow-2xl p-1.5 space-y-1 max-h-64 overflow-y-auto"
+                    >
+                      <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        Cambiar de Negocio
+                      </p>
+                      {agencyTenants.map((t) => {
+                        const selected = t.id === activeTenant?.id;
+                        const tBrand = tenantToActiveBrand(t);
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            onClick={() => handleSwitchTenant(t)}
+                            className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-left transition-colors ${
+                              selected
+                                ? 'bg-indigo-500/15 text-indigo-300'
+                                : 'hover:bg-slate-800/70 text-slate-300'
+                            }`}
+                          >
+                            <div
+                              className="h-6 w-6 rounded-full text-white text-[10px] font-bold flex items-center justify-center shrink-0"
+                              style={{
+                                background: `linear-gradient(135deg, ${tBrand.brand_primary}, ${tBrand.brand_secondary})`,
+                              }}
+                            >
+                              {tBrand.initials}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium truncate">
+                                {t.name}
+                              </p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {t.industry} · {t.currency}
+                              </p>
+                            </div>
+                            {selected && (
+                              <Check
+                                className="h-3.5 w-3.5 text-indigo-400 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800">
+                  <div
+                    className="h-8 w-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0 overflow-hidden border border-slate-700"
+                    style={{
+                      background: brand.logo_url
+                        ? `linear-gradient(135deg, ${brand.brand_primary}28, #0f172a)`
+                        : `linear-gradient(135deg, ${brand.brand_primary}, ${brand.brand_secondary})`,
+                    }}
+                  >
+                    {brand.logo_url ? (
+                      <img
+                        src={brand.logo_url}
+                        alt={brand.name}
+                        className="h-full w-full object-contain p-0.5"
+                      />
+                    ) : (
+                      brand.initials
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-slate-100 truncate">
+                      {brand.name}
+                    </p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {businessModel === 'HYBRID' ? 'B2C / B2B' : businessModel}{' '}
+                      · {activeTenant?.currency || 'USD'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <nav
+              aria-label="Módulos activos"
+              className="flex-1 p-3 space-y-4 overflow-y-auto"
+            >
+              {/* 1. BASE ESTÁNDAR */}
+              {coreItems.length > 0 && (
+                <div className="space-y-1">
+                  {activeTenant?.workspace_mode !== 'standalone' && (
+                    <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Base Estándar ({coreItems.length})
+                    </p>
+                  )}
+                  {coreItems.map(renderMainNavLink)}
+                </div>
+              )}
+
+              {/* 2. ADD-ONS INDEPENDIENTES */}
+              {addonItems.length > 0 && (
+                <div className="space-y-1">
+                  {activeTenant?.workspace_mode !== 'standalone' && (
+                    <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Add-Ons Activos ({addonItems.length})
+                    </p>
+                  )}
+                  {addonItems.map(renderMainNavLink)}
+                </div>
+              )}
+
+              {/* 3. EXTENSIONES (al hacer clic cambia la vista de toda la barra lateral!) */}
+              {growthEnabled && (
+                <div className="space-y-1">
+                  <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Extensiones
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      navigate('/growth/overview');
+                    }}
+                    className="group w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-slate-900/75 border border-slate-800 hover:border-indigo-500/45 hover:bg-indigo-500/10 text-left transition-colors"
+                  >
+                    <div className="h-7 w-7 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
+                      <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-100 truncate">
+                          Enton<span className="text-indigo-400">Growth</span>
+                        </span>
+                        {pendingGrowthRecs > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none">
+                            {pendingGrowthRecs}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400 truncate">
+                        Abrir espacio de pauta y CAPI
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className="h-4 w-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              )}
+
+              {/* 4. PLATAFORMA: Catálogo de Extensiones + Configuración (drill-down) */}
+              <div className="space-y-1">
+                {activeTenant?.workspace_mode !== 'standalone' && (
+                  <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Plataforma
+                  </p>
+                )}
+
+                {canExploreCatalog && (
+                  <NavLink
+                    to="/extensions"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={({ isActive }) =>
+                      `relative w-full flex items-center gap-3 px-3 py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+                        isActive
+                          ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        <Puzzle
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-indigo-400' : 'text-emerald-400'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="text-xs font-medium truncate block">
+                            Catálogo de Extensiones
+                          </span>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            Explorar y solicitar a Agencia
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </NavLink>
+                )}
+
+                {settingsEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      navigate('/settings/pipeline');
+                    }}
+                    className="group w-full flex items-center gap-3 px-3 py-2.5 lg:py-2 rounded-lg text-left text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition-colors"
+                  >
+                    <Settings
+                      className="h-4 w-4 text-slate-500 group-hover:text-slate-300 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs font-medium truncate block">
+                        Configuración
+                      </span>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Equipo, canales y reglas
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className="h-4 w-4 text-slate-600 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0"
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
+              </div>
+            </nav>
+          </div>
+        )}
+
+        {/* Pie compacto estilo EntonGrowth */}
+        <div className="p-3 border-t border-slate-800/80 pb-safe lg:pb-3 shrink-0">
+          <div className="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-100 truncate">
+                  {user?.name}
+                </p>
+                <p className="text-[10px] text-slate-400 truncate">
+                  {user?.role_label}
+                </p>
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setSecurityModalOpen(true);
+                  }}
+                  title="Seguridad y cambiar contraseña"
+                  aria-label="Seguridad y cambiar contraseña"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 shrink-0 transition-colors"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Cerrar sesión"
+                  aria-label="Cerrar sesión"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 shrink-0 transition-colors"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Área Principal */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-20 h-14 px-3 sm:px-5 lg:px-6 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Abrir menú de navegación"
+              aria-expanded={mobileMenuOpen}
+              className="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-200 hover:border-indigo-500/50 shrink-0"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
+            <div className="flex lg:hidden items-center gap-2 min-w-0 mr-1">
+              <div
+                className="h-7 w-7 rounded-full text-white text-[10px] font-bold flex items-center justify-center shrink-0 overflow-hidden border border-slate-700"
+                style={{
+                  background: brand.logo_url
+                    ? `linear-gradient(135deg, ${brand.brand_primary}28, #0f172a)`
+                    : `linear-gradient(135deg, ${brand.brand_primary}, ${brand.brand_secondary})`,
+                }}
+              >
+                {brand.logo_url ? (
+                  <img
+                    src={brand.logo_url}
+                    alt={brand.name}
+                    className="h-full w-full object-contain p-0.5"
+                  />
+                ) : (
+                  brand.initials
+                )}
+              </div>
+              <span className="text-xs font-semibold text-slate-100 truncate max-w-[120px] sm:max-w-[180px]">
+                {sidebarContext === 'growth'
+                  ? 'EntonGrowth'
+                  : sidebarContext === 'settings'
+                    ? 'Configuración'
+                    : brand.name}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Abrir búsqueda y comandos rápidos (Ctrl+K)"
+              className="flex items-center gap-2 px-2.5 sm:px-3 h-9 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 w-full max-w-[200px] sm:max-w-sm transition-colors ml-auto lg:ml-0"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate flex-1 text-left">
+                Buscar o ejecutar acción...
+              </span>
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-400 border border-slate-700">
+                Ctrl K
+              </kbd>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {sidebarContext !== 'main' && (
+              <button
+                type="button"
+                onClick={handleReturnToSuite}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors"
+              >
+                <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                Volver a Suite
+              </button>
+            )}
+
+            <span
+              title="Conectado en tiempo real a Enton Suite API"
+              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                aria-hidden="true"
+              />
+              En vivo
+            </span>
+
+            {activeTenant && (
+              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-900 border border-slate-800 text-slate-300 max-w-[190px] truncate">
+                <span
+                  className="h-2 w-2 rounded-full shrink-0"
+                  style={{ backgroundColor: brand.brand_primary }}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{activeTenant.name}</span>
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={
+                theme === 'dark'
+                  ? 'Cambiar a modo claro'
+                  : 'Cambiar a modo oscuro'
+              }
+              title={
+                theme === 'dark'
+                  ? 'Cambiar a modo claro'
+                  : 'Cambiar a modo oscuro'
+              }
+              className="h-9 w-9 inline-flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/50 text-slate-300 transition-transform duration-300 active:scale-90"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4 text-amber-400" />
+              ) : (
+                <Moon className="h-4 w-4 text-indigo-500" />
+              )}
+            </button>
+          </div>
+        </header>
+
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 p-3.5 sm:p-5 lg:p-6 max-w-[1600px] w-full mx-auto bottom-nav-spacer focus:outline-none"
+        >
+          <Outlet />
+        </main>
+      </div>
+
+      {/* Barra inferior móvil contextual (cambia según estés en Suite, EntonGrowth o Configuración) */}
+      <nav
+        aria-label="Acceso rápido móvil"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800/80 bg-slate-950/95 backdrop-blur-lg pb-safe"
+      >
+        {sidebarContext === 'growth' ? (
+          <div className="grid grid-cols-5 items-stretch max-w-xl mx-auto px-1 pt-1">
+            <button
+              type="button"
+              onClick={handleReturnToSuite}
+              className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-300 hover:text-indigo-300 min-h-[44px]"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              <span className="text-[10px] font-medium">Suite</span>
+            </button>
+            {ENTON_GROWTH_MENU_ITEMS.slice(0, 3).map((sub) => {
+              const SubIcon = sub.icon;
+              const isActive = location.pathname === sub.to;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => navigate(sub.to)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg min-h-[44px] ${
+                    isActive ? 'text-indigo-400' : 'text-slate-400'
+                  }`}
+                >
+                  <SubIcon className="h-5 w-5" />
+                  <span className="text-[10px] font-medium truncate max-w-full">
+                    {sub.mobileLabel}
+                  </span>
+                  {isActive && (
+                    <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-indigo-400" />
+                  )}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-400 min-h-[44px]"
+            >
+              <span className="relative">
+                <Menu className="h-5 w-5" />
+                {pendingGrowthRecs > 0 && (
+                  <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                    {pendingGrowthRecs}
+                  </span>
+                )}
+              </span>
+              <span className="text-[10px] font-medium">Más</span>
+            </button>
+          </div>
+        ) : sidebarContext === 'settings' ? (
+          <div className="grid grid-cols-5 items-stretch max-w-xl mx-auto px-1 pt-1">
+            <button
+              type="button"
+              onClick={handleReturnToSuite}
+              className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-300 hover:text-indigo-300 min-h-[44px]"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              <span className="text-[10px] font-medium">Suite</span>
+            </button>
+            {SETTINGS_MENU_ITEMS.slice(0, 3).map((sub) => {
+              const SubIcon = sub.icon;
+              const isActive = location.pathname === sub.to;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => navigate(sub.to)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg min-h-[44px] ${
+                    isActive ? 'text-indigo-400' : 'text-slate-400'
+                  }`}
+                >
+                  <SubIcon className="h-5 w-5" />
+                  <span className="text-[10px] font-medium truncate max-w-full">
+                    {sub.mobileLabel}
+                  </span>
+                  {isActive && (
+                    <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-indigo-400" />
+                  )}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-400 min-h-[44px]"
+            >
+              <Menu className="h-5 w-5" />
+              <span className="text-[10px] font-medium">Más</span>
+            </button>
+          </div>
+        ) : (
+          <div
+            className="grid items-stretch max-w-xl mx-auto px-1 pt-1"
+            style={{
+              gridTemplateColumns: `repeat(${
+                mobileMainOverflow
+                  ? mobileMainQuickItems.length + 1
+                  : mobileMainQuickItems.length
+              }, minmax(0, 1fr))`,
+            }}
+          >
+            {mobileMainQuickItems.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.to === '/'
+                  ? location.pathname === '/'
+                  : location.pathname.startsWith(item.to);
+              const showBadge = item.id === 'inbox' && unreadTotal > 0;
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.to)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg transition-colors min-w-0 min-h-[44px] ${
+                    isActive
+                      ? 'text-indigo-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span className="relative">
+                    <Icon className="h-5 w-5" />
+                    {showBadge && (
+                      <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                        {unreadTotal > 9 ? '9+' : unreadTotal}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[10px] font-medium truncate max-w-full">
+                    {item.mobileLabel}
+                  </span>
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-indigo-400"
+                    />
+                  )}
+                </button>
+              );
+            })}
+
+            {mobileMainOverflow && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Abrir más módulos y extensiones"
+                className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-400 hover:text-slate-200 min-w-0 min-h-[44px]"
+              >
+                <span className="relative">
+                  <Menu className="h-5 w-5" />
+                  {pendingGrowthRecs > 0 && (
+                    <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                      {pendingGrowthRecs}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] font-medium truncate max-w-full">
+                  Más
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </nav>
+
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+      />
+
+      {isAgency && (
+        <TenantModulesModal
+          tenant={modulesModalOpen ? activeTenant : null}
+          onClose={() => setModulesModalOpen(false)}
+        />
+      )}
+
+      <Modal
+        open={securityModalOpen}
+        onClose={() => setSecurityModalOpen(false)}
+        title="Seguridad de tu cuenta"
+        subtitle="Actualiza tu contraseña y gestiona tus sesiones activas."
+        size="md"
+      >
+        <ChangePasswordForm compact />
+      </Modal>
+    </div>
+  );
+};

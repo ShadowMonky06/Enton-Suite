@@ -1,0 +1,1099 @@
+export type UserRole = 'AGENCY_ADMIN' | 'CLIENT_OWNER' | 'CLIENT_MEMBER';
+
+export type CrmModuleId =
+  | 'dashboard'
+  | 'inbox'
+  | 'companies'
+  | 'contacts'
+  | 'pipeline'
+  | 'tasks'
+  | 'reports'
+  | 'catalog'
+  | 'appointments'
+  | 'profitability'
+  | 'growth'
+  | 'settings';
+
+export type AddonId =
+  | 'addon_inbox'
+  | 'addon_appointments'
+  | 'addon_catalog'
+  | 'addon_companies'
+  | 'addon_profitability'
+  | 'addon_growth_profit'
+  | 'addon_growth_capi'
+  | 'addon_growth_commissions'
+  | 'addon_growth_recommendations';
+
+export type ExtensionId =
+  | 'ext_entongrowth'
+  | 'ext_ai_agent'
+  | 'ext_pay'
+  | 'ext_retention'
+  | 'ext_invoicing';
+
+export type AddonStatus = 'active' | 'trial' | 'inactive';
+export type WorkspaceMode = 'suite' | 'standalone';
+
+export interface TenantAddonRecord {
+  addon_id: AddonId;
+  status: AddonStatus;
+  billing_mode?: 'included' | 'addon' | 'standalone';
+  trial_ends_at?: string | null;
+}
+
+export interface TenantExtensionRecord {
+  extension_id: ExtensionId;
+  status: AddonStatus;
+  activated_at?: string;
+  notes?: string;
+}
+
+export type ExtensionRequestStatus =
+  | 'pending'
+  | 'in_review'
+  | 'quoted'
+  | 'approved'
+  | 'rejected';
+
+export interface ExtensionRequest {
+  id: string;
+  tenant_id: string;
+  tenant_name?: string;
+  tenant_slug?: string;
+  tenant_plan?: TenantPlan;
+  tenant_industry?: string;
+  item_type: 'extension' | 'addon';
+  item_id: string;
+  item_name: string;
+  requested_by_user_id?: string | null;
+  requested_by_name: string;
+  client_notes: string;
+  priority: 'low' | 'medium' | 'high';
+  status: ExtensionRequestStatus;
+  quoted_setup_cents: number | null;
+  quoted_monthly_cents: number | null;
+  currency: string;
+  agency_notes: string;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CatalogExtensionItem {
+  id: ExtensionId | AddonId;
+  item_type: 'extension' | 'addon';
+  name: string;
+  tagline: string;
+  description: string;
+  category: string;
+  availability: 'available' | 'custom_quote';
+  highlights: string[];
+  enables_modules: CrmModuleId[];
+  enables_addons: AddonId[];
+  enables_extension?: ExtensionId;
+  suggested_tier: string;
+  is_active: boolean;
+  latest_request: ExtensionRequest | null;
+}
+
+export type TenantPlan = 'Prueba' | 'Pro' | 'Escala';
+export type TenantStatus = 'active' | 'trial' | 'suspended';
+export type BusinessModel = 'B2C' | 'B2B' | 'HYBRID';
+export type LoginMotionStyle =
+  | 'aurora'
+  | 'pulse-grid'
+  | 'floating-orbs'
+  | 'diagonal-beams';
+
+export interface TenantBrand {
+  id: string;
+  slug: string;
+  name: string;
+  industry: string;
+  logo_url: string | null;
+  brand_primary: string;
+  brand_secondary: string;
+  login_motion: LoginMotionStyle;
+  tagline: string;
+  email_domain: string | null;
+}
+
+export interface Tenant extends TenantBrand {
+  currency: string;
+  timezone: string;
+  plan: TenantPlan;
+  status: TenantStatus;
+  business_model: BusinessModel;
+  enabled_modules: CrmModuleId[];
+  workspace_mode?: WorkspaceMode;
+  standalone_addon_id?: AddonId | null;
+  addons?: TenantAddonRecord[];
+  has_growth_connection?: boolean;
+  growth_api_url?: string | null;
+  growth_tenant_id?: string | null;
+  restrict_reps_to_own_records?: boolean;
+  allow_member_csv_export?: boolean;
+  active_users_count?: number;
+  contacts_count?: number;
+  companies_count?: number;
+  open_deals_count?: number;
+  open_pipeline_cents?: number;
+  created_at?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  role_label: string;
+  tenant_id: string | null;
+  allowed_modules: CrmModuleId[];
+}
+
+export interface AgencyUser extends AuthUser {
+  active: boolean;
+  tenant_name: string | null;
+  created_at: string;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  role_label: string;
+  active: boolean;
+}
+
+export interface AuditActivity {
+  id: string;
+  tenant_id: string | null;
+  tenant_name: string;
+  actor_name: string;
+  category: 'AUTH' | 'TENANT' | 'USER' | 'PIPELINE' | 'CRM';
+  event: string;
+  message: string;
+  created_at: string;
+}
+
+export type CompanySize = '1-10' | '11-50' | '51-200' | '201-500' | '500+';
+export type AccountStatus = 'prospect' | 'active_client' | 'inactive' | 'churned';
+
+export interface Company {
+  id: string;
+  tenant_id: string;
+  name: string;
+  legal_name: string | null;
+  tax_id: string | null;
+  domain: string | null;
+  industry: string;
+  company_size: CompanySize;
+  website: string | null;
+  phone: string | null;
+  country: string | null;
+  city: string | null;
+  account_status: AccountStatus;
+  owner_id: string | null;
+  owner_name?: string | null;
+  contacts_count?: number;
+  open_deals_count?: number;
+  open_pipeline_cents?: number;
+  won_revenue_cents?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BuyingRole =
+  | 'decision_maker'
+  | 'champion'
+  | 'influencer'
+  | 'procurement'
+  | 'end_user'
+  | 'other';
+
+export type LifecycleStage = 'lead' | 'qualified' | 'customer' | 'inactive';
+
+export type LeadSource =
+  | 'META'
+  | 'GOOGLE'
+  | 'TIKTOK'
+  | 'WEB'
+  | 'WHATSAPP'
+  | 'LINKEDIN'
+  | 'REFERRAL'
+  | 'OUTBOUND'
+  | 'MANUAL';
+
+export interface Contact {
+  id: string;
+  tenant_id: string;
+  company_id: string | null;
+  company_name?: string | null;
+  company_domain?: string | null;
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  phone: string | null;
+  document_id?: string | null;
+  instagram_handle?: string | null;
+  city?: string | null;
+  country?: string | null;
+  interest?: string | null;
+  job_title: string | null;
+  buying_role: BuyingRole;
+  linkedin_url: string | null;
+  lifecycle_stage: LifecycleStage;
+  source: LeadSource;
+  utm_campaign: string | null;
+  external_lead_id: string | null;
+  owner_id: string | null;
+  owner_name?: string | null;
+  open_deals_count?: number;
+  won_revenue_cents?: number;
+  custom_fields?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export type StageType = 'open' | 'won' | 'lost';
+
+export interface PipelineStage {
+  id: string;
+  tenant_id: string;
+  pipeline_id: string;
+  name: string;
+  color: string;
+  position: number;
+  probability_pct: number;
+  stage_type: StageType;
+  rotting_days?: number;
+  deals_count?: number;
+  total_amount_cents?: number;
+}
+
+export interface Pipeline {
+  id: string;
+  tenant_id: string;
+  name: string;
+  is_default: boolean;
+  stages: PipelineStage[];
+}
+
+export interface Deal {
+  id: string;
+  tenant_id: string;
+  pipeline_id: string;
+  pipeline_name?: string;
+  stage_id: string;
+  stage_name?: string;
+  stage_color?: string;
+  probability_pct?: number;
+  stage_type?: StageType;
+  rotting_days?: number;
+  company_id: string | null;
+  company_name?: string | null;
+  company_domain?: string | null;
+  company_industry?: string | null;
+  primary_contact_id: string | null;
+  primary_contact_name?: string | null;
+  primary_contact_email?: string | null;
+  primary_contact_phone?: string | null;
+  primary_contact_job_title?: string | null;
+  owner_id: string | null;
+  owner_name?: string | null;
+  title: string;
+  amount_cents: number;
+  currency: string;
+  position: number;
+  status: StageType;
+  lost_reason: string | null;
+  expected_close_date: string | null;
+  stage_entered_at?: string | null;
+  closed_at: string | null;
+  paid_cents?: number;
+  custom_fields?: Record<string, unknown>;
+  source: LeadSource;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ActivityType =
+  | 'note'
+  | 'call'
+  | 'meeting'
+  | 'email'
+  | 'whatsapp'
+  | 'task'
+  | 'system_event';
+
+export type TaskPriority = 'low' | 'medium' | 'high';
+
+export interface Activity {
+  id: string;
+  tenant_id: string;
+  type: ActivityType;
+  title: string;
+  body: string;
+  due_at: string | null;
+  completed_at: string | null;
+  priority: TaskPriority;
+  actor_user_id: string | null;
+  actor_name?: string | null;
+  assigned_to_user_id: string | null;
+  assigned_to_name?: string | null;
+  company_id: string | null;
+  company_name?: string | null;
+  contact_id: string | null;
+  contact_name?: string | null;
+  deal_id: string | null;
+  deal_title?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+  usage_count?: number;
+}
+
+export interface CompanyDetail360 {
+  company: Company;
+  summary: {
+    contacts_count: number;
+    open_deals_count: number;
+    open_pipeline_cents: number;
+    won_deals_count: number;
+    won_revenue_cents: number;
+  };
+  tags: Tag[];
+  contacts: Contact[];
+  deals: Deal[];
+  timeline: Activity[];
+}
+
+export interface ContactDetail {
+  contact: Contact;
+  summary: {
+    open_deals_count: number;
+    open_pipeline_cents: number;
+    won_deals_count: number;
+    won_revenue_cents: number;
+  };
+  deals: Deal[];
+  tags: Tag[];
+  timeline: Activity[];
+}
+
+export interface DealDetail {
+  deal: Deal;
+  tags: Tag[];
+  timeline: Activity[];
+  items?: DealItem[];
+  payments?: DealPayment[];
+}
+
+export interface DashboardSummary {
+  currency: string;
+  business_model: BusinessModel;
+  kpis: {
+    open_deals_count: number;
+    open_pipeline_cents: number;
+    weighted_forecast_cents: number;
+    won_month_count: number;
+    won_month_cents: number;
+    win_rate_pct: number;
+    overdue_tasks_count: number;
+    today_tasks_count: number;
+    total_pending_tasks_count: number;
+    companies_count: number;
+    contacts_count: number;
+  };
+  funnel: Array<{
+    stage_id: string;
+    stage_name: string;
+    color: string;
+    position: number;
+    stage_type: StageType;
+    probability_pct: number;
+    deals_count: number;
+    amount_cents: number;
+  }>;
+  upcoming_tasks: Array<{
+    id: string;
+    title: string;
+    due_at: string | null;
+    priority: TaskPriority;
+    company_id: string | null;
+    contact_id: string | null;
+    deal_id: string | null;
+    company_name: string | null;
+    contact_name: string | null;
+    deal_title: string | null;
+    assigned_to_name: string | null;
+  }>;
+  recent_deals: Array<{
+    id: string;
+    title: string;
+    amount_cents: number;
+    currency: string;
+    status: StageType;
+    expected_close_date: string | null;
+    stage_name: string;
+    stage_color: string;
+    company_name: string | null;
+    primary_contact_name: string | null;
+    owner_name: string | null;
+  }>;
+}
+
+export interface GlobalSearchResults {
+  companies: Array<{
+    id: string;
+    name: string;
+    domain: string | null;
+    industry: string;
+    account_status: AccountStatus;
+  }>;
+  contacts: Array<{
+    id: string;
+    first_name: string;
+    last_name: string;
+    email: string | null;
+    phone: string | null;
+    interest: string | null;
+    job_title: string | null;
+    company_id: string | null;
+    company_name: string | null;
+  }>;
+  deals: Array<{
+    id: string;
+    title: string;
+    amount_cents: number;
+    currency: string;
+    status: StageType;
+    company_name: string | null;
+    primary_contact_name: string | null;
+    stage_name: string;
+    stage_color: string;
+  }>;
+}
+
+// --- FASE 2: BANDEJA OMNICANAL, CANALES Y AUTOMATIZACIÓN ---
+export type InboxChannel = 'WHATSAPP' | 'EMAIL' | 'INSTAGRAM' | 'WEBCHAT';
+export type ConversationStatus = 'open' | 'pending' | 'resolved';
+export type MessageDirection = 'inbound' | 'outbound' | 'internal_note';
+export type MessageDeliveryStatus =
+  | 'received'
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed';
+
+export interface ConversationListItem {
+  id: string;
+  tenant_id: string;
+  contact_id: string;
+  company_id: string | null;
+  deal_id: string | null;
+  channel: InboxChannel;
+  external_thread_id: string | null;
+  subject: string | null;
+  status: ConversationStatus;
+  assigned_to_user_id: string | null;
+  assigned_to_name?: string | null;
+  unread_count: number;
+  last_message_preview: string;
+  last_message_at: string;
+  last_inbound_at: string | null;
+  contact_name: string;
+  contact_phone: string | null;
+  contact_email: string | null;
+  contact_source: LeadSource;
+  contact_lifecycle: LifecycleStage;
+  company_name?: string | null;
+  deal_title?: string | null;
+  deal_amount_cents?: number | null;
+}
+
+export interface InboxMessage {
+  id: string;
+  conversation_id: string;
+  direction: MessageDirection;
+  sender_type: 'contact' | 'agent' | 'system';
+  sender_user_id: string | null;
+  sender_user_name?: string | null;
+  body: string;
+  subject: string | null;
+  delivery_status: MessageDeliveryStatus;
+  external_message_id: string | null;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface ConversationDetail {
+  conversation: ConversationListItem;
+  messages: InboxMessage[];
+  channel_status: {
+    channel: InboxChannel;
+    provider: string;
+    status: 'connected' | 'sandbox' | 'disconnected';
+    display_name: string;
+  };
+  crm_context: {
+    contact: Contact;
+    company: Pick<
+      Company,
+      'id' | 'name' | 'domain' | 'industry' | 'account_status' | 'phone'
+    > | null;
+    deals: Deal[];
+    stages: PipelineStage[];
+  };
+}
+
+export interface QuickReply {
+  id: string;
+  shortcut: string;
+  title: string;
+  body: string;
+  channel: 'ALL' | InboxChannel;
+}
+
+export interface TenantChannelConfig {
+  id: string;
+  channel: InboxChannel;
+  provider:
+    | 'WHATSAPP_CLOUD'
+    | 'RESEND_EMAIL'
+    | 'META_MESSAGING'
+    | 'CUSTOM_WEBHOOK'
+    | 'SANDBOX';
+  status: 'connected' | 'sandbox' | 'disconnected';
+  display_name: string;
+  external_id: string | null;
+  webhook_secret: string;
+  verify_token: string;
+  from_email: string;
+  outbound_webhook_url: string;
+  has_credentials: boolean;
+}
+
+export interface TenantAutomationConfig {
+  lead_webhook_secret: string;
+  round_robin_enabled: boolean;
+  conversion_webhook_url: string;
+  has_conversion_secret: boolean;
+  restrict_reps_to_own_records: boolean;
+  allow_member_csv_export: boolean;
+  lost_reasons: string[];
+}
+
+// --- FASE 3: REPORTES, CAMPOS PERSONALIZADOS, CATÁLOGO Y CITAS ---
+export type CustomFieldType = 'text' | 'number' | 'select' | 'date' | 'boolean';
+
+export interface CustomFieldDefinition {
+  id: string;
+  entity_type: 'contact' | 'deal';
+  field_key: string;
+  label: string;
+  field_type: CustomFieldType;
+  options: string[];
+  required: boolean;
+  position: number;
+  active: boolean;
+}
+
+export interface WorkspaceConfig {
+  enabled_modules: CrmModuleId[];
+  active_addons?: AddonId[];
+  active_extensions?: ExtensionId[];
+  addons?: TenantAddonRecord[];
+  workspace_mode?: WorkspaceMode;
+  standalone_addon_id?: AddonId | null;
+  growth_connected?: boolean;
+  restrict_reps_to_own_records: boolean;
+  allow_member_csv_export: boolean;
+  rep_restricted: boolean;
+  can_export_csv: boolean;
+  lost_reasons: string[];
+  custom_fields: CustomFieldDefinition[];
+}
+
+// --- FASE 4: PLANTILLAS EDITABLES DE AGENCIA & ENTONGROWTH FEDERADO ---
+export interface AgencyTemplate {
+  id: string;
+  name: string;
+  description: string;
+  target_tenant_id: string | null;
+  target_tenant_name: string | null;
+  business_model: BusinessModel;
+  workspace_mode: WorkspaceMode;
+  standalone_addon_id: AddonId | null;
+  enabled_modules: CrmModuleId[];
+  addons: TenantAddonRecord[];
+  restrict_reps_to_own_records: boolean;
+  allow_member_csv_export: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProductEconomicsChannel {
+  id: string;
+  channel: string;
+  units_sold: number;
+  avg_sale_price: number;
+  unit_cost: number;
+  shipping_cost: number;
+  commission_cost: number;
+  ad_spend: number;
+  cpa: number;
+  max_cpa: number;
+  min_roas: number;
+  roas: number;
+  net_profit: number;
+  margin_pct: number;
+  refund_rate_pct: number;
+  status: 'profitable' | 'tight' | 'loss';
+}
+
+export interface ProductEconomicsGroup {
+  sku: string;
+  product_name: string;
+  units_sold: number;
+  gross_revenue: number;
+  avg_sale_price: number;
+  avg_cost_shipping: number;
+  avg_commission: number;
+  cpa: number;
+  max_cpa: number;
+  min_roas: number;
+  net_profit: number;
+  margin_pct: number;
+  status: 'profitable' | 'tight' | 'loss';
+  channels: ProductEconomicsChannel[];
+}
+
+export interface ProfitabilityResponse {
+  source: string;
+  currency: string;
+  channel: string;
+  summary: {
+    total_revenue: number;
+    total_net_profit: number;
+    total_spend: number;
+    total_units: number;
+    roas: number;
+    poas: number;
+    net_margin_pct: number;
+    avg_cpa: number;
+  };
+  products: ProductEconomicsGroup[];
+  commission_rules: GrowthCommissionsResponse['commission_rules'];
+}
+
+export interface GrowthCreativeItem {
+  id: string;
+  ad_name: string;
+  campaign_name: string;
+  channel: string;
+  creative_format: string;
+  angle: string;
+  tag: 'winner' | 'fatigue' | 'pause' | 'scale' | 'testing';
+  spend: number;
+  impressions: number;
+  clicks: number;
+  hook_rate_pct: number;
+  purchases: number;
+  attributed_revenue: number;
+  notes: string;
+  ctr_pct: number;
+  cpa: number;
+  roas: number;
+}
+
+export interface GrowthOverviewResponse {
+  source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  currency?: string;
+  channel: string;
+  summary: {
+    total_revenue: number;
+    total_net_profit: number;
+    total_units: number;
+    total_spend: number;
+    roas: number;
+    poas: number;
+    net_margin_pct: number;
+    avg_emq: number;
+    capi_events_count: number;
+    avg_cpa?: number;
+    pending_recommendations_count?: number;
+  };
+  goal: {
+    period_label: string;
+    channel: string;
+    revenue_target: number;
+    net_profit_target: number;
+    roas_target: number;
+    max_cpa_target: number;
+    min_emq_target: number;
+  } | null;
+  products?: ProductEconomicsGroup[];
+  cohorts: Array<{
+    id: string;
+    cohort_month: string;
+    channel: string;
+    customers_acquired: number;
+    avg_cpa: number;
+    lta_30d: number;
+    lta_60d: number;
+    lta_90d: number;
+    lta_180d: number;
+    repeat_rate_90d_pct: number;
+    lta90_to_cpa_ratio: number;
+  }>;
+}
+
+export interface GrowthCapiResponse {
+  source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  summary: {
+    avg_emq: number;
+    total_events: number;
+    deduplicated_count: number;
+    purchase_value: number;
+  };
+  by_channel: Array<{
+    channel: string;
+    events_count: number;
+    avg_emq: number;
+    purchases_count: number;
+    purchase_value: number;
+  }>;
+  recent_events: Array<{
+    id: string;
+    event_id: string;
+    event_name: string;
+    channel: string;
+    source: string;
+    deduplicated: number;
+    emq_score: number;
+    value: number;
+    event_time: string;
+  }>;
+}
+
+export interface GrowthCommissionsResponse {
+  source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  commission_rules: Array<{
+    id: string;
+    name: string;
+    scope_type: string;
+    scope_value: string;
+    rate_pct: number;
+    fixed_fee: number;
+    effective_from: string;
+    effective_to: string | null;
+    notes: string | null;
+  }>;
+  goal?: GrowthOverviewResponse['goal'];
+}
+
+export interface GrowthRecommendationsResponse {
+  source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  recommendations: Array<{
+    id: string;
+    rule_code: string;
+    priority_tier: number;
+    tier_label: string;
+    severity: string;
+    title: string;
+    summary: string;
+    recommended_action: string;
+    channel: string;
+    entity_ref?: string;
+    status: 'pending' | 'applied' | 'dismissed';
+    current_sample?: number;
+    min_sample?: number;
+    cooldown_hours?: number;
+    is_blocked: boolean;
+    active_blockers: string[];
+  }>;
+}
+
+export interface Product {
+  id: string;
+  sku: string | null;
+  name: string;
+  description: string;
+  category: string;
+  unit_price_cents: number;
+  currency: string;
+  active: boolean;
+}
+
+export interface DealItem {
+  id: string;
+  deal_id: string;
+  product_id: string | null;
+  product_sku?: string | null;
+  product_name?: string | null;
+  description: string;
+  quantity: number;
+  unit_price_cents: number;
+  discount_pct: number;
+  line_total_cents: number;
+  position: number;
+}
+
+export type PaymentMethod =
+  | 'YAPE_PLIN'
+  | 'TRANSFER'
+  | 'CARD'
+  | 'CASH'
+  | 'LINK'
+  | 'OTHER';
+
+export interface DealPayment {
+  id: string;
+  deal_id: string;
+  amount_cents: number;
+  currency: string;
+  payment_method: PaymentMethod;
+  reference_code: string | null;
+  paid_at: string;
+  notes: string;
+  recorded_by_name?: string | null;
+}
+
+export type AppointmentStatus =
+  | 'scheduled'
+  | 'confirmed'
+  | 'completed'
+  | 'no_show'
+  | 'cancelled';
+
+export interface Appointment {
+  id: string;
+  title: string;
+  contact_id: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
+  deal_id: string | null;
+  deal_title?: string | null;
+  assigned_to_user_id: string | null;
+  assigned_to_name?: string | null;
+  starts_at: string;
+  ends_at: string;
+  status: AppointmentStatus;
+  location_or_link: string | null;
+  notes: string;
+}
+
+export interface DailyReportResponse {
+  date: string;
+  currency: string;
+  tenant_name: string;
+  kpis: {
+    leads_new_count: number;
+    messages_inbound_count: number;
+    messages_outbound_count: number;
+    conversations_touched_count: number;
+    open_unanswered_count: number;
+    tasks_completed_today: number;
+    tasks_due_today_pending: number;
+    tasks_overdue_count: number;
+    logged_activities_today: number;
+    appointments_total: number;
+    appointments_completed: number;
+    appointments_no_show: number;
+    appointments_confirmed: number;
+    appointments_scheduled: number;
+    deals_created_count: number;
+    deals_created_cents: number;
+    deals_won_count: number;
+    deals_won_cents: number;
+    deals_lost_count: number;
+    deals_lost_cents: number;
+    payments_collected_count: number;
+    payments_collected_cents: number;
+  };
+  leads_by_source: Array<{ source: string; count: number }>;
+  lost_reasons_today: Array<{ reason: string; count: number; lost_cents: number }>;
+  won_deals_today: Array<{
+    id: string;
+    title: string;
+    amount_cents: number;
+    currency: string;
+    source: string;
+    contact_name: string | null;
+    owner_name: string | null;
+  }>;
+  by_rep: Array<{
+    user_id: string;
+    name: string;
+    role_label: string;
+    leads_assigned: number;
+    messages_sent: number;
+    tasks_completed: number;
+    activities_logged: number;
+    appointments_today: number;
+    deals_won: number;
+    won_cents: number;
+    collected_cents: number;
+  }>;
+  whatsapp_summary: string;
+}
+
+export interface OperationalReportResponse {
+  currency: string;
+  summary: {
+    avg_first_response_minutes: number | null;
+    measured_conversations: number;
+    waiting_conversations_count: number;
+    uncontacted_leads_count: number;
+    rotting_deals_count: number;
+    deals_without_next_task_count: number;
+    total_overdue_tasks_count: number;
+  };
+  waiting_conversations: Array<{
+    id: string;
+    channel: InboxChannel;
+    unread_count: number;
+    last_message_preview: string;
+    contact_name: string;
+    contact_phone: string | null;
+    assigned_to_name: string | null;
+    waiting_minutes: number;
+  }>;
+  uncontacted_leads: Array<{
+    id: string;
+    contact_name: string;
+    phone: string | null;
+    email: string | null;
+    source: LeadSource;
+    utm_campaign: string | null;
+    owner_name: string | null;
+    created_at: string;
+    hours_waiting: number;
+  }>;
+  rotting_deals: Array<{
+    id: string;
+    title: string;
+    amount_cents: number;
+    currency: string;
+    stage_name: string;
+    stage_color: string;
+    rotting_days: number;
+    days_in_stage: number;
+    contact_name: string | null;
+    owner_name: string | null;
+  }>;
+  deals_without_next_task: Array<{
+    id: string;
+    title: string;
+    amount_cents: number;
+    currency: string;
+    stage_name: string;
+    stage_color: string;
+    contact_name: string | null;
+    owner_name: string | null;
+  }>;
+  workload_by_rep: Array<{
+    user_id: string;
+    name: string;
+    role_label: string;
+    active_leads_count: number;
+    open_conversations_count: number;
+    unread_messages_count: number;
+    open_deals_count: number;
+    open_pipeline_cents: number;
+    rotting_deals_count: number;
+    pending_tasks_count: number;
+    overdue_tasks_count: number;
+    avg_first_response_minutes: number | null;
+  }>;
+  appointments_health: {
+    total_last_30d: number;
+    completed_count: number;
+    no_show_count: number;
+    cancelled_count: number;
+    attendance_rate_pct: number | null;
+    no_show_rate_pct: number | null;
+    by_rep: Array<{
+      user_id: string | null;
+      name: string | null;
+      total: number;
+      completed: number;
+      no_show: number;
+    }>;
+  };
+}
+
+export interface CommercialReportResponse {
+  currency: string;
+  tenant_name: string;
+  period: { range: string; from: string; to: string };
+  summary: {
+    leads_created: number;
+    deals_created: number;
+    deals_won: number;
+    deals_lost: number;
+    won_cents: number;
+    lost_cents: number;
+    collected_cents: number;
+    avg_ticket_cents: number;
+    win_rate_pct: number;
+    avg_sales_cycle_days: number | null;
+    avg_first_response_minutes: number | null;
+  };
+  daily_trend: Array<{
+    date: string;
+    leads_count: number;
+    won_count: number;
+    won_cents: number;
+    collected_cents: number;
+  }>;
+  by_rep: Array<{
+    user_id: string;
+    name: string;
+    role_label: string;
+    leads_count: number;
+    open_deals_count: number;
+    won_count: number;
+    lost_count: number;
+    win_rate_pct: number;
+    won_cents: number;
+    collected_cents: number;
+    avg_ticket_cents: number;
+    avg_first_response_minutes: number | null;
+  }>;
+  attribution: Array<{
+    source: string;
+    utm_campaign: string;
+    leads_count: number;
+    won_count: number;
+    won_cents: number;
+    conversion_rate_pct: number;
+  }>;
+  lost_reasons: Array<{
+    reason: string;
+    deals_count: number;
+    lost_cents: number;
+    share_pct: number;
+  }>;
+  funnel_stages: Array<{
+    stage_id: string;
+    stage_name: string;
+    color: string;
+    position: number;
+    stage_type: StageType;
+    rotting_days: number;
+    deals_count: number;
+    amount_cents: number;
+    rotting_count: number;
+  }>;
+}

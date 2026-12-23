@@ -1,0 +1,3 @@
+# Copiar a .dev.vars para desarrollo local (este archivo NO se sube a Git)
+# En producción usar: npx wrangler secret put JWT_SECRET
+JWT_SECRET=replace-with-a-random-64-char-secret-for-local-dev

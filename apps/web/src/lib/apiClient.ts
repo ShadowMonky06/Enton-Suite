@@ -1,0 +1,1356 @@
+import {
+  Activity,
+  ActivityType,
+  AddonId,
+  AgencyTemplate,
+  AgencyUser,
+  Appointment,
+  AppointmentStatus,
+  AuditActivity,
+  AuthUser,
+  BusinessModel,
+  CatalogExtensionItem,
+  CommercialReportResponse,
+  Company,
+  CompanyDetail360,
+  Contact,
+  ContactDetail,
+  ConversationDetail,
+  ConversationListItem,
+  ConversationStatus,
+  CrmModuleId,
+  CustomFieldDefinition,
+  CustomFieldType,
+  DailyReportResponse,
+  DashboardSummary,
+  Deal,
+  DealDetail,
+  DealItem,
+  DealPayment,
+  ExtensionId,
+  ExtensionRequest,
+  ExtensionRequestStatus,
+  GlobalSearchResults,
+  GrowthCapiResponse,
+  GrowthCommissionsResponse,
+  GrowthCreativeItem,
+  GrowthOverviewResponse,
+  GrowthRecommendationsResponse,
+  InboxChannel,
+  InboxMessage,
+  LoginMotionStyle,
+  MessageDirection,
+  OperationalReportResponse,
+  PaymentMethod,
+  Pipeline,
+  PipelineStage,
+  Product,
+  ProfitabilityResponse,
+  QuickReply,
+  Tag,
+  TaskPriority,
+  TeamMember,
+  Tenant,
+  TenantAddonRecord,
+  TenantAutomationConfig,
+  TenantBrand,
+  TenantChannelConfig,
+  TenantExtensionRecord,
+  TenantPlan,
+  TenantStatus,
+  WorkspaceConfig,
+  WorkspaceMode,
+} from '../types/api';
+
+const API_BASE_URL =
+  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ||
+  'http://localhost:8787';
+
+const ACCESS_TOKEN_KEY = 'enton-crm-access-token';
+const REFRESH_TOKEN_KEY = 'enton-crm-refresh-token';
+const ACTIVE_TENANT_KEY = 'enton-crm-active-tenant';
+
+export class ApiError extends Error {
+  status: number;
+  body: unknown;
+  constructor(status: number, message: string, body?: unknown) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function getStoredAccessToken(): string | null {
+  return typeof window !== 'undefined'
+    ? window.localStorage.getItem(ACCESS_TOKEN_KEY)
+    : null;
+}
+
+export function getStoredRefreshToken(): string | null {
+  return typeof window !== 'undefined'
+    ? window.localStorage.getItem(REFRESH_TOKEN_KEY)
+    : null;
+}
+
+export function setSessionTokens(
+  accessToken: string | null,
+  refreshToken?: string | null
+): void {
+  if (typeof window === 'undefined') return;
+  if (accessToken) {
+    window.localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
+  } else {
+    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+  }
+  if (refreshToken !== undefined) {
+    if (refreshToken) {
+      window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+    } else {
+      window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+    }
+  }
+}
+
+export function getActiveTenantId(): string | null {
+  return typeof window !== 'undefined'
+    ? window.localStorage.getItem(ACTIVE_TENANT_KEY)
+    : null;
+}
+
+export function setActiveTenantId(tenantId: string | null): void {
+  if (typeof window === 'undefined') return;
+  if (tenantId) {
+    window.localStorage.setItem(ACTIVE_TENANT_KEY, tenantId);
+  } else {
+    window.localStorage.removeItem(ACTIVE_TENANT_KEY);
+  }
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+async function tryRefreshSession(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+  const rt = getStoredRefreshToken();
+  if (!rt) return false;
+
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: rt }),
+      });
+      if (!res.ok) {
+        setSessionTokens(null, null);
+        return false;
+      }
+      const data = (await res.json()) as {
+        access_token: string;
+        refresh_token: string;
+      };
+      setSessionTokens(data.access_token, data.refresh_token);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
+async function request<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    body?: unknown;
+    tenantId?: string | null;
+    skipAuth?: boolean;
+    skipTenantHeader?: boolean;
+    retried?: boolean;
+  } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (!options.skipAuth) {
+    const token = getStoredAccessToken();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+  }
+
+  if (!options.skipTenantHeader) {
+    const effectiveTenant =
+      options.tenantId !== undefined ? options.tenantId : getActiveTenantId();
+    if (effectiveTenant) {
+      headers['X-Tenant-Id'] = effectiveTenant;
+    }
+  }
+
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (res.status === 401 && !options.skipAuth && !options.retried) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      return request<T>(path, { ...options, retried: true });
+    }
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      (data as { error?: string }).error || `Error HTTP ${res.status}`,
+      data
+    );
+  }
+  return data as T;
+}
+
+function buildQuery(params: Record<string, string | number | undefined | null>) {
+  const sp = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      sp.set(k, String(v));
+    }
+  });
+  const str = sp.toString();
+  return str ? `?${str}` : '';
+}
+
+export const apiClient = {
+  baseUrl: API_BASE_URL,
+
+  health: () =>
+    request<{ service: string; status: string }>('/health', {
+      skipAuth: true,
+      skipTenantHeader: true,
+    }),
+
+  // --- AUTH ---
+  login: async (email: string, password: string) => {
+    const res = await request<{
+      access_token: string;
+      refresh_token: string;
+      expires_in: number;
+      user: AuthUser;
+      tenant: Tenant | null;
+    }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      skipAuth: true,
+      skipTenantHeader: true,
+    });
+    setSessionTokens(res.access_token, res.refresh_token);
+    if (res.user.tenant_id) {
+      setActiveTenantId(res.user.tenant_id);
+    }
+    return res;
+  },
+
+  logout: async () => {
+    const rt = getStoredRefreshToken();
+    try {
+      if (rt) {
+        await request('/api/v1/auth/logout', {
+          method: 'POST',
+          body: { refresh_token: rt },
+          skipAuth: true,
+          skipTenantHeader: true,
+        });
+      }
+    } catch {
+      // ignore network error on logout
+    } finally {
+      setSessionTokens(null, null);
+      setActiveTenantId(null);
+    }
+  },
+
+  me: () =>
+    request<{ user: AuthUser; tenant: Tenant | null }>('/api/v1/auth/me', {
+      skipTenantHeader: true,
+    }),
+
+  changePassword: async (current_password: string, new_password: string) => {
+    const res = await request<{
+      ok: boolean;
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      other_sessions_revoked?: boolean;
+    }>('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: { current_password, new_password },
+      skipTenantHeader: true,
+    });
+    if (res.access_token && res.refresh_token) {
+      setSessionTokens(res.access_token, res.refresh_token);
+    }
+    return res;
+  },
+
+  logoutAllOtherSessions: async () => {
+    const res = await request<{
+      ok: boolean;
+      kept_current_session: boolean;
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    }>('/api/v1/auth/logout-all', {
+      method: 'POST',
+      body: { keep_current_session: true },
+      skipTenantHeader: true,
+    });
+    if (res.access_token && res.refresh_token) {
+      setSessionTokens(res.access_token, res.refresh_token);
+    }
+    return res;
+  },
+
+  getBrandBySlug: (slugOrDomain: string) =>
+    request<{ brand: TenantBrand }>(
+      `/api/v1/auth/brand/${encodeURIComponent(slugOrDomain)}`,
+      { skipAuth: true, skipTenantHeader: true }
+    ),
+
+  // --- AGENCY ---
+  getAgencyTenants: () =>
+    request<{ tenants: Tenant[] }>('/api/v1/agency/tenants', {
+      skipTenantHeader: true,
+    }),
+
+  createAgencyTenant: (payload: {
+    name: string;
+    industry: string;
+    currency: string;
+    plan: TenantPlan;
+    business_model: BusinessModel;
+    enabled_modules?: CrmModuleId[];
+    logo_url?: string | null;
+    brand_primary?: string;
+    brand_secondary?: string;
+    login_motion?: LoginMotionStyle;
+    tagline?: string;
+    email_domain?: string | null;
+    template_id?: string | null;
+  }) =>
+    request<{
+      id: string;
+      slug: string;
+      status: TenantStatus;
+      business_model: BusinessModel;
+    }>('/api/v1/agency/tenants', {
+      method: 'POST',
+      body: payload,
+      skipTenantHeader: true,
+    }),
+
+  patchAgencyTenant: (
+    tenantId: string,
+    patch: Partial<{
+      name: string;
+      industry: string;
+      currency: string;
+      status: TenantStatus;
+      plan: TenantPlan;
+      business_model: BusinessModel;
+      enabled_modules: CrmModuleId[];
+      logo_url: string | null;
+      brand_primary: string;
+      brand_secondary: string;
+      login_motion: LoginMotionStyle;
+      tagline: string;
+      email_domain: string | null;
+      restrict_reps_to_own_records: boolean;
+      allow_member_csv_export: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean }>(`/api/v1/agency/tenants/${tenantId}`, {
+      method: 'PATCH',
+      body: patch,
+      skipTenantHeader: true,
+    }),
+
+  getAgencyUsers: () =>
+    request<{ users: AgencyUser[] }>('/api/v1/agency/users', {
+      skipTenantHeader: true,
+    }),
+
+  createAgencyUser: (payload: {
+    name: string;
+    email: string;
+    password: string;
+    role: 'CLIENT_OWNER' | 'CLIENT_MEMBER';
+    role_label: string;
+    tenant_id: string;
+  }) =>
+    request<{ id: string }>('/api/v1/agency/users', {
+      method: 'POST',
+      body: payload,
+      skipTenantHeader: true,
+    }),
+
+  patchAgencyUser: (
+    userId: string,
+    patch: Partial<{
+      name: string;
+      role: 'CLIENT_OWNER' | 'CLIENT_MEMBER';
+      role_label: string;
+      tenant_id: string;
+      active: boolean;
+      allowed_modules: CrmModuleId[];
+    }>
+  ) =>
+    request<{ ok: boolean }>(`/api/v1/agency/users/${userId}`, {
+      method: 'PATCH',
+      body: patch,
+      skipTenantHeader: true,
+    }),
+
+  resetAgencyUserPassword: (userId: string, new_password: string) =>
+    request<{ ok: boolean }>(`/api/v1/agency/users/${userId}/password`, {
+      method: 'PATCH',
+      body: { new_password },
+      skipTenantHeader: true,
+    }),
+
+  getAgencyActivity: () =>
+    request<{ activities: AuditActivity[] }>('/api/v1/agency/activity', {
+      skipTenantHeader: true,
+    }),
+
+  // --- TEAM & DASHBOARD ---
+  getTeam: (includeInactive = false) =>
+    request<{ members: TeamMember[] }>(
+      `/api/v1/team${buildQuery({ include_inactive: includeInactive ? 1 : undefined })}`
+    ),
+
+  createTeamMember: (payload: {
+    name: string;
+    email: string;
+    password: string;
+    role: 'CLIENT_OWNER' | 'CLIENT_MEMBER';
+    role_label: string;
+  }) =>
+    request<{ id: string; email: string }>('/api/v1/team/members', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchTeamMember: (
+    memberId: string,
+    patch: Partial<{
+      name: string;
+      role: 'CLIENT_OWNER' | 'CLIENT_MEMBER';
+      role_label: string;
+      active: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean }>(`/api/v1/team/members/${memberId}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  resetTeamMemberPassword: (memberId: string, new_password: string) =>
+    request<{ ok: boolean }>(`/api/v1/team/members/${memberId}/password`, {
+      method: 'PATCH',
+      body: { new_password },
+    }),
+
+  getDashboardSummary: () =>
+    request<DashboardSummary>('/api/v1/dashboard/summary'),
+
+  globalSearch: (q: string) =>
+    request<GlobalSearchResults>(`/api/v1/search${buildQuery({ q })}`),
+
+  // --- COMPANIES (B2B) ---
+  getCompanies: (params?: {
+    q?: string;
+    account_status?: string;
+    owner_id?: string;
+    page?: number;
+    page_size?: number;
+  }) =>
+    request<{
+      companies: Company[];
+      pagination: { page: number; page_size: number; total: number };
+    }>(`/api/v1/companies${buildQuery(params ?? {})}`),
+
+  getCompany360: (id: string) =>
+    request<CompanyDetail360>(`/api/v1/companies/${id}`),
+
+  createCompany: (payload: Partial<Company> & { name: string }) =>
+    request<{ company: Company }>('/api/v1/companies', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchCompany: (id: string, patch: Partial<Company>) =>
+    request<{ ok: boolean }>(`/api/v1/companies/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  deleteCompany: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/companies/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- CONTACTS ---
+  getContacts: (params?: {
+    q?: string;
+    company_id?: string;
+    owner_id?: string;
+    lifecycle_stage?: string;
+    source?: string;
+    page?: number;
+    page_size?: number;
+  }) =>
+    request<{
+      contacts: Contact[];
+      pagination: { page: number; page_size: number; total: number };
+    }>(`/api/v1/contacts${buildQuery(params ?? {})}`),
+
+  importContactsCsv: (payload: {
+    use_round_robin: boolean;
+    rows: Array<{
+      first_name: string;
+      last_name?: string;
+      phone?: string | null;
+      email?: string | null;
+      interest?: string | null;
+      city?: string | null;
+      instagram_handle?: string | null;
+      document_id?: string | null;
+      source?: string;
+      utm_campaign?: string | null;
+    }>;
+  }) =>
+    request<{ ok: boolean; created: number; skipped: number }>(
+      '/api/v1/contacts/import',
+      { method: 'POST', body: payload }
+    ),
+
+  getContactDetail: (id: string) =>
+    request<ContactDetail>(`/api/v1/contacts/${id}`),
+
+  createContact: (
+    payload: Partial<Contact> & { first_name: string; auto_match_company?: boolean }
+  ) =>
+    request<{ contact: Contact; auto_matched_company: boolean }>(
+      '/api/v1/contacts',
+      {
+        method: 'POST',
+        body: payload,
+      }
+    ),
+
+  patchContact: (id: string, patch: Partial<Contact>) =>
+    request<{ ok: boolean }>(`/api/v1/contacts/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  deleteContact: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/contacts/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- PIPELINES & DEALS ---
+  getPipelines: () => request<{ pipelines: Pipeline[] }>('/api/v1/pipelines'),
+
+  replacePipelineStages: (
+    pipelineId: string,
+    stages: Array<{
+      id?: string;
+      name: string;
+      color: string;
+      probability_pct: number;
+      stage_type: 'open' | 'won' | 'lost';
+      rotting_days?: number;
+    }>
+  ) =>
+    request<{ ok: boolean; stages: PipelineStage[] }>(
+      `/api/v1/pipelines/${pipelineId}/stages`,
+      {
+        method: 'PATCH',
+        body: { stages },
+      }
+    ),
+
+  getDeals: (params?: {
+    pipeline_id?: string;
+    stage_id?: string;
+    company_id?: string;
+    owner_id?: string;
+    status?: string;
+    q?: string;
+  }) => request<{ deals: Deal[] }>(`/api/v1/deals${buildQuery(params ?? {})}`),
+
+  getDealDetail: (id: string) => request<DealDetail>(`/api/v1/deals/${id}`),
+
+  createDeal: (payload: {
+    title: string;
+    pipeline_id?: string;
+    stage_id?: string;
+    company_id?: string | null;
+    primary_contact_id?: string | null;
+    owner_id?: string | null;
+    amount_cents: number;
+    currency?: string;
+    expected_close_date?: string | null;
+    source?: string;
+    custom_fields?: Record<string, unknown>;
+  }) =>
+    request<{ deal: Deal }>('/api/v1/deals', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchDeal: (id: string, patch: Partial<Deal>) =>
+    request<{ ok: boolean }>(`/api/v1/deals/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  moveDeal: (
+    id: string,
+    payload: { stage_id: string; position: number; lost_reason?: string | null }
+  ) =>
+    request<{
+      ok: boolean;
+      id: string;
+      stage_id: string;
+      status: string;
+      closed_at: string | null;
+    }>(`/api/v1/deals/${id}/move`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  deleteDeal: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/deals/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- ACTIVITIES & TASKS ---
+  getActivities: (params?: {
+    view?: 'my_tasks' | 'tasks';
+    bucket?: 'overdue' | 'today' | 'upcoming' | 'completed' | 'pending' | 'all';
+    type?: ActivityType;
+    company_id?: string;
+    contact_id?: string;
+    deal_id?: string;
+  }) =>
+    request<{ activities: Activity[] }>(
+      `/api/v1/activities${buildQuery(params ?? {})}`
+    ),
+
+  createActivity: (payload: {
+    type: Exclude<ActivityType, 'system_event'>;
+    title: string;
+    body?: string;
+    due_at?: string | null;
+    priority?: TaskPriority;
+    assigned_to_user_id?: string | null;
+    company_id?: string | null;
+    contact_id?: string | null;
+    deal_id?: string | null;
+  }) =>
+    request<{ activity: Activity }>('/api/v1/activities', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  toggleActivityComplete: (id: string) =>
+    request<{ ok: boolean; completed_at: string | null }>(
+      `/api/v1/activities/${id}/complete`,
+      { method: 'PATCH' }
+    ),
+
+  deleteActivity: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/activities/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- TAGS ---
+  getTags: () => request<{ tags: Tag[] }>('/api/v1/tags'),
+
+  createTag: (payload: { name: string; color: string }) =>
+    request<{ tag: Tag }>('/api/v1/tags', { method: 'POST', body: payload }),
+
+  deleteTag: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/tags/${id}`, { method: 'DELETE' }),
+
+  assignTag: (payload: {
+    tag_id: string;
+    entity_type: 'company' | 'contact' | 'deal';
+    entity_id: string;
+  }) =>
+    request<{ ok: boolean }>('/api/v1/tags/assign', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  unassignTag: (payload: {
+    tag_id: string;
+    entity_type: 'company' | 'contact' | 'deal';
+    entity_id: string;
+  }) =>
+    request<{ ok: boolean }>('/api/v1/tags/assign', {
+      method: 'DELETE',
+      body: payload,
+    }),
+
+  // --- FASE 2: INBOX OMNICANAL ---
+  getInboxUnreadCount: () =>
+    request<{ unread_total: number; open_count: number }>(
+      '/api/v1/inbox/unread-count'
+    ),
+
+  getConversations: (params?: {
+    status?: ConversationStatus | 'all';
+    channel?: InboxChannel | 'ALL';
+    assigned?: 'me' | 'unassigned' | 'all';
+    q?: string;
+  }) =>
+    request<{
+      conversations: ConversationListItem[];
+      unread_total: number;
+    }>(`/api/v1/inbox/conversations${buildQuery(params ?? {})}`),
+
+  openConversation: (payload: {
+    contact_id: string;
+    channel: InboxChannel;
+    subject?: string | null;
+    deal_id?: string | null;
+  }) =>
+    request<{ id: string; reused: boolean }>('/api/v1/inbox/conversations', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getConversationDetail: (id: string) =>
+    request<ConversationDetail>(`/api/v1/inbox/conversations/${id}`),
+
+  sendMessage: (
+    conversationId: string,
+    payload: {
+      body: string;
+      direction: Exclude<MessageDirection, 'inbound'>;
+      subject?: string | null;
+    }
+  ) =>
+    request<{ message: InboxMessage; mode: 'live' | 'sandbox' }>(
+      `/api/v1/inbox/conversations/${conversationId}/messages`,
+      { method: 'POST', body: payload }
+    ),
+
+  patchConversation: (
+    conversationId: string,
+    patch: Partial<{
+      status: ConversationStatus;
+      assigned_to_user_id: string | null;
+      deal_id: string | null;
+      subject: string | null;
+    }>
+  ) =>
+    request<{ ok: boolean }>(`/api/v1/inbox/conversations/${conversationId}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  simulateInboundMessage: (conversationId: string, body: string) =>
+    request<{ ok: boolean; message_id: string }>(
+      `/api/v1/inbox/conversations/${conversationId}/simulate-inbound`,
+      { method: 'POST', body: { body } }
+    ),
+
+  getQuickReplies: () =>
+    request<{ quick_replies: QuickReply[] }>('/api/v1/inbox/quick-replies'),
+
+  createQuickReply: (payload: {
+    shortcut: string;
+    title: string;
+    body: string;
+    channel: 'ALL' | InboxChannel;
+  }) =>
+    request<{ quick_reply: QuickReply }>('/api/v1/inbox/quick-replies', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  deleteQuickReply: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/inbox/quick-replies/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- FASE 2: SETTINGS CANALES & AUTOMATIZACIÓN ---
+  getSettingsChannels: () =>
+    request<{ tenant_slug: string; channels: TenantChannelConfig[] }>(
+      '/api/v1/settings/channels'
+    ),
+
+  patchSettingsChannel: (
+    channel: InboxChannel,
+    payload: {
+      provider?: TenantChannelConfig['provider'];
+      status?: TenantChannelConfig['status'];
+      display_name?: string;
+      external_id?: string | null;
+      config?: {
+        access_token?: string;
+        api_key?: string;
+        from_email?: string;
+        outbound_webhook_url?: string;
+      };
+      regenerate_secret?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean }>(`/api/v1/settings/channels/${channel}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  getSettingsAutomation: () =>
+    request<{ tenant_slug: string; automation: TenantAutomationConfig }>(
+      '/api/v1/settings/automation'
+    ),
+
+  patchSettingsAutomation: (payload: {
+    round_robin_enabled?: boolean;
+    conversion_webhook_url?: string | null;
+    conversion_webhook_secret?: string | null;
+    regenerate_lead_secret?: boolean;
+    restrict_reps_to_own_records?: boolean;
+    allow_member_csv_export?: boolean;
+    lost_reasons?: string[];
+  }) =>
+    request<{
+      ok: boolean;
+      lead_webhook_secret: string;
+      round_robin_enabled: boolean;
+      restrict_reps_to_own_records: boolean;
+      allow_member_csv_export: boolean;
+      lost_reasons: string[];
+    }>('/api/v1/settings/automation', {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  // --- FASE 3: WORKSPACE CONFIG & CAMPOS PERSONALIZADOS ---
+  getWorkspaceConfig: () =>
+    request<WorkspaceConfig>('/api/v1/settings/workspace-config'),
+
+  getCustomFields: (entityType?: 'contact' | 'deal') =>
+    request<{ custom_fields: CustomFieldDefinition[] }>(
+      `/api/v1/settings/custom-fields${buildQuery({ entity_type: entityType })}`
+    ),
+
+  createCustomField: (payload: {
+    entity_type: 'contact' | 'deal';
+    label: string;
+    field_type: CustomFieldType;
+    options?: string[];
+    required?: boolean;
+  }) =>
+    request<{ id: string; field_key: string }>('/api/v1/settings/custom-fields', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  deleteCustomField: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/settings/custom-fields/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- FASE 3: REPORTES (DIARIO, OPERACIONAL, COMERCIAL) ---
+  getDailyReport: (date?: string) =>
+    request<DailyReportResponse>(
+      `/api/v1/reports/daily${buildQuery({ date })}`
+    ),
+
+  getOperationalReport: () =>
+    request<OperationalReportResponse>('/api/v1/reports/operational'),
+
+  getCommercialReport: (params?: {
+    range?: '7d' | '30d' | '90d' | 'month' | 'all' | 'custom';
+    from?: string;
+    to?: string;
+  }) =>
+    request<CommercialReportResponse>(
+      `/api/v1/reports/commercial${buildQuery(params ?? {})}`
+    ),
+
+  // --- FASE 3: CATÁLOGO, ÍTEMS Y ABONOS ---
+  getProducts: (params?: { q?: string; include_inactive?: boolean }) =>
+    request<{ products: Product[] }>(
+      `/api/v1/catalog/products${buildQuery({
+        q: params?.q,
+        include_inactive: params?.include_inactive ? 1 : undefined,
+      })}`
+    ),
+
+  createProduct: (payload: {
+    sku?: string | null;
+    name: string;
+    description?: string;
+    category?: string;
+    unit_price_cents: number;
+    currency?: string;
+  }) =>
+    request<{ id: string }>('/api/v1/catalog/products', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchProduct: (
+    id: string,
+    patch: Partial<{
+      sku: string | null;
+      name: string;
+      description: string;
+      category: string;
+      unit_price_cents: number;
+      active: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean }>(`/api/v1/catalog/products/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  deleteProduct: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/catalog/products/${id}`, {
+      method: 'DELETE',
+    }),
+
+  addDealItem: (
+    dealId: string,
+    payload: {
+      product_id?: string | null;
+      description: string;
+      quantity: number;
+      unit_price_cents: number;
+      discount_pct?: number;
+      sync_deal_amount?: boolean;
+    }
+  ) =>
+    request<{
+      id: string;
+      line_total_cents: number;
+      synced_amount_cents: number | null;
+    }>(`/api/v1/catalog/deals/${dealId}/items`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  deleteDealItem: (dealId: string, itemId: string, syncDealAmount = true) =>
+    request<{ ok: boolean }>(
+      `/api/v1/catalog/deals/${dealId}/items/${itemId}?sync_deal_amount=${syncDealAmount ? '1' : '0'}`,
+      { method: 'DELETE' }
+    ),
+
+  getDealItems: (dealId: string) =>
+    request<{ items: DealItem[] }>(`/api/v1/catalog/deals/${dealId}/items`),
+
+  getDealPayments: (dealId: string) =>
+    request<{
+      payments: DealPayment[];
+      paid_cents: number;
+      balance_cents: number;
+    }>(`/api/v1/catalog/deals/${dealId}/payments`),
+
+  addDealPayment: (
+    dealId: string,
+    payload: {
+      amount_cents: number;
+      payment_method: PaymentMethod;
+      reference_code?: string | null;
+      paid_at?: string;
+      notes?: string;
+    }
+  ) =>
+    request<{ id: string }>(`/api/v1/catalog/deals/${dealId}/payments`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  deleteDealPayment: (dealId: string, paymentId: string) =>
+    request<{ ok: boolean }>(
+      `/api/v1/catalog/deals/${dealId}/payments/${paymentId}`,
+      { method: 'DELETE' }
+    ),
+
+  // --- FASE 3: AGENDA DE CITAS & RESERVA PÚBLICA ---
+  getAppointments: (params?: {
+    from?: string;
+    to?: string;
+    status?: AppointmentStatus | 'all';
+    assigned_to_user_id?: string;
+  }) =>
+    request<{
+      tenant_slug: string;
+      appointments: Appointment[];
+      summary: {
+        total: number;
+        upcoming: number;
+        completed: number;
+        no_show: number;
+        attendance_rate_pct: number | null;
+      };
+    }>(`/api/v1/appointments${buildQuery(params ?? {})}`),
+
+  createAppointment: (payload: {
+    title: string;
+    contact_id?: string | null;
+    deal_id?: string | null;
+    assigned_to_user_id?: string | null;
+    starts_at: string;
+    ends_at?: string;
+    status?: AppointmentStatus;
+    location_or_link?: string | null;
+    notes?: string;
+  }) =>
+    request<{ id: string }>('/api/v1/appointments', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  updateAppointmentStatus: (id: string, status: AppointmentStatus) =>
+    request<{ ok: boolean; status: AppointmentStatus }>(
+      `/api/v1/appointments/${id}/status`,
+      { method: 'PATCH', body: { status } }
+    ),
+
+  deleteAppointment: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/appointments/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getPublicBookingInfo: (tenantSlug: string) =>
+    request<{
+      brand: TenantBrand & { currency: string; timezone: string };
+      services: Array<{
+        id: string;
+        name: string;
+        category: string;
+        unit_price_cents: number;
+        currency: string;
+      }>;
+    }>(`/api/v1/public/booking/${encodeURIComponent(tenantSlug)}`, {
+      skipAuth: true,
+      skipTenantHeader: true,
+    }),
+
+  submitPublicBooking: (
+    tenantSlug: string,
+    payload: {
+      first_name: string;
+      last_name?: string;
+      phone: string;
+      email?: string | null;
+      service_title: string;
+      date: string;
+      time: string;
+      notes?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      appointment_id: string;
+      starts_at: string;
+      tenant_name: string;
+    }>(`/api/v1/public/booking/${encodeURIComponent(tenantSlug)}`, {
+      method: 'POST',
+      body: payload,
+      skipAuth: true,
+      skipTenantHeader: true,
+    }),
+
+  // --- FASE 4: PLANTILLAS DE AGENCIA, ADD-ONS Y ENTONGROWTH ---
+  getAgencyTemplates: () =>
+    request<{ templates: AgencyTemplate[] }>('/api/v1/agency/templates', {
+      skipTenantHeader: true,
+    }),
+
+  createAgencyTemplate: (payload: {
+    name: string;
+    description?: string;
+    target_tenant_id?: string | null;
+    business_model: BusinessModel;
+    workspace_mode: WorkspaceMode;
+    standalone_addon_id?: AddonId | null;
+    enabled_modules: CrmModuleId[];
+    addons: TenantAddonRecord[];
+    restrict_reps_to_own_records?: boolean;
+    allow_member_csv_export?: boolean;
+  }) =>
+    request<{ id: string; name: string }>('/api/v1/agency/templates', {
+      method: 'POST',
+      body: payload,
+      skipTenantHeader: true,
+    }),
+
+  patchAgencyTemplate: (
+    id: string,
+    patch: Partial<{
+      name: string;
+      description: string;
+      target_tenant_id: string | null;
+      business_model: BusinessModel;
+      workspace_mode: WorkspaceMode;
+      standalone_addon_id: AddonId | null;
+      enabled_modules: CrmModuleId[];
+      addons: TenantAddonRecord[];
+      restrict_reps_to_own_records: boolean;
+      allow_member_csv_export: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/agency/templates/${id}`, {
+      method: 'PATCH',
+      body: patch,
+      skipTenantHeader: true,
+    }),
+
+  deleteAgencyTemplate: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/agency/templates/${id}`, {
+      method: 'DELETE',
+      skipTenantHeader: true,
+    }),
+
+  getTenantAddons: (tenantId: string) =>
+    request<{
+      tenant_id: string;
+      business_model: BusinessModel;
+      enabled_modules: CrmModuleId[];
+      workspace_mode: WorkspaceMode;
+      standalone_addon_id: AddonId | null;
+      restrict_reps_to_own_records: boolean;
+      allow_member_csv_export: boolean;
+      addons: TenantAddonRecord[];
+      extensions?: TenantExtensionRecord[];
+      growth_connection: {
+        growth_api_url: string;
+        growth_tenant_id: string;
+        has_interop_secret: boolean;
+      };
+    }>(`/api/v1/agency/tenants/${tenantId}/addons`, {
+      skipTenantHeader: true,
+    }),
+
+  patchTenantAddons: (
+    tenantId: string,
+    payload: {
+      apply_template_id?: string;
+      workspace_mode?: WorkspaceMode;
+      standalone_addon_id?: AddonId | null;
+      enabled_modules?: CrmModuleId[];
+      addons?: TenantAddonRecord[];
+      extensions?: TenantExtensionRecord[];
+      restrict_reps_to_own_records?: boolean;
+      allow_member_csv_export?: boolean;
+      growth_api_url?: string | null;
+      growth_tenant_id?: string | null;
+      growth_interop_secret?: string | null;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      tenant_id: string;
+      workspace_mode: WorkspaceMode;
+      enabled_modules: CrmModuleId[];
+    }>(`/api/v1/agency/tenants/${tenantId}/addons`, {
+      method: 'PATCH',
+      body: payload,
+      skipTenantHeader: true,
+    }),
+
+  testTenantGrowthConnection: (
+    tenantId: string,
+    payload?: {
+      growth_api_url?: string;
+      growth_tenant_id?: string;
+      growth_interop_secret?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      remote?: { tenant_name: string; plan: string };
+      error?: string;
+    }>(`/api/v1/agency/tenants/${tenantId}/growth/test-connection`, {
+      method: 'POST',
+      body: payload ?? {},
+      skipTenantHeader: true,
+    }),
+
+  // --- FASE 5: CATÁLOGO DE EXTENSIONES, PETICIONES, RENTABILIDAD Y ENTONGROWTH NATIVO ---
+  getExtensionsCatalog: () =>
+    request<{
+      currency: string;
+      active_extensions: ExtensionId[];
+      active_addons: AddonId[];
+      items: CatalogExtensionItem[];
+      requests: ExtensionRequest[];
+    }>('/api/v1/extensions/catalog'),
+
+  createExtensionRequest: (payload: {
+    item_id: string;
+    client_notes?: string;
+    priority?: 'low' | 'medium' | 'high';
+  }) =>
+    request<{ request: ExtensionRequest }>('/api/v1/extensions/requests', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getAgencyRequests: (status?: ExtensionRequestStatus | 'all') =>
+    request<{
+      requests: ExtensionRequest[];
+      pending_count: number;
+    }>(`/api/v1/agency/requests${buildQuery({ status })}`, {
+      skipTenantHeader: true,
+    }),
+
+  patchAgencyRequest: (
+    id: string,
+    payload: {
+      status?: ExtensionRequestStatus;
+      quoted_setup_cents?: number | null;
+      quoted_monthly_cents?: number | null;
+      currency?: string;
+      agency_notes?: string;
+      priority?: 'low' | 'medium' | 'high';
+    }
+  ) =>
+    request<{ request: ExtensionRequest }>(`/api/v1/agency/requests/${id}`, {
+      method: 'PATCH',
+      body: payload,
+      skipTenantHeader: true,
+    }),
+
+  approveAgencyRequest: (
+    id: string,
+    payload?: {
+      quoted_setup_cents?: number | null;
+      quoted_monthly_cents?: number | null;
+      agency_notes?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      request: ExtensionRequest;
+      enabled_modules: CrmModuleId[];
+    }>(`/api/v1/agency/requests/${id}/approve`, {
+      method: 'POST',
+      body: payload ?? {},
+      skipTenantHeader: true,
+    }),
+
+  getProfitability: (channel = 'ALL') =>
+    request<ProfitabilityResponse>(
+      `/api/v1/addons/profitability${buildQuery({ channel })}`
+    ),
+
+  createProfitabilityItem: (payload: {
+    sku: string;
+    product_name: string;
+    channel: string;
+    units_sold: number;
+    avg_sale_price: number;
+    unit_cost: number;
+    shipping_cost?: number;
+    commission_cost?: number;
+    ad_spend?: number;
+    refund_rate_pct?: number;
+    period_label?: string;
+  }) =>
+    request<{ item: Record<string, unknown> }>(
+      '/api/v1/addons/profitability/items',
+      { method: 'POST', body: payload }
+    ),
+
+  deleteProfitabilityItem: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/addons/profitability/items/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getGrowthOverview: (channel = 'ALL') =>
+    request<GrowthOverviewResponse>(
+      `/api/v1/addons/growth/overview${buildQuery({ channel })}`
+    ),
+
+  getGrowthCapi: () =>
+    request<GrowthCapiResponse>('/api/v1/addons/growth/capi'),
+
+  getGrowthCreatives: (channel = 'ALL') =>
+    request<{ source: string; creatives: GrowthCreativeItem[] }>(
+      `/api/v1/addons/growth/creatives${buildQuery({ channel })}`
+    ),
+
+  patchGrowthCreative: (
+    id: string,
+    payload: {
+      tag?: GrowthCreativeItem['tag'];
+      notes?: string;
+    }
+  ) =>
+    request<{ creative: GrowthCreativeItem }>(
+      `/api/v1/addons/growth/creatives/${id}`,
+      { method: 'PATCH', body: payload }
+    ),
+
+  getGrowthCommissions: () =>
+    request<GrowthCommissionsResponse>('/api/v1/addons/growth/commissions'),
+
+  createGrowthCommission: (payload: {
+    name: string;
+    scope_type: 'GLOBAL' | 'CHANNEL' | 'PAYMENT_GATEWAY' | 'PRODUCT';
+    scope_value: string;
+    rate_pct: number;
+    fixed_fee?: number;
+    effective_from: string;
+    notes?: string;
+  }) =>
+    request<{ rule: Record<string, unknown> }>(
+      '/api/v1/addons/growth/commissions',
+      { method: 'POST', body: payload }
+    ),
+
+  patchGrowthGoals: (payload: {
+    period_label?: string;
+    channel?: string;
+    revenue_target: number;
+    net_profit_target: number;
+    roas_target: number;
+    max_cpa_target?: number;
+    min_emq_target?: number;
+  }) =>
+    request<{ goal: GrowthOverviewResponse['goal'] }>(
+      '/api/v1/addons/growth/goals',
+      { method: 'PATCH', body: payload }
+    ),
+
+  getGrowthRecommendations: () =>
+    request<GrowthRecommendationsResponse>(
+      '/api/v1/addons/growth/recommendations'
+    ),
+
+  patchGrowthRecommendation: (
+    id: string,
+    status: 'pending' | 'applied' | 'dismissed'
+  ) =>
+    request<{ ok: boolean; recommendation?: Record<string, unknown> }>(
+      `/api/v1/addons/growth/recommendations/${id}`,
+      { method: 'PATCH', body: { status } }
+    ),
+};

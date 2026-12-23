@@ -1,0 +1,25 @@
+# Dependencias
+node_modules/
+
+# Builds de producción
+dist/
+build/
+*.tsbuildinfo
+
+# Estado local de Cloudflare Wrangler / D1 local
+.wrangler/
+.dev.vars
+
+# Variables de entorno locales (mantener .env.example y .env.production)
+.env
+.env.local
+.env.*.local
+
+# Scripts SQL locales de producción con hashes de contraseñas reales
+*.local.sql
+
+# Logs y archivos de sistema
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

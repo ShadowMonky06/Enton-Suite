@@ -1,0 +1,622 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { DEFAULT_LOST_REASONS } from '../../lib/defaults';
+import { createId, generateSecretToken, slugify } from '../../lib/ids';
+import { apiLogger } from '../../lib/logger';
+import {
+  requireAuth,
+  requireOwnerOrAgency,
+  requireTenantContext,
+} from '../../middleware/auth.middleware';
+import { AppEnv } from '../../types/env';
+
+const channelKeySchema = z.enum(['WHATSAPP', 'EMAIL', 'INSTAGRAM', 'WEBCHAT']);
+
+const patchChannelSchema = z.object({
+  provider: z
+    .enum([
+      'WHATSAPP_CLOUD',
+      'RESEND_EMAIL',
+      'META_MESSAGING',
+      'CUSTOM_WEBHOOK',
+      'SANDBOX',
+    ])
+    .optional(),
+  status: z.enum(['connected', 'sandbox', 'disconnected']).optional(),
+  display_name: z.string().max(100).optional(),
+  external_id: z.string().nullable().optional(),
+  config: z
+    .object({
+      access_token: z.string().optional(),
+      api_key: z.string().optional(),
+      from_email: z.string().optional(),
+      outbound_webhook_url: z.string().optional(),
+    })
+    .optional(),
+  regenerate_secret: z.boolean().optional(),
+});
+
+const patchAutomationSchema = z.object({
+  round_robin_enabled: z.boolean().optional(),
+  conversion_webhook_url: z.string().url().nullable().or(z.literal('')).optional(),
+  conversion_webhook_secret: z.string().nullable().optional(),
+  regenerate_lead_secret: z.boolean().optional(),
+  restrict_reps_to_own_records: z.boolean().optional(),
+  allow_member_csv_export: z.boolean().optional(),
+  lost_reasons: z.array(z.string().min(1).max(80)).min(1).max(20).optional(),
+});
+
+const createCustomFieldSchema = z.object({
+  entity_type: z.enum(['contact', 'deal']),
+  label: z.string().min(2).max(60),
+  field_key: z.string().min(2).max(40).optional(),
+  field_type: z.enum(['text', 'number', 'select', 'date', 'boolean']).default('text'),
+  options: z.array(z.string().min(1).max(60)).default([]),
+  required: z.boolean().default(false),
+});
+
+const patchCustomFieldSchema = z.object({
+  label: z.string().min(2).max(60).optional(),
+  options: z.array(z.string().min(1).max(60)).optional(),
+  required: z.boolean().optional(),
+  active: z.boolean().optional(),
+  position: z.number().int().nonnegative().optional(),
+});
+
+function parseLostReasons(raw: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((v) => String(v));
+    }
+  } catch {
+    // fallback
+  }
+  return DEFAULT_LOST_REASONS;
+}
+
+export const settingsRoutes = new Hono<AppEnv>();
+
+settingsRoutes.use('*', requireAuth, requireTenantContext);
+
+// Configuración no sensible accesible para todo el equipo del tenant (privacidad, motivos, campos personalizados, módulos y Add-Ons)
+settingsRoutes.get('/workspace-config', async (c) => {
+  const tenantId = c.get('tenantId');
+  const [settingsRow, customFieldsRes, addonsRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT restrict_reps_to_own_records, allow_member_csv_export, lost_reasons_json,
+              workspace_mode, standalone_addon_id, growth_api_url, growth_tenant_id, growth_interop_secret
+       FROM tenant_settings WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .first<{
+        restrict_reps_to_own_records: number;
+        allow_member_csv_export: number;
+        lost_reasons_json: string;
+        workspace_mode: string;
+        standalone_addon_id: string | null;
+        growth_api_url: string | null;
+        growth_tenant_id: string | null;
+        growth_interop_secret: string | null;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT * FROM custom_field_definitions
+       WHERE tenant_id = ? AND active = 1
+       ORDER BY entity_type ASC, position ASC, created_at ASC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT addon_id, status, billing_mode, trial_ends_at
+       FROM tenant_addons
+       WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .all<{
+        addon_id: string;
+        status: string;
+        billing_mode: string;
+        trial_ends_at: string | null;
+      }>(),
+  ]);
+
+  const activeExtensions = c.get('tenantActiveExtensions') ?? [];
+
+  return c.json({
+    enabled_modules: c.get('tenantEnabledModules'),
+    active_addons: c.get('tenantActiveAddons'),
+    active_extensions: activeExtensions,
+    addons: addonsRes.results,
+    workspace_mode: (settingsRow?.workspace_mode || 'suite') as
+      | 'suite'
+      | 'standalone',
+    standalone_addon_id: settingsRow?.standalone_addon_id ?? null,
+    growth_connected: activeExtensions.includes('ext_entongrowth'),
+    restrict_reps_to_own_records:
+      Number(settingsRow?.restrict_reps_to_own_records ?? 0) === 1,
+    allow_member_csv_export:
+      Number(settingsRow?.allow_member_csv_export ?? 0) === 1,
+    rep_restricted: c.get('repRestricted'),
+    can_export_csv: c.get('allowMemberCsvExport'),
+    lost_reasons: parseLostReasons(settingsRow?.lost_reasons_json),
+    custom_fields: customFieldsRes.results.map((cf) => ({
+      ...cf,
+      required: Number(cf.required ?? 0) === 1,
+      active: Number(cf.active ?? 1) === 1,
+      options: JSON.parse(String(cf.options_json ?? '[]')),
+    })),
+  });
+});
+
+// CRUD de Campos Personalizados (contact / deal)
+settingsRoutes.get('/custom-fields', async (c) => {
+  const tenantId = c.get('tenantId');
+  const entityType = c.req.query('entity_type')?.trim();
+  const includeInactive = c.req.query('include_inactive') === '1';
+
+  const whereParts = ['tenant_id = ?'];
+  const params: unknown[] = [tenantId];
+  if (entityType === 'contact' || entityType === 'deal') {
+    whereParts.push('entity_type = ?');
+    params.push(entityType);
+  }
+  if (!includeInactive) {
+    whereParts.push('active = 1');
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT * FROM custom_field_definitions
+     WHERE ${whereParts.join(' AND ')}
+     ORDER BY entity_type ASC, position ASC, created_at ASC`
+  )
+    .bind(...params)
+    .all<Record<string, unknown>>();
+
+  return c.json({
+    custom_fields: results.map((cf) => ({
+      ...cf,
+      required: Number(cf.required ?? 0) === 1,
+      active: Number(cf.active ?? 1) === 1,
+      options: JSON.parse(String(cf.options_json ?? '[]')),
+    })),
+  });
+});
+
+settingsRoutes.post('/custom-fields', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = createCustomFieldSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Datos de campo personalizado inválidos.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const d = parsed.data;
+  const fieldKey = (d.field_key ? slugify(d.field_key) : slugify(d.label)).replace(/-/g, '_');
+  if (!fieldKey || fieldKey.length < 2) {
+    return c.json({ error: 'La clave del campo no es válida.' }, 400);
+  }
+
+  const exists = await c.env.DB.prepare(
+    `SELECT id FROM custom_field_definitions WHERE tenant_id = ? AND entity_type = ? AND field_key = ?`
+  )
+    .bind(tenantId, d.entity_type, fieldKey)
+    .first();
+  if (exists) {
+    return c.json(
+      { error: `Ya existe un campo "${fieldKey}" para esta entidad.` },
+      409
+    );
+  }
+
+  const maxPos = await c.env.DB.prepare(
+    `SELECT COALESCE(MAX(position), -1) AS max_pos FROM custom_field_definitions WHERE tenant_id = ? AND entity_type = ?`
+  )
+    .bind(tenantId, d.entity_type)
+    .first<{ max_pos: number }>();
+
+  const id = createId('cfd');
+  await c.env.DB.prepare(
+    `INSERT INTO custom_field_definitions
+       (id, tenant_id, entity_type, field_key, label, field_type, options_json, required, position, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+  )
+    .bind(
+      id,
+      tenantId,
+      d.entity_type,
+      fieldKey,
+      d.label.trim(),
+      d.field_type,
+      JSON.stringify(d.field_type === 'select' ? d.options : []),
+      d.required ? 1 : 0,
+      Number(maxPos?.max_pos ?? -1) + 1
+    )
+    .run();
+
+  return c.json({ id, field_key: fieldKey }, 201);
+});
+
+settingsRoutes.patch('/custom-fields/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchCustomFieldSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Datos inválidos.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM custom_field_definitions WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .first<Record<string, unknown>>();
+  if (!existing) {
+    return c.json({ error: 'Campo personalizado no encontrado.' }, 404);
+  }
+
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE custom_field_definitions
+     SET label = ?, options_json = ?, required = ?, active = ?, position = ?, updated_at = datetime('now')
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(
+      d.label?.trim() ?? existing.label,
+      d.options !== undefined ? JSON.stringify(d.options) : existing.options_json,
+      d.required !== undefined ? (d.required ? 1 : 0) : existing.required,
+      d.active !== undefined ? (d.active ? 1 : 0) : existing.active,
+      d.position !== undefined ? d.position : existing.position,
+      id,
+      tenantId
+    )
+    .run();
+
+  return c.json({ ok: true, id });
+});
+
+settingsRoutes.delete('/custom-fields/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const id = c.req.param('id');
+  const res = await c.env.DB.prepare(
+    'DELETE FROM custom_field_definitions WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .run();
+  if ((res.meta.changes ?? 0) === 0) {
+    return c.json({ error: 'Campo personalizado no encontrado.' }, 404);
+  }
+  return c.json({ ok: true, id });
+});
+
+settingsRoutes.get('/channels', async (c) => {
+  const tenantId = c.get('tenantId');
+  const [tenantRow, channelsRes] = await Promise.all([
+    c.env.DB.prepare('SELECT slug FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ slug: string }>(),
+    c.env.DB.prepare(
+      `SELECT id, tenant_id, channel, provider, status, display_name, external_id,
+              webhook_secret, verify_token, config_json, updated_at
+       FROM tenant_channels
+       WHERE tenant_id = ?
+       ORDER BY channel ASC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+  ]);
+
+  const channels = channelsRes.results.map((ch) => {
+    let parsedCfg: Record<string, string> = {};
+    try {
+      parsedCfg = JSON.parse(String(ch.config_json || '{}'));
+    } catch {
+      parsedCfg = {};
+    }
+    return {
+      id: ch.id,
+      channel: ch.channel,
+      provider: ch.provider,
+      status: ch.status,
+      display_name: ch.display_name,
+      external_id: ch.external_id,
+      webhook_secret: ch.webhook_secret,
+      verify_token: ch.verify_token,
+      from_email: parsedCfg.from_email || '',
+      outbound_webhook_url: parsedCfg.outbound_webhook_url || '',
+      has_credentials: Boolean(
+        parsedCfg.access_token ||
+          parsedCfg.api_key ||
+          parsedCfg.outbound_webhook_url
+      ),
+      updated_at: ch.updated_at,
+    };
+  });
+
+  return c.json({
+    tenant_slug: tenantRow?.slug ?? '',
+    channels,
+  });
+});
+
+settingsRoutes.patch('/channels/:channel', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const channelParam = channelKeySchema.safeParse(
+    c.req.param('channel').toUpperCase()
+  );
+  if (!channelParam.success) {
+    return c.json({ error: 'Canal no soportado.' }, 400);
+  }
+  const channel = channelParam.data;
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchChannelSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Configuración de canal inválida.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const d = parsed.data;
+  const existing = await c.env.DB.prepare(
+    `SELECT * FROM tenant_channels WHERE tenant_id = ? AND channel = ?`
+  )
+    .bind(tenantId, channel)
+    .first<Record<string, unknown>>();
+
+  let prevCfg: Record<string, string> = {};
+  if (existing?.config_json) {
+    try {
+      prevCfg = JSON.parse(String(existing.config_json));
+    } catch {
+      prevCfg = {};
+    }
+  }
+
+  const nextCfg: Record<string, string> = { ...prevCfg };
+  if (d.config) {
+    if (d.config.access_token !== undefined && d.config.access_token.trim()) {
+      nextCfg.access_token = d.config.access_token.trim();
+    }
+    if (d.config.api_key !== undefined && d.config.api_key.trim()) {
+      nextCfg.api_key = d.config.api_key.trim();
+    }
+    if (d.config.from_email !== undefined) {
+      nextCfg.from_email = d.config.from_email.trim();
+    }
+    if (d.config.outbound_webhook_url !== undefined) {
+      nextCfg.outbound_webhook_url = d.config.outbound_webhook_url.trim();
+    }
+  }
+
+  const nextWebhookSecret = d.regenerate_secret
+    ? generateSecretToken('whsec')
+    : String(existing?.webhook_secret || generateSecretToken('whsec'));
+  const nextVerifyToken = String(
+    existing?.verify_token || generateSecretToken('verify')
+  );
+
+  if (existing) {
+    await c.env.DB.prepare(
+      `UPDATE tenant_channels
+       SET provider = ?, status = ?, display_name = ?, external_id = ?,
+           webhook_secret = ?, config_json = ?, updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    )
+      .bind(
+        d.provider ?? existing.provider,
+        d.status ?? existing.status,
+        d.display_name?.trim() ?? existing.display_name,
+        d.external_id !== undefined ? d.external_id?.trim() || null : existing.external_id,
+        nextWebhookSecret,
+        JSON.stringify(nextCfg),
+        existing.id,
+        tenantId
+      )
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      `INSERT INTO tenant_channels (
+         id, tenant_id, channel, provider, status, display_name, external_id,
+         webhook_secret, verify_token, config_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        createId('chn'),
+        tenantId,
+        channel,
+        d.provider ?? 'SANDBOX',
+        d.status ?? 'sandbox',
+        d.display_name?.trim() || `${channel} Principal`,
+        d.external_id?.trim() || null,
+        nextWebhookSecret,
+        nextVerifyToken,
+        JSON.stringify(nextCfg)
+      )
+      .run();
+  }
+
+  apiLogger.info('SETTINGS', 'CHANNEL_UPDATED', {
+    tenant_id: tenantId,
+    channel,
+    provider: d.provider ?? existing?.provider ?? 'SANDBOX',
+  });
+
+  return c.json({ ok: true, channel });
+});
+
+settingsRoutes.get('/automation', async (c) => {
+  const tenantId = c.get('tenantId');
+  const tenantRow = await c.env.DB.prepare(
+    'SELECT slug FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{ slug: string }>();
+
+  let settings = await c.env.DB.prepare(
+    'SELECT * FROM tenant_settings WHERE tenant_id = ?'
+  )
+    .bind(tenantId)
+    .first<{
+      tenant_id: string;
+      lead_webhook_secret: string;
+      round_robin_enabled: number;
+      last_assigned_user_id: string | null;
+      conversion_webhook_url: string | null;
+      conversion_webhook_secret: string | null;
+      restrict_reps_to_own_records: number;
+      allow_member_csv_export: number;
+      lost_reasons_json: string;
+    }>();
+
+  if (!settings) {
+    const secret = generateSecretToken('whsec');
+    const reasonsJson = JSON.stringify(DEFAULT_LOST_REASONS);
+    await c.env.DB.prepare(
+      `INSERT INTO tenant_settings (tenant_id, lead_webhook_secret, round_robin_enabled, restrict_reps_to_own_records, allow_member_csv_export, lost_reasons_json)
+       VALUES (?, ?, 1, 0, 0, ?)`
+    )
+      .bind(tenantId, secret, reasonsJson)
+      .run();
+    settings = {
+      tenant_id: tenantId,
+      lead_webhook_secret: secret,
+      round_robin_enabled: 1,
+      last_assigned_user_id: null,
+      conversion_webhook_url: null,
+      conversion_webhook_secret: null,
+      restrict_reps_to_own_records: 0,
+      allow_member_csv_export: 0,
+      lost_reasons_json: reasonsJson,
+    };
+  }
+
+  return c.json({
+    tenant_slug: tenantRow?.slug ?? '',
+    automation: {
+      lead_webhook_secret: settings.lead_webhook_secret,
+      round_robin_enabled: settings.round_robin_enabled === 1,
+      conversion_webhook_url: settings.conversion_webhook_url || '',
+      has_conversion_secret: Boolean(settings.conversion_webhook_secret),
+      restrict_reps_to_own_records:
+        Number(settings.restrict_reps_to_own_records ?? 0) === 1,
+      allow_member_csv_export:
+        Number(settings.allow_member_csv_export ?? 0) === 1,
+      lost_reasons: parseLostReasons(settings.lost_reasons_json),
+    },
+  });
+});
+
+settingsRoutes.patch('/automation', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchAutomationSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Configuración de automatización inválida.' },
+      400
+    );
+  }
+
+  let existing = await c.env.DB.prepare(
+    'SELECT * FROM tenant_settings WHERE tenant_id = ?'
+  )
+    .bind(tenantId)
+    .first<{
+      lead_webhook_secret: string;
+      round_robin_enabled: number;
+      conversion_webhook_url: string | null;
+      conversion_webhook_secret: string | null;
+      restrict_reps_to_own_records: number;
+      allow_member_csv_export: number;
+      lost_reasons_json: string;
+    }>();
+
+  if (!existing) {
+    const initialSecret = generateSecretToken('whsec');
+    const reasonsJson = JSON.stringify(DEFAULT_LOST_REASONS);
+    await c.env.DB.prepare(
+      `INSERT INTO tenant_settings (tenant_id, lead_webhook_secret, round_robin_enabled, restrict_reps_to_own_records, allow_member_csv_export, lost_reasons_json)
+       VALUES (?, ?, 1, 0, 0, ?)`
+    )
+      .bind(tenantId, initialSecret, reasonsJson)
+      .run();
+    existing = {
+      lead_webhook_secret: initialSecret,
+      round_robin_enabled: 1,
+      conversion_webhook_url: null,
+      conversion_webhook_secret: null,
+      restrict_reps_to_own_records: 0,
+      allow_member_csv_export: 0,
+      lost_reasons_json: reasonsJson,
+    };
+  }
+
+  const d = parsed.data;
+  const nextLeadSecret = d.regenerate_lead_secret
+    ? generateSecretToken('whsec')
+    : existing.lead_webhook_secret;
+  const nextRoundRobin =
+    typeof d.round_robin_enabled === 'boolean'
+      ? d.round_robin_enabled
+        ? 1
+        : 0
+      : existing.round_robin_enabled;
+  const nextConvUrl =
+    d.conversion_webhook_url !== undefined
+      ? d.conversion_webhook_url?.trim() || null
+      : existing.conversion_webhook_url;
+  const nextConvSecret =
+    d.conversion_webhook_secret !== undefined &&
+    d.conversion_webhook_secret?.trim()
+      ? d.conversion_webhook_secret.trim()
+      : existing.conversion_webhook_secret;
+  const nextRestrictReps =
+    typeof d.restrict_reps_to_own_records === 'boolean'
+      ? d.restrict_reps_to_own_records
+        ? 1
+        : 0
+      : Number(existing.restrict_reps_to_own_records ?? 0);
+  const nextAllowCsv =
+    typeof d.allow_member_csv_export === 'boolean'
+      ? d.allow_member_csv_export
+        ? 1
+        : 0
+      : Number(existing.allow_member_csv_export ?? 0);
+  const nextLostReasonsJson = d.lost_reasons
+    ? JSON.stringify(d.lost_reasons.map((r) => r.trim()).filter(Boolean))
+    : existing.lost_reasons_json || JSON.stringify(DEFAULT_LOST_REASONS);
+
+  await c.env.DB.prepare(
+    `UPDATE tenant_settings
+     SET lead_webhook_secret = ?, round_robin_enabled = ?,
+         conversion_webhook_url = ?, conversion_webhook_secret = ?,
+         restrict_reps_to_own_records = ?, allow_member_csv_export = ?,
+         lost_reasons_json = ?, updated_at = datetime('now')
+     WHERE tenant_id = ?`
+  )
+    .bind(
+      nextLeadSecret,
+      nextRoundRobin,
+      nextConvUrl,
+      nextConvSecret,
+      nextRestrictReps,
+      nextAllowCsv,
+      nextLostReasonsJson,
+      tenantId
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    lead_webhook_secret: nextLeadSecret,
+    round_robin_enabled: nextRoundRobin === 1,
+    restrict_reps_to_own_records: nextRestrictReps === 1,
+    allow_member_csv_export: nextAllowCsv === 1,
+    lost_reasons: parseLostReasons(nextLostReasonsJson),
+  });
+});
+

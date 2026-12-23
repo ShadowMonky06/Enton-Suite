@@ -1,0 +1,915 @@
+import React, { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  Building2,
+  Calendar,
+  CreditCard,
+  FileText,
+  Handshake,
+  MessageCircle,
+  Package,
+  Plus,
+  Printer,
+  Trash2,
+  UserRound,
+} from 'lucide-react';
+import {
+  CompanyBrandEmblem,
+  DEFAULT_ENTON_CRM_BRAND,
+  tenantToActiveBrand,
+} from '../../components/auth/DynamicBrandBackdrop';
+import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
+import { Modal } from '../../components/ui/Modal';
+import { useAuth } from '../../context/AuthContext';
+import { apiClient } from '../../lib/apiClient';
+import {
+  buildWhatsAppHref,
+  formatDateShort,
+  formatMoneyFromCents,
+  SOURCE_LABELS,
+} from '../../lib/formatters';
+import { getTenantEnabledModules } from '../../lib/modules';
+import { PaymentMethod } from '../../types/api';
+import { ActivityTimeline } from '../activities/ActivityTimeline';
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  YAPE_PLIN: 'Yape / Plin',
+  TRANSFER: 'Transferencia',
+  CARD: 'Tarjeta',
+  CASH: 'Efectivo',
+  LINK: 'Link de pago',
+  OTHER: 'Otro',
+};
+
+export const DealDetailPage: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { activeTenant, user } = useAuth();
+  const catalogEnabled = getTenantEnabledModules(activeTenant).has('catalog');
+  const canDeletePayments =
+    user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
+
+  const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [selectedProductId, setSelectedProductId] = useState('');
+  const [itemDesc, setItemDesc] = useState('');
+  const [itemQty, setItemQty] = useState('1');
+  const [itemPrice, setItemPrice] = useState('');
+  const [itemDiscount, setItemDiscount] = useState('0');
+
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('YAPE_PLIN');
+  const [payRef, setPayRef] = useState('');
+  const [payNotes, setPayNotes] = useState('');
+
+  const [quoteModalOpen, setQuoteModalOpen] = useState(false);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['deal-detail', id],
+    queryFn: () => apiClient.getDealDetail(id!),
+    enabled: Boolean(id),
+  });
+
+  const { data: pipelinesData } = useQuery({
+    queryKey: ['pipelines'],
+    queryFn: apiClient.getPipelines,
+  });
+
+  const { data: productsData } = useQuery({
+    queryKey: ['catalog-products-active'],
+    queryFn: () => apiClient.getProducts(),
+    enabled: catalogEnabled,
+  });
+
+  const moveMutation = useMutation({
+    mutationFn: ({
+      stageId,
+      lostReason,
+    }: {
+      stageId: string;
+      lostReason?: string | null;
+    }) =>
+      apiClient.moveDeal(id!, {
+        stage_id: stageId,
+        position: 0,
+        lost_reason: lostReason ?? null,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deal-detail', id] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    },
+  });
+
+  const addItemMutation = useMutation({
+    mutationFn: () =>
+      apiClient.addDealItem(id!, {
+        product_id: selectedProductId || null,
+        description: itemDesc,
+        quantity: Number(itemQty) || 1,
+        unit_price_cents: Math.round((Number(itemPrice) || 0) * 100),
+        discount_pct: Number(itemDiscount) || 0,
+        sync_deal_amount: true,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deal-detail', id] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      setItemModalOpen(false);
+      setSelectedProductId('');
+      setItemDesc('');
+      setItemQty('1');
+      setItemPrice('');
+      setItemDiscount('0');
+    },
+  });
+
+  const deleteItemMutation = useMutation({
+    mutationFn: (itemId: string) => apiClient.deleteDealItem(id!, itemId, true),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deal-detail', id] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+    },
+  });
+
+  const addPaymentMutation = useMutation({
+    mutationFn: () =>
+      apiClient.addDealPayment(id!, {
+        amount_cents: Math.round((Number(payAmount) || 0) * 100),
+        payment_method: payMethod,
+        reference_code: payRef.trim() || null,
+        notes: payNotes,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deal-detail', id] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      setPaymentModalOpen(false);
+      setPayAmount('');
+      setPayRef('');
+      setPayNotes('');
+    },
+  });
+
+  const deletePaymentMutation = useMutation({
+    mutationFn: (paymentId: string) =>
+      apiClient.deleteDealPayment(id!, paymentId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deal-detail', id] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => apiClient.deleteDeal(id!),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      navigate('/pipeline');
+    },
+  });
+
+  if (isLoading || !data) {
+    return (
+      <div className="py-12 text-center text-sm text-slate-400">
+        Cargando ficha de negocio...
+      </div>
+    );
+  }
+
+  const { deal, timeline } = data;
+  const items = data.items ?? [];
+  const payments = data.payments ?? [];
+  const paidCents = Number(deal.paid_cents ?? 0);
+  const balanceCents = Math.max(0, Number(deal.amount_cents) - paidCents);
+  const paidPct =
+    deal.amount_cents > 0
+      ? Math.min(100, Math.round((paidCents / deal.amount_cents) * 100))
+      : 0;
+
+  const pipeline = pipelinesData?.pipelines.find(
+    (p) => p.id === deal.pipeline_id
+  );
+  const stages = pipeline?.stages ?? [];
+  const brand = activeTenant
+    ? tenantToActiveBrand(activeTenant)
+    : DEFAULT_ENTON_CRM_BRAND;
+
+  const handleSelectProduct = (prodId: string) => {
+    setSelectedProductId(prodId);
+    const found = (productsData?.products ?? []).find((p) => p.id === prodId);
+    if (found) {
+      setItemDesc(found.name);
+      setItemPrice((found.unit_price_cents / 100).toFixed(2));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <Link
+          to="/pipeline"
+          className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-100"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Volver al Pipeline
+        </Link>
+
+        <div className="flex items-center gap-2">
+          {catalogEnabled && (
+            <button
+              type="button"
+              onClick={() => setQuoteModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Cotización PDF
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm('¿Archivar este negocio?')) {
+                deleteMutation.mutate();
+              }
+            }}
+            className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-rose-400"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Cabecera + Barra interactiva de etapas */}
+      <div className="p-5 rounded-2xl border border-slate-800 bg-slate-900/75 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="h-12 w-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+              <Handshake className="h-6 w-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-slate-100">{deal.title}</h1>
+              <p className="text-xs text-slate-400 mt-1">
+                {deal.pipeline_name} · Origen: {SOURCE_LABELS[deal.source]} ·
+                Ejecutivo: {deal.owner_name || 'Sin asignar'}
+              </p>
+            </div>
+          </div>
+
+          <div className="sm:text-right">
+            <p className="text-2xl font-bold text-emerald-400">
+              {formatMoneyFromCents(deal.amount_cents, deal.currency)}
+            </p>
+            <p className="text-xs text-slate-400 mt-0.5 inline-flex items-center gap-1">
+              <Calendar className="h-3.5 w-3.5" />
+              Cierre estimado: {formatDateShort(deal.expected_close_date)}
+            </p>
+          </div>
+        </div>
+
+        {/* Selector visual de etapas */}
+        {stages.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {stages.map((stg) => {
+              const isCurrent = stg.id === deal.stage_id;
+              return (
+                <button
+                  key={stg.id}
+                  type="button"
+                  disabled={moveMutation.isPending}
+                  onClick={() => {
+                    if (stg.stage_type === 'lost' && !isCurrent) {
+                      const reason = window.prompt(
+                        'Motivo de pérdida (ej. Precio / Presupuesto, No respondió, Competencia):',
+                        'Precio / Presupuesto'
+                      );
+                      if (reason === null) return;
+                      moveMutation.mutate({
+                        stageId: stg.id,
+                        lostReason: reason,
+                      });
+                    } else {
+                      moveMutation.mutate({ stageId: stg.id });
+                    }
+                  }}
+                  className={`px-3 py-2 rounded-xl border text-left transition-all ${
+                    isCurrent
+                      ? 'text-white shadow-sm'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                  }`}
+                  style={
+                    isCurrent
+                      ? {
+                          backgroundColor: `${stg.color}30`,
+                          borderColor: stg.color,
+                        }
+                      : undefined
+                  }
+                >
+                  <p className="text-[11px] font-semibold truncate">
+                    {stg.name}
+                  </p>
+                  <p className="text-[10px] opacity-75">
+                    {stg.probability_pct}% prob.
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {deal.status === 'lost' && deal.lost_reason && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+            <strong>Motivo de pérdida:</strong> {deal.lost_reason}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="space-y-4">
+          {/* Cliente asociado */}
+          <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Cliente Asociado
+            </h2>
+
+            {deal.primary_contact_id && deal.primary_contact_name?.trim() ? (
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+                <Link
+                  to={`/contacts/${deal.primary_contact_id}`}
+                  className="flex items-center gap-3 hover:opacity-90"
+                >
+                  <UserRound className="h-5 w-5 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-100 truncate">
+                      {deal.primary_contact_name}
+                    </p>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {deal.primary_contact_phone ||
+                        deal.primary_contact_email ||
+                        deal.primary_contact_job_title ||
+                        'Cliente principal'}
+                    </p>
+                  </div>
+                </Link>
+                {buildWhatsAppHref(deal.primary_contact_phone) && (
+                  <a
+                    href={buildWhatsAppHref(deal.primary_contact_phone)!}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-medium"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    Abrir WhatsApp
+                  </a>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Sin contacto principal asignado.
+              </p>
+            )}
+
+            {deal.company_id && deal.company_name && (
+              <Link
+                to={`/companies/${deal.company_id}`}
+                className="flex items-center gap-3 p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-indigo-500/40"
+              >
+                <Building2 className="h-5 w-5 text-indigo-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    {deal.company_name}
+                  </p>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {deal.company_industry ||
+                      deal.company_domain ||
+                      'Empresa vinculada'}
+                  </p>
+                </div>
+              </Link>
+            )}
+          </div>
+
+          {/* Campos Personalizados del Negocio */}
+          <CustomFieldsSection
+            entityType="deal"
+            entityId={deal.id}
+            initialValues={deal.custom_fields}
+            invalidateKeys={[['deal-detail', id]]}
+          />
+
+          {/* Panel de Pagos / Abonos Parciales (solo si Catálogo está activo) */}
+          {catalogEnabled && (
+            <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <CreditCard className="h-3.5 w-3.5 text-emerald-400" />
+                  Abonos y Pagos
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  Registrar pago
+                </button>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Pagado ({paidPct}%)</span>
+                  <span className="font-bold text-emerald-400">
+                    {formatMoneyFromCents(paidCents, deal.currency)}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 rounded-full"
+                    style={{ width: `${paidPct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>Saldo pendiente</span>
+                  <span className="font-semibold text-amber-300">
+                    {formatMoneyFromCents(balanceCents, deal.currency)}
+                  </span>
+                </div>
+              </div>
+
+              {payments.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Sin abonos registrados todavía.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {payments.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-emerald-300">
+                          {formatMoneyFromCents(p.amount_cents, p.currency)} ·{' '}
+                          <span className="text-slate-300 font-normal">
+                            {PAYMENT_METHOD_LABELS[p.payment_method]}
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          {p.paid_at.slice(0, 10)}
+                          {p.reference_code ? ` · Ref: ${p.reference_code}` : ''}
+                        </p>
+                        {p.notes && (
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            {p.notes}
+                          </p>
+                        )}
+                      </div>
+                      {canDeletePayments && (
+                        <button
+                          type="button"
+                          onClick={() => deletePaymentMutation.mutate(p.id)}
+                          className="p-1 text-slate-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-2 space-y-6">
+          {/* Panel de Ítems Cotizados (solo si Catálogo está activo) */}
+          {catalogEnabled && (
+            <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <Package className="h-4 w-4 text-indigo-400" />
+                  Productos / Servicios Cotizados ({items.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setItemModalOpen(true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Añadir ítem
+                </button>
+              </div>
+
+              {items.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3">
+                  Agrega productos o servicios del catálogo para calcular el total y generar la cotización PDF.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="py-2 pr-2">Concepto</th>
+                        <th className="py-2 px-2 text-center">Cant.</th>
+                        <th className="py-2 px-2 text-right">Precio Unit.</th>
+                        <th className="py-2 px-2 text-center">Desc.</th>
+                        <th className="py-2 pl-2 text-right">Subtotal</th>
+                        <th className="py-2 pl-2" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {items.map((it) => (
+                        <tr key={it.id}>
+                          <td className="py-2.5 pr-2 text-slate-100 font-medium">
+                            {it.description}
+                          </td>
+                          <td className="py-2.5 px-2 text-center text-slate-300">
+                            {it.quantity}
+                          </td>
+                          <td className="py-2.5 px-2 text-right text-slate-300">
+                            {formatMoneyFromCents(
+                              it.unit_price_cents,
+                              deal.currency
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2 text-center text-slate-400">
+                            {it.discount_pct > 0 ? `${it.discount_pct}%` : '—'}
+                          </td>
+                          <td className="py-2.5 pl-2 text-right font-semibold text-emerald-400">
+                            {formatMoneyFromCents(
+                              it.line_total_cents,
+                              deal.currency
+                            )}
+                          </td>
+                          <td className="py-2.5 pl-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => deleteItemMutation.mutate(it.id)}
+                              className="text-slate-500 hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          <ActivityTimeline
+            activities={timeline}
+            companyId={deal.company_id}
+            contactId={deal.primary_contact_id}
+            dealId={deal.id}
+            invalidateKeys={[['deal-detail', id]]}
+          />
+        </div>
+      </div>
+
+      {/* Modal Añadir Ítem */}
+      <Modal
+        open={itemModalOpen}
+        onClose={() => setItemModalOpen(false)}
+        title="Añadir producto / servicio a la cotización"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addItemMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Elegir del catálogo (opcional)
+            </label>
+            <select
+              value={selectedProductId}
+              onChange={(e) => handleSelectProduct(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            >
+              <option value="">Ítem libre / personalizado</option>
+              {(productsData?.products ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} — {formatMoneyFromCents(p.unit_price_cents, p.currency)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Descripción *
+            </label>
+            <input
+              required
+              value={itemDesc}
+              onChange={(e) => setItemDesc(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Cantidad
+              </label>
+              <input
+                required
+                type="number"
+                step="0.5"
+                min="0.1"
+                value={itemQty}
+                onChange={(e) => setItemQty(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Precio ({deal.currency})
+              </label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                min="0"
+                value={itemPrice}
+                onChange={(e) => setItemPrice(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Desc. %
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                value={itemDiscount}
+                onChange={(e) => setItemDiscount(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setItemModalOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={addItemMutation.isPending}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              Añadir y recalcular
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Registrar Pago / Abono */}
+      <Modal
+        open={paymentModalOpen}
+        onClose={() => setPaymentModalOpen(false)}
+        title="Registrar abono o pago"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addPaymentMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Monto ({deal.currency}) *
+              </label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                placeholder={(balanceCents / 100).toFixed(2)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Método de pago
+              </label>
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              >
+                {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map(
+                  (k) => (
+                    <option key={k} value={k}>
+                      {PAYMENT_METHOD_LABELS[k]}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Código de operación / Voucher
+            </label>
+            <input
+              value={payRef}
+              onChange={(e) => setPayRef(e.target.value)}
+              placeholder="Ej. YAPE-894120 / BCP-10492"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Notas</label>
+            <textarea
+              rows={2}
+              value={payNotes}
+              onChange={(e) => setPayNotes(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setPaymentModalOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={addPaymentMutation.isPending}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              Guardar abono
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Vista Previa de Cotización PDF con Branding del Cliente */}
+      <Modal
+        open={quoteModalOpen}
+        onClose={() => setQuoteModalOpen(false)}
+        title="Cotización Comercial (Lista para PDF)"
+        size="lg"
+      >
+        <div className="space-y-5 bg-white text-slate-900 p-6 rounded-2xl">
+          <div
+            className="flex items-center justify-between pb-4 border-b-2"
+            style={{ borderColor: brand.brand_primary }}
+          >
+            <div className="flex items-center gap-3">
+              <CompanyBrandEmblem brand={brand} size="md" />
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">{brand.name}</h2>
+                <p className="text-xs text-slate-500">{brand.tagline}</p>
+              </div>
+            </div>
+            <div className="text-right">
+              <p className="text-xs uppercase font-bold tracking-wider text-slate-400">
+                COTIZACIÓN
+              </p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Fecha: {new Date().toISOString().slice(0, 10)}
+              </p>
+              <p className="text-[11px] text-slate-500">Ref: {deal.id}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 text-xs">
+            <div>
+              <p className="font-bold text-slate-400 uppercase text-[10px]">
+                Preparada para
+              </p>
+              <p className="font-semibold text-slate-900 mt-0.5">
+                {deal.primary_contact_name || deal.company_name || 'Cliente'}
+              </p>
+              {deal.company_name && (
+                <p className="text-slate-600">{deal.company_name}</p>
+              )}
+              {deal.primary_contact_phone && (
+                <p className="text-slate-600">{deal.primary_contact_phone}</p>
+              )}
+              {deal.primary_contact_email && (
+                <p className="text-slate-600">{deal.primary_contact_email}</p>
+              )}
+            </div>
+            <div className="text-right">
+              <p className="font-bold text-slate-400 uppercase text-[10px]">
+                Propuesta
+              </p>
+              <p className="font-semibold text-slate-900 mt-0.5">{deal.title}</p>
+              <p className="text-slate-600">
+                Asesor: {deal.owner_name || 'Equipo Comercial'}
+              </p>
+            </div>
+          </div>
+
+          <table className="w-full text-left text-xs border-t border-b border-slate-200">
+            <thead className="text-[10px] uppercase text-slate-500 bg-slate-50">
+              <tr>
+                <th className="py-2 px-2">Descripción</th>
+                <th className="py-2 px-2 text-center">Cant.</th>
+                <th className="py-2 px-2 text-right">Precio Unit.</th>
+                <th className="py-2 px-2 text-center">Desc.</th>
+                <th className="py-2 px-2 text-right">Total</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.length > 0 ? (
+                items.map((it) => (
+                  <tr key={it.id}>
+                    <td className="py-2.5 px-2 font-medium text-slate-900">
+                      {it.description}
+                    </td>
+                    <td className="py-2.5 px-2 text-center">{it.quantity}</td>
+                    <td className="py-2.5 px-2 text-right">
+                      {formatMoneyFromCents(it.unit_price_cents, deal.currency)}
+                    </td>
+                    <td className="py-2.5 px-2 text-center">
+                      {it.discount_pct > 0 ? `${it.discount_pct}%` : '—'}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-semibold">
+                      {formatMoneyFromCents(it.line_total_cents, deal.currency)}
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td className="py-2.5 px-2 font-medium text-slate-900">
+                    {deal.title}
+                  </td>
+                  <td className="py-2.5 px-2 text-center">1</td>
+                  <td className="py-2.5 px-2 text-right">
+                    {formatMoneyFromCents(deal.amount_cents, deal.currency)}
+                  </td>
+                  <td className="py-2.5 px-2 text-center">—</td>
+                  <td className="py-2.5 px-2 text-right font-semibold">
+                    {formatMoneyFromCents(deal.amount_cents, deal.currency)}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+
+          <div className="flex justify-end">
+            <div className="w-60 space-y-1 text-xs">
+              <div className="flex justify-between font-bold text-base text-slate-900">
+                <span>TOTAL</span>
+                <span>
+                  {formatMoneyFromCents(deal.amount_cents, deal.currency)}
+                </span>
+              </div>
+              {paidCents > 0 && (
+                <>
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Abonado</span>
+                    <span>{formatMoneyFromCents(paidCents, deal.currency)}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold text-slate-700">
+                    <span>Saldo pendiente</span>
+                    <span>
+                      {formatMoneyFromCents(balanceCents, deal.currency)}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 mt-4 print:hidden">
+          <button
+            type="button"
+            onClick={() => setQuoteModalOpen(false)}
+            className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+          >
+            Cerrar
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Imprimir / Guardar PDF
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+};

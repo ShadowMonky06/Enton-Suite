@@ -1,0 +1,164 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const API_ROOT = resolve(__dirname, '../..');
+
+function createPreparedStatement(
+  sqlite: DatabaseSync,
+  sql: string,
+  boundParams: SQLInputValue[] = []
+): D1PreparedStatement {
+  const stmt: D1PreparedStatement = {
+    bind(...values: unknown[]) {
+      const normalized = values.map((v) =>
+        v === undefined ? null : (v as SQLInputValue)
+      );
+      return createPreparedStatement(sqlite, sql, normalized);
+    },
+    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+      const prepared = sqlite.prepare(sql);
+      const row = prepared.get(...boundParams) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      if (colName) {
+        return (row[colName] as T) ?? null;
+      }
+      return { ...row } as T;
+    },
+    async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+      const prepared = sqlite.prepare(sql);
+      const rows = prepared.all(...boundParams) as Record<string, unknown>[];
+      return {
+        results: rows.map((r) => ({ ...r })) as T[],
+        success: true,
+        meta: {
+          duration: 0,
+          size_after: 0,
+          rows_read: rows.length,
+          rows_written: 0,
+          last_row_id: 0,
+          changed_db: false,
+          changes: 0,
+        },
+      };
+    },
+    async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+      const prepared = sqlite.prepare(sql);
+      const info = prepared.run(...boundParams);
+      return {
+        results: [] as T[],
+        success: true,
+        meta: {
+          duration: 0,
+          size_after: 0,
+          rows_read: 0,
+          rows_written: Number(info.changes ?? 0),
+          last_row_id: Number(info.lastInsertRowid ?? 0),
+          changed_db: Number(info.changes ?? 0) > 0,
+          changes: Number(info.changes ?? 0),
+        },
+      };
+    },
+    async raw(): Promise<unknown[]> {
+      const prepared = sqlite.prepare(sql);
+      const rows = prepared.all(...boundParams) as Record<string, unknown>[];
+      return rows.map((r) => Object.values(r));
+    },
+  } as unknown as D1PreparedStatement;
+  return stmt;
+}
+
+/**
+ * Crea una instancia en memoria compatible con Cloudflare D1 respaldada por
+ * SQLite real (node:sqlite) con todas las migraciones + triggers FTS5 + seeds.
+ */
+export function createTestD1(withSeed = true): {
+  db: D1Database;
+  close: () => void;
+} {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+
+  const m1 = readFileSync(
+    resolve(API_ROOT, 'migrations/0001_initial_schema.sql'),
+    'utf8'
+  );
+  const m2 = readFileSync(
+    resolve(API_ROOT, 'migrations/0002_fts5_search.sql'),
+    'utf8'
+  );
+  const m3 = readFileSync(
+    resolve(API_ROOT, 'migrations/0003_b2c_and_hybrid_support.sql'),
+    'utf8'
+  );
+  const m4 = readFileSync(
+    resolve(API_ROOT, 'migrations/0004_inbox_webhooks_phase2.sql'),
+    'utf8'
+  );
+  const m5 = readFileSync(
+    resolve(API_ROOT, 'migrations/0005_phase3_essential_modules.sql'),
+    'utf8'
+  );
+  const m6 = readFileSync(
+    resolve(API_ROOT, 'migrations/0006_addons_and_growth_bridge.sql'),
+    'utf8'
+  );
+  const m7 = readFileSync(
+    resolve(API_ROOT, 'migrations/0007_unified_extensions_and_growth.sql'),
+    'utf8'
+  );
+  sqlite.exec(m1);
+  sqlite.exec(m2);
+  sqlite.exec(m3);
+  sqlite.exec(m4);
+  sqlite.exec(m5);
+  sqlite.exec(m6);
+  sqlite.exec(m7);
+
+  if (withSeed) {
+    const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');
+    sqlite.exec(seed);
+  }
+
+  const db = {
+    prepare(sql: string) {
+      return createPreparedStatement(sqlite, sql);
+    },
+    async batch<T = unknown>(
+      statements: D1PreparedStatement[]
+    ): Promise<D1Result<T>[]> {
+      sqlite.exec('BEGIN');
+      try {
+        const results: D1Result<T>[] = [];
+        for (const st of statements) {
+          results.push(await st.run<T>());
+        }
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    async exec(sql: string) {
+      sqlite.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+    async dump() {
+      return new ArrayBuffer(0);
+    },
+    withSession() {
+      throw new Error('Not implemented in memory test adapter');
+    },
+  } as unknown as D1Database;
+
+  return {
+    db,
+    close: () => sqlite.close(),
+  };
+}
+
+export const TEST_JWT_SECRET =
+  'test-secret-key-with-more-than-32-chars-for-hmac-256';

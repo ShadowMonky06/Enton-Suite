@@ -1,0 +1,71 @@
+name: CI · Verificación (API + Web)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-api:
+    name: API · Typecheck, Tests y Dry-Run
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+
+      - name: Instalar dependencias API
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Ejecutar suite Vitest
+        run: npm test
+
+      - name: Validar bundle Wrangler (dry-run)
+        run: npx wrangler deploy --dry-run
+
+  verify-web:
+    name: Web · Typecheck, Build y Dry-Run
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Instalar dependencias Web
+        run: npm ci
+
+      - name: Build de producción (tsc + Vite)
+        run: npm run build
+
+      - name: Validar despliegue Workers Assets (dry-run)
+        run: npx wrangler deploy --dry-run
