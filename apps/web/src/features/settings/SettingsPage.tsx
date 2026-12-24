@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Tag as TagIcon,
   Trash2,
+  TrendingUp,
   UserPlus,
   Users,
   Webhook,
@@ -22,9 +23,11 @@ import {
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ChangePasswordForm } from '../../components/security/ChangePasswordForm';
+import { GrowthSettingsContent } from '../growth/GrowthSettingsContent';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
+import { getTenantEnabledModules } from '../../lib/modules';
 import {
   CustomFieldType,
   InboxChannel,
@@ -37,6 +40,7 @@ type SettingsTab =
   | 'team'
   | 'fields'
   | 'channels'
+  | 'growth'
   | 'webhooks'
   | 'security';
 
@@ -51,16 +55,19 @@ interface DraftStage {
 
 export const SettingsPage: React.FC = () => {
   const qc = useQueryClient();
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const navigate = useNavigate();
   const { section: rawSection } = useParams<{ section?: string }>();
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
+  const growthEnabled = getTenantEnabledModules(activeTenant).has('growth');
+  const currency = activeTenant?.currency || 'PEN';
 
   const tab: SettingsTab =
     rawSection === 'team' ||
     rawSection === 'fields' ||
     rawSection === 'channels' ||
+    (rawSection === 'growth' && growthEnabled) ||
     rawSection === 'webhooks' ||
     rawSection === 'security'
       ? rawSection
@@ -379,6 +386,11 @@ export const SettingsPage: React.FC = () => {
       subtitle:
         'Conecta Meta WhatsApp Cloud API oficial con credenciales cifradas, configura correo y respuestas rápidas (/).',
     },
+    growth: {
+      title: 'Configuración · EntonGrowth (Meta CAPI, Ads, Metas y Comisiones)',
+      subtitle:
+        'Conecta Meta Conversions API for Business Messaging, Meta Marketing API con Cron diario, metas mensuales y tarifas de pasarela.',
+    },
     webhooks: {
       title: 'Configuración · Webhooks y Automatización',
       subtitle:
@@ -410,6 +422,9 @@ export const SettingsPage: React.FC = () => {
             { id: 'team', label: 'Equipo y Privacidad', icon: Users },
             { id: 'fields', label: 'Campos del Rubro', icon: SlidersHorizontal },
             { id: 'channels', label: 'Canales y Meta', icon: MessageSquare },
+            ...(growthEnabled
+              ? [{ id: 'growth' as const, label: 'EntonGrowth', icon: TrendingUp }]
+              : []),
             { id: 'webhooks', label: 'Webhooks', icon: Webhook },
             { id: 'security', label: 'Seguridad', icon: KeyRound },
           ] as const
@@ -700,6 +715,11 @@ export const SettingsPage: React.FC = () => {
 
       {/* TAB 6: SEGURIDAD Y CONTRASEÑA */}
       {tab === 'security' && <ChangePasswordForm />}
+
+      {/* TAB 7: CONFIGURACIÓN DE ENTONGROWTH (solo cuando la extensión está activa) */}
+      {tab === 'growth' && growthEnabled && (
+        <GrowthSettingsContent canManage={canManage} currency={currency} />
+      )}
 
       {/* TAB 2: EQUIPO COMERCIAL & ROUND-ROBIN */}
       {tab === 'team' && (

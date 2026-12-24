@@ -273,6 +273,15 @@ export const SETTINGS_MENU_ITEMS = [
     icon: MessageSquare,
   },
   {
+    id: 'growth',
+    to: '/settings/growth',
+    label: 'EntonGrowth (Meta CAPI y Ads)',
+    mobileLabel: 'Growth',
+    subtitle: 'Píxel, Ads, metas y comisiones',
+    icon: TrendingUp,
+    requiresGrowth: true,
+  },
+  {
     id: 'webhooks',
     to: '/settings/webhooks',
     label: 'Webhooks y Automatización',
@@ -325,6 +334,9 @@ export const WorkspaceLayout: React.FC = () => {
   const inboxEnabled = tenantModules.has('inbox');
   const growthEnabled = tenantModules.has('growth');
   const settingsEnabled = tenantModules.has('settings');
+  const visibleSettingsItems = SETTINGS_MENU_ITEMS.filter(
+    (item) => !('requiresGrowth' in item && item.requiresGrowth) || growthEnabled
+  );
 
   // Contexto activo de la barra lateral según la ruta (escalable para futuras extensiones)
   const sidebarContext: SidebarContext = location.pathname.startsWith('/growth')
@@ -704,9 +716,9 @@ export const WorkspaceLayout: React.FC = () => {
               className="flex-1 p-3 space-y-1 overflow-y-auto"
             >
               <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Ajustes ({SETTINGS_MENU_ITEMS.length})
+                Ajustes ({visibleSettingsItems.length})
               </p>
-              {SETTINGS_MENU_ITEMS.map((item) => {
+              {visibleSettingsItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <NavLink
@@ -1302,7 +1314,7 @@ export const WorkspaceLayout: React.FC = () => {
               <ArrowLeft className="h-5 w-5" />
               <span className="text-[10px] font-medium">Suite</span>
             </button>
-            {SETTINGS_MENU_ITEMS.slice(0, 3).map((sub) => {
+            {visibleSettingsItems.slice(0, 3).map((sub) => {
               const SubIcon = sub.icon;
               const isActive = location.pathname === sub.to;
               return (
