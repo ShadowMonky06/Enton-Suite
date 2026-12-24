@@ -498,7 +498,7 @@ export const GrowthAddonPage: React.FC = () => {
           </div>
 
           <Link
-            to="/growth/settings"
+            to="/settings/growth"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors self-start ${
               metaCapiConnected
                 ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
@@ -736,7 +736,7 @@ export const GrowthAddonPage: React.FC = () => {
               </button>
             ) : (
               <Link
-                to="/growth/settings"
+                to="/settings/growth"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/35 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10"
               >
                 <Settings2 className="h-3.5 w-3.5" />
@@ -1146,17 +1146,17 @@ export const GrowthAddonPage: React.FC = () => {
   }
 
   // ============================================================================
-  // SECCIÓN 6: CONEXIÓN META, COMISIONES Y METAS
+  // SECCIÓN 6: COMISIONES Y METAS
   // ============================================================================
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight flex items-center gap-2">
           <Coins className="h-5 w-5 text-amber-400" />
-          Enton<span className="text-indigo-400">Growth</span> · Meta CAPI, Ads, Comisiones y Metas
+          Enton<span className="text-indigo-400">Growth</span> · Comisiones y Metas
         </h1>
         <p className="text-xs text-slate-400 mt-1">
-          Conecta Meta Conversions API y Meta Ads (con Cron diario), define tus metas mensuales y versiona tarifas de pasarelas.
+          Define tus metas mensuales y tarifas versionadas de pasarelas o canales sin alterar el histórico pasado.
         </p>
       </div>
 

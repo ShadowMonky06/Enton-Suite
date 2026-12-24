@@ -277,7 +277,7 @@ export const SETTINGS_MENU_ITEMS = [
     to: '/settings/growth',
     label: 'EntonGrowth (Meta CAPI y Ads)',
     mobileLabel: 'Growth',
-    subtitle: 'Píxel, Ads, metas y comisiones',
+    subtitle: 'Píxel CAPI y Meta Ads',
     icon: TrendingUp,
     requiresGrowth: true,
   },

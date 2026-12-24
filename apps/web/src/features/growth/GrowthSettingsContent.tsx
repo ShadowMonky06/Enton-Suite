@@ -4,7 +4,6 @@ import { Plus, Save } from 'lucide-react';
 import { PanelSkeleton } from '../../components/ui/Skeleton';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
-import { MetaGrowthConfigPanel } from './MetaGrowthConfigPanel';
 
 interface GrowthSettingsContentProps {
   canManage: boolean;
@@ -20,12 +19,8 @@ function fmtCurrency(amount: number, currency = 'PEN'): string {
 }
 
 /**
- * Configuración unificada de la extensión EntonGrowth:
- * - Meta Conversions API (Business Messaging WhatsApp) + Meta Marketing API (Ads + Cron)
- * - Objetivos Mensuales Activos
- * - Reglas de Comisiones por Pasarela, Canal y Producto
- *
- * Se reutiliza tanto en `/growth/settings` como en `/settings/growth` (Configuración del CRM).
+ * Sección de Metas Mensuales y Reglas de Comisiones de EntonGrowth (`/growth/settings`).
+ * (Las credenciales técnicas de Meta CAPI y Meta Ads viven en Configuración → EntonGrowth).
  */
 export const GrowthSettingsContent: React.FC<GrowthSettingsContentProps> = ({
   canManage,
@@ -98,9 +93,6 @@ export const GrowthSettingsContent: React.FC<GrowthSettingsContentProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Conexión Oficial Meta CAPI + Meta Marketing API */}
-      <MetaGrowthConfigPanel canManage={canManage} currency={currency} />
-
       {/* Editor de Metas */}
       <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-5 space-y-4">
         <h2 className="text-sm font-semibold text-slate-100">

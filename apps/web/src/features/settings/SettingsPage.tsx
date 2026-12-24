@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ChangePasswordForm } from '../../components/security/ChangePasswordForm';
-import { GrowthSettingsContent } from '../growth/GrowthSettingsContent';
+import { MetaGrowthConfigPanel } from '../growth/MetaGrowthConfigPanel';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
@@ -387,9 +387,9 @@ export const SettingsPage: React.FC = () => {
         'Conecta Meta WhatsApp Cloud API oficial con credenciales cifradas, configura correo y respuestas rápidas (/).',
     },
     growth: {
-      title: 'Configuración · EntonGrowth (Meta CAPI, Ads, Metas y Comisiones)',
+      title: 'Configuración · EntonGrowth (Meta CAPI y Meta Ads)',
       subtitle:
-        'Conecta Meta Conversions API for Business Messaging, Meta Marketing API con Cron diario, metas mensuales y tarifas de pasarela.',
+        'Conecta Meta Conversions API for Business Messaging y Meta Marketing API con sincronización diaria por Cron.',
     },
     webhooks: {
       title: 'Configuración · Webhooks y Automatización',
@@ -718,7 +718,7 @@ export const SettingsPage: React.FC = () => {
 
       {/* TAB 7: CONFIGURACIÓN DE ENTONGROWTH (solo cuando la extensión está activa) */}
       {tab === 'growth' && growthEnabled && (
-        <GrowthSettingsContent canManage={canManage} currency={currency} />
+        <MetaGrowthConfigPanel canManage={canManage} currency={currency} />
       )}
 
       {/* TAB 2: EQUIPO COMERCIAL & ROUND-ROBIN */}
