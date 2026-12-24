@@ -773,6 +773,13 @@ addonsRoutes.post(
       }
     }
 
+    const retryActionSource =
+      ev.action_source === 'business_messaging'
+        ? 'business_messaging'
+        : ev.action_source === 'website'
+          ? 'website'
+          : 'chat';
+
     const metaRes = await dispatchMetaCapiEvent({
       pixelId: metaCfg.pixel_id,
       accessToken: token,
@@ -786,6 +793,11 @@ addonsRoutes.post(
       eventTimeIso: String(ev.event_time),
       value: Number(ev.value ?? 0),
       currency: tenantRow?.currency || 'PEN',
+      actionSource: retryActionSource,
+      eventSourceUrl:
+        typeof rawPayload.event_source_url === 'string'
+          ? rawPayload.event_source_url
+          : null,
       ctwaClid: typeof ev.ctwa_clid === 'string' ? ev.ctwa_clid : null,
       whatsappBusinessAccountId: wabaId,
       emailHash:
@@ -1141,6 +1153,7 @@ addonsRoutes.post(
       eventTimeIso: eventTime,
       value: val,
       currency: tenantRow?.currency || 'PEN',
+      actionSource: testCtwaClid ? 'business_messaging' : 'chat',
       ctwaClid: testCtwaClid,
       whatsappBusinessAccountId: wabaId,
       emailHash,
@@ -1165,7 +1178,7 @@ addonsRoutes.post(
         metaRes.ok ? 'sent' : 'failed',
         metaRes.fbtrace_id ?? null,
         metaRes.error ?? null,
-        metaRes.action_source ?? (testCtwaClid ? 'business_messaging' : 'system_generated'),
+        metaRes.action_source ?? (testCtwaClid ? 'business_messaging' : 'chat'),
         metaRes.messaging_channel ?? (testCtwaClid ? 'whatsapp' : null),
         testCtwaClid
       ),
@@ -1188,7 +1201,7 @@ addonsRoutes.post(
     return c.json({
       ok: true,
       event_id: eventId,
-      action_source: metaRes.action_source ?? 'system_generated',
+      action_source: metaRes.action_source ?? 'chat',
       fbtrace_id: metaRes.fbtrace_id ?? null,
       events_received: metaRes.events_received ?? 1,
     });

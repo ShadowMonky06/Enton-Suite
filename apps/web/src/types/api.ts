@@ -894,7 +894,7 @@ export interface GrowthCapiResponse {
     emq_score: number;
     value: number;
     event_time: string;
-    action_source?: 'business_messaging' | 'system_generated';
+    action_source?: 'business_messaging' | 'chat' | 'website' | 'system_generated';
     messaging_channel?: 'whatsapp' | null;
     ctwa_ad_id?: string | null;
     ctwa_ad_name?: string | null;

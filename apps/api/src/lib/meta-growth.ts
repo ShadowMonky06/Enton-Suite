@@ -29,9 +29,11 @@ export interface GrowthMetaIntegrationRow {
   last_ads_sync_summary: string | null;
 }
 
+export type MetaCapiActionSource = 'business_messaging' | 'chat' | 'website';
+
 export interface MetaCapiDispatchResult {
   ok: boolean;
-  action_source?: 'business_messaging' | 'system_generated';
+  action_source?: MetaCapiActionSource;
   messaging_channel?: 'whatsapp' | null;
   events_received?: number;
   fbtrace_id?: string | null;
@@ -116,7 +118,10 @@ export async function verifyMetaPixelConnection(params: {
  *   `action_source: "business_messaging"` y `messaging_channel: "whatsapp"`
  *   pasando `ctwa_clid` y `whatsapp_business_account_id` SIN hashear, para que
  *   Meta atribuya la venta al anuncio exacto y optimice el costo por compra.
- * - Cuando no existe `ctwaClid`, usa `action_source: "system_generated"` con PII hasheada.
+ * - Si viene de web (`actionSource: "website"`), envía `action_source: "website"`
+ *   con `event_source_url` y `client_user_agent`.
+ * - Para ventas por chat sin anuncio (WhatsApp/IG orgánico o seguimiento manual),
+ *   envía `action_source: "chat"` con teléfono/email hasheados en SHA-256.
  */
 export async function dispatchMetaCapiEvent(params: {
   pixelId: string;
@@ -127,6 +132,9 @@ export async function dispatchMetaCapiEvent(params: {
   eventTimeIso?: string | null;
   value: number;
   currency: string;
+  actionSource?: MetaCapiActionSource;
+  eventSourceUrl?: string | null;
+  clientUserAgent?: string | null;
   ctwaClid?: string | null;
   whatsappBusinessAccountId?: string | null;
   emailHash?: string | null;
@@ -148,9 +156,11 @@ export async function dispatchMetaCapiEvent(params: {
   const rawCtwaClid = params.ctwaClid?.trim() || null;
   const rawWabaId = params.whatsappBusinessAccountId?.trim() || null;
   const isBusinessMessaging = Boolean(rawCtwaClid);
-  const actionSource: 'business_messaging' | 'system_generated' = isBusinessMessaging
+  const actionSource: MetaCapiActionSource = isBusinessMessaging
     ? 'business_messaging'
-    : 'system_generated';
+    : params.actionSource === 'website'
+      ? 'website'
+      : 'chat';
   const messagingChannel: 'whatsapp' | null = isBusinessMessaging
     ? 'whatsapp'
     : null;
@@ -166,6 +176,10 @@ export async function dispatchMetaCapiEvent(params: {
   if (params.emailHash) userData.em = [params.emailHash];
   if (params.phoneHash) userData.ph = [params.phoneHash];
   if (params.externalIdHash) userData.external_id = [params.externalIdHash];
+  if (actionSource === 'website') {
+    userData.client_user_agent =
+      params.clientUserAgent?.trim() || 'EntonSuite-CAPI/1.0';
+  }
 
   const customData: Record<string, unknown> = {
     currency: (params.currency || 'PEN').toUpperCase(),
@@ -185,6 +199,10 @@ export async function dispatchMetaCapiEvent(params: {
   };
   if (messagingChannel) {
     eventObj.messaging_channel = messagingChannel;
+  }
+  if (actionSource === 'website') {
+    eventObj.event_source_url =
+      params.eventSourceUrl?.trim() || 'https://entonsuite.monniagency.com';
   }
 
   const bodyObj: Record<string, unknown> = {

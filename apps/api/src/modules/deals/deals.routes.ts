@@ -716,9 +716,11 @@ dealsRoutes.patch('/:id/move', async (c) => {
         const dealInfo = await c.env.DB.prepare(
           `SELECT d.id, d.title, d.amount_cents, d.currency, d.source,
                   ct.email, ct.phone, ct.utm_campaign, ct.external_lead_id,
-                  ct.ctwa_clid, ct.ctwa_ad_id, ct.ctwa_headline, ct.ctwa_captured_at
+                  ct.ctwa_clid, ct.ctwa_ad_id, ct.ctwa_headline, ct.ctwa_source_url, ct.ctwa_captured_at,
+                  cmp.website AS company_website
            FROM deals d
            LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
+           LEFT JOIN companies cmp ON cmp.id = d.company_id AND cmp.tenant_id = d.tenant_id
            WHERE d.id = ? AND d.tenant_id = ?`
         )
           .bind(dealId, tenantId)
@@ -735,7 +737,9 @@ dealsRoutes.patch('/:id/move', async (c) => {
             ctwa_clid: string | null;
             ctwa_ad_id: string | null;
             ctwa_headline: string | null;
+            ctwa_source_url: string | null;
             ctwa_captured_at: string | null;
+            company_website: string | null;
           }>();
 
         if (!dealInfo) return;
@@ -749,10 +753,18 @@ dealsRoutes.patch('/:id/move', async (c) => {
         const ctwaClid = dealInfo.ctwa_clid?.trim() || null;
         const ctwaAdId = dealInfo.ctwa_ad_id?.trim() || null;
         const isCtwaWhatsapp = Boolean(ctwaClid);
-        const actionSource = isCtwaWhatsapp
+        const actionSource: 'business_messaging' | 'chat' | 'website' = isCtwaWhatsapp
           ? 'business_messaging'
-          : 'system_generated';
+          : dealInfo.source === 'WEB'
+            ? 'website'
+            : 'chat';
         const messagingChannel = isCtwaWhatsapp ? 'whatsapp' : null;
+        const eventSourceUrl =
+          actionSource === 'website'
+            ? dealInfo.ctwa_source_url?.trim() ||
+              dealInfo.company_website?.trim() ||
+              null
+            : null;
 
         const mappedChannel =
           isCtwaWhatsapp || dealInfo.source === 'META'
@@ -787,6 +799,7 @@ dealsRoutes.patch('/:id/move', async (c) => {
             external_lead_id: dealInfo.external_lead_id,
             ctwa_ad_id: ctwaAdId,
             ctwa_headline: dealInfo.ctwa_headline,
+            event_source_url: eventSourceUrl,
             email_hash: emailHash,
             phone_hash: phoneHash,
           },
@@ -877,6 +890,8 @@ dealsRoutes.patch('/:id/move', async (c) => {
                 eventTimeIso: payloadObj.event_time,
                 value: payloadObj.value,
                 currency: payloadObj.currency,
+                actionSource,
+                eventSourceUrl,
                 ctwaClid,
                 whatsappBusinessAccountId: wabaId,
                 emailHash,

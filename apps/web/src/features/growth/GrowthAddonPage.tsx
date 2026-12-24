@@ -582,6 +582,7 @@ export const GrowthAddonPage: React.FC = () => {
                     {capiData.recent_events.map((ev) => {
                       const delivery = ev.meta_delivery_status ?? 'local_only';
                       const isCtwa = ev.action_source === 'business_messaging';
+                      const isWebsite = ev.action_source === 'website';
                       return (
                         <tr key={ev.id} className="hover:bg-slate-800/30">
                           <td className="px-4 py-3 font-semibold text-slate-100">
@@ -596,9 +597,17 @@ export const GrowthAddonPage: React.FC = () => {
                                 label={
                                   isCtwa
                                     ? 'WhatsApp Business Messaging'
-                                    : 'CRM Server-Side'
+                                    : isWebsite
+                                      ? 'Web (website)'
+                                      : 'Chat WhatsApp (chat)'
                                 }
-                                variant={isCtwa ? 'emerald' : 'slate'}
+                                variant={
+                                  isCtwa
+                                    ? 'emerald'
+                                    : isWebsite
+                                      ? 'indigo'
+                                      : 'sky'
+                                }
                               />
                               {(ev.ctwa_ad_name || ev.ctwa_ad_id) && (
                                 <p className="text-[11px] text-indigo-300 truncate max-w-[240px]">

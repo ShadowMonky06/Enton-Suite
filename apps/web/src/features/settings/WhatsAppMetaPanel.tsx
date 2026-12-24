@@ -682,7 +682,7 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
                   onChange={(e) =>
                     setRegisterPin(e.target.value.replace(/\D/g, '').slice(0, 6))
                   }
-                  placeholder="PIN 6 dígitos (ej. 482910)"
+                  placeholder="PIN de 6 dígitos (elige uno propio)"
                   className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono"
                 />
                 <button

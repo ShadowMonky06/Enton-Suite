@@ -237,10 +237,12 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
     const evList = dispatched.body.data as Array<{
       event_name: string;
       event_id: string;
+      action_source: string;
       user_data: { em?: string[]; ph?: string[]; external_id?: string[] };
       custom_data: { value: number; currency: string; order_id: string };
     }>;
     expect(evList[0].event_name).toBe('Purchase');
+    expect(evList[0].action_source).toBe('chat');
     expect(evList[0].event_id).toBe(`crm_deal_${deal.id}`);
     expect(evList[0].custom_data.value).toBe(249);
     expect(evList[0].custom_data.currency).toBe('PEN');
@@ -845,5 +847,64 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
     expect(matched?.ctwa_ad_id).toBe('ad_ctwa_verano_01');
     expect(matched?.ctwa_ad_name).toBe('Reel Serum Verano · S/ 149');
     expect(matched?.ctwa_campaign_name).toBe('CTWA Ventas Lima');
+
+    // 5. Negocio originado en WEB (sin ctwa_clid) debe despachar action_source: 'website' con event_source_url y client_user_agent
+    const webContactRes = await app.fetch(
+      new Request('http://localhost/api/v1/contacts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          first_name: 'Carlos',
+          last_name: 'Mendoza',
+          email: 'carlos.web@ejemplo.pe',
+          phone: '+51 955667788',
+          source: 'WEB',
+        }),
+      }),
+      env
+    );
+    const { contact: webContact } = (await webContactRes.json()) as {
+      contact: { id: string };
+    };
+    const webDealRes = await app.fetch(
+      new Request('http://localhost/api/v1/deals', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Compra Web Directa',
+          pipeline_id: pipJson.pipelines[0].id,
+          stage_id: openStage.id,
+          primary_contact_id: webContact.id,
+          amount_cents: 19900,
+          currency: 'PEN',
+          source: 'WEB',
+        }),
+      }),
+      env
+    );
+    const { deal: webDeal } = (await webDealRes.json()) as { deal: { id: string } };
+    await app.fetch(
+      new Request(`http://localhost/api/v1/deals/${webDeal.id}/move`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ stage_id: wonStage.id, position: 0 }),
+      }),
+      env
+    );
+    expect(capiBodies.length).toBe(2);
+    const webEv = (capiBodies[1].data as Array<Record<string, unknown>>)[0];
+    expect(webEv.action_source).toBe('website');
+    expect(typeof webEv.event_source_url).toBe('string');
+    const webUserData = webEv.user_data as Record<string, unknown>;
+    expect(typeof webUserData.client_user_agent).toBe('string');
   });
 });
