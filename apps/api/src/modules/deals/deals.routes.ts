@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import {
   createId,
   normalizePhoneDigits,
@@ -8,6 +9,10 @@ import {
 } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { hydrateMediaSummary, MediaCategory } from '../../lib/media-storage';
+import {
+  dispatchMetaCapiEvent,
+  GrowthMetaIntegrationRow,
+} from '../../lib/meta-growth';
 import {
   requireAuth,
   requireTenantContext,
@@ -764,16 +769,17 @@ dealsRoutes.patch('/:id/move', async (c) => {
           },
         };
 
-        // 1. Registro CAPI 100% nativo en D1 de Enton Suite (instantáneo y $0)
+        // 1. Registro CAPI 100% nativo en D1 + despacho real a Meta Conversions API (si está activo)
         if (capiAddonActive) {
+          const capiRowId = createId('gce');
           await c.env.DB.prepare(
             `INSERT OR IGNORE INTO growth_capi_events (
                id, tenant_id, event_id, event_name, channel, source,
-               deduplicated, emq_score, value, event_time, deal_id, raw_payload_json
-             ) VALUES (?, ?, ?, 'Purchase', ?, 'CAPI_ONLY', 1, ?, ?, ?, ?, ?)`
+               deduplicated, emq_score, value, event_time, deal_id, raw_payload_json, meta_delivery_status
+             ) VALUES (?, ?, ?, 'Purchase', ?, 'CAPI_ONLY', 1, ?, ?, ?, ?, ?, 'local_only')`
           )
             .bind(
-              createId('gce'),
+              capiRowId,
               tenantId,
               payloadObj.event_id,
               payloadObj.channel,
@@ -790,6 +796,78 @@ dealsRoutes.patch('/:id/move', async (c) => {
             deal_id: dealId,
             value: payloadObj.value,
           });
+
+          const metaCfg = await c.env.DB.prepare(
+            `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+          )
+            .bind(tenantId)
+            .first<GrowthMetaIntegrationRow>();
+
+          if (
+            metaCfg &&
+            metaCfg.capi_enabled === 1 &&
+            metaCfg.pixel_id &&
+            metaCfg.capi_access_token_enc
+          ) {
+            const keyMaterial = resolveSecretKeyMaterial(c.env);
+            const capiToken = await decryptSecret(
+              metaCfg.capi_access_token_enc,
+              keyMaterial
+            ).catch(() => null);
+
+            if (capiToken) {
+              const extIdHash = dealInfo.external_lead_id
+                ? await sha256Hex(dealInfo.external_lead_id.trim())
+                : await sha256Hex(dealInfo.id);
+              const metaRes = await dispatchMetaCapiEvent({
+                pixelId: metaCfg.pixel_id,
+                accessToken: capiToken,
+                testEventCode: metaCfg.capi_test_event_code,
+                eventName: 'Purchase',
+                eventId: payloadObj.event_id,
+                eventTimeIso: payloadObj.event_time,
+                value: payloadObj.value,
+                currency: payloadObj.currency,
+                emailHash,
+                phoneHash,
+                externalIdHash: extIdHash,
+                orderId: dealInfo.id,
+                contentName: dealInfo.title,
+                utmCampaign: dealInfo.utm_campaign,
+              });
+
+              await c.env.DB.batch([
+                c.env.DB.prepare(
+                  `UPDATE growth_capi_events
+                   SET meta_delivery_status = ?,
+                       meta_fbtrace_id = ?,
+                       meta_error = ?,
+                       dispatched_at = datetime('now')
+                   WHERE tenant_id = ? AND event_id = ?`
+                ).bind(
+                  metaRes.ok ? 'sent' : 'failed',
+                  metaRes.fbtrace_id ?? null,
+                  metaRes.error ?? null,
+                  tenantId,
+                  payloadObj.event_id
+                ),
+                c.env.DB.prepare(
+                  `UPDATE growth_meta_integrations
+                   SET last_capi_sent_at = CASE WHEN ? = 1 THEN datetime('now') ELSE last_capi_sent_at END,
+                       last_capi_error = ?,
+                       updated_at = datetime('now')
+                   WHERE tenant_id = ?`
+                ).bind(metaRes.ok ? 1 : 0, metaRes.error ?? null, tenantId),
+              ]);
+
+              apiLogger.info('GROWTH', 'META_CAPI_LIVE_DISPATCHED', {
+                tenant_id: tenantId,
+                deal_id: dealId,
+                ok: metaRes.ok,
+                fbtrace_id: metaRes.fbtrace_id ?? null,
+              });
+            }
+          }
         }
 
         // 2. Webhook personalizado adicional (si el cliente configuró uno)

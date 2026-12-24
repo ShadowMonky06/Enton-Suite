@@ -10,12 +10,16 @@ import {
   Layers,
   Lightbulb,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
+  Send,
+  Settings2,
   ShieldAlert,
   Sparkles,
   Target,
   TrendingUp,
+  Wifi,
   XCircle,
 } from 'lucide-react';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -27,6 +31,7 @@ import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { GrowthCreativeItem } from '../../types/api';
 import { ProfitabilityAddonPage } from '../profitability/ProfitabilityAddonPage';
+import { MetaGrowthConfigPanel } from './MetaGrowthConfigPanel';
 
 type GrowthSection =
   | 'overview'
@@ -113,6 +118,58 @@ export const GrowthAddonPage: React.FC = () => {
     queryKey: ['growth-creatives', channel],
     queryFn: () => apiClient.getGrowthCreatives(channel),
     enabled: section === 'creatives',
+  });
+
+  const { data: metaConfigData } = useQuery({
+    queryKey: ['growth-meta-config'],
+    queryFn: apiClient.getGrowthMetaConfig,
+    enabled: section === 'creatives',
+  });
+
+  const retryCapiMutation = useMutation({
+    mutationFn: (id: string) => apiClient.retryGrowthCapiEvent(id),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['growth-capi'] });
+      qc.invalidateQueries({ queryKey: ['growth-meta-config'] });
+      toast({
+        title: 'Evento enviado a Meta CAPI',
+        description: res.fbtrace_id
+          ? `fbtrace_id: ${res.fbtrace_id}`
+          : 'Aceptado por Meta Events Manager.',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      qc.invalidateQueries({ queryKey: ['growth-capi'] });
+      toast({
+        title: 'Meta rechazó el reenvío CAPI',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const syncAdsMutation = useMutation({
+    mutationFn: () => apiClient.syncGrowthMetaAds('last_30d'),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['growth-creatives'] });
+      qc.invalidateQueries({ queryKey: ['growth-overview'] });
+      qc.invalidateQueries({ queryKey: ['growth-recommendations'] });
+      qc.invalidateQueries({ queryKey: ['growth-recommendations-count'] });
+      qc.invalidateQueries({ queryKey: ['growth-meta-config'] });
+      toast({
+        title: `${res.synced_ads} anuncio(s) sincronizados desde Meta Ads`,
+        description: `Gasto: ${fmtCurrency(res.total_spend, currency)} · ${res.total_purchases} compras.`,
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'Error sincronizando Meta Ads',
+        description: err.message,
+        variant: 'error',
+      });
+    },
   });
 
   const { data: commData, isLoading: commLoading } = useQuery({
@@ -490,16 +547,40 @@ export const GrowthAddonPage: React.FC = () => {
   // SECCIÓN 2: VISITAS Y MEDICIÓN (CAPI & EMQ)
   // ============================================================================
   if (section === 'capi') {
+    const metaCapiConnected = Boolean(capiData?.meta_capi?.connected);
     return (
       <div className="space-y-5">
-        <div>
-          <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight flex items-center gap-2">
-            <Activity className="h-5 w-5 text-indigo-400" />
-            Enton<span className="text-indigo-400">Growth</span> · Visitas y Medición CAPI
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Salud de atribución server-side (EMQ), deduplicación y compras registradas automáticamente desde tu Embudo.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight flex items-center gap-2">
+              <Activity className="h-5 w-5 text-indigo-400" />
+              Enton<span className="text-indigo-400">Growth</span> · Visitas y Medición CAPI
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Salud de atribución server-side (EMQ), deduplicación y compras enviadas en vivo a Meta Conversions API desde tu Embudo.
+            </p>
+          </div>
+
+          <Link
+            to="/growth/settings"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors self-start ${
+              metaCapiConnected
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+                : 'bg-slate-900 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/10'
+            }`}
+          >
+            {metaCapiConnected ? (
+              <>
+                <Wifi className="h-3.5 w-3.5" />
+                Meta CAPI en vivo · Pixel {capiData?.meta_capi?.pixel_id}
+              </>
+            ) : (
+              <>
+                <Settings2 className="h-3.5 w-3.5" />
+                Configurar Meta CAPI
+              </>
+            )}
+          </Link>
         </div>
 
         {capiLoading || !capiData ? (
@@ -524,7 +605,9 @@ export const GrowthAddonPage: React.FC = () => {
               <KpiCard
                 label="Eventos CAPI"
                 value={capiData.summary.total_events}
-                sublabel="Señales server-side registradas"
+                sublabel={`${capiData.summary.sent_to_meta_count ?? 0} enviados a Meta · ${
+                  capiData.summary.failed_meta_count ?? 0
+                } con error`}
               />
               <KpiCard
                 label="Deduplicados"
@@ -555,37 +638,100 @@ export const GrowthAddonPage: React.FC = () => {
                       <th className="px-3 py-2.5">Canal</th>
                       <th className="px-3 py-2.5">Origen</th>
                       <th className="px-3 py-2.5 text-center">EMQ</th>
+                      <th className="px-3 py-2.5">Entrega Meta</th>
                       <th className="px-3 py-2.5 text-right">Valor</th>
                       <th className="px-4 py-2.5 text-right">Fecha</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {capiData.recent_events.map((ev) => (
-                      <tr key={ev.id} className="hover:bg-slate-800/30">
-                        <td className="px-4 py-3 font-semibold text-slate-100">
-                          {ev.event_name}{' '}
-                          <span className="text-[10px] font-normal text-slate-500">
-                            ({ev.event_id})
-                          </span>
-                        </td>
-                        <td className="px-3 py-3">
-                          <StatusBadge label={ev.channel} variant="slate" />
-                        </td>
-                        <td className="px-3 py-3 text-slate-300">{ev.source}</td>
-                        <td className="px-3 py-3 text-center">
-                          <StatusBadge
-                            label={`${ev.emq_score} / 10`}
-                            variant={ev.emq_score >= 7.5 ? 'emerald' : 'rose'}
-                          />
-                        </td>
-                        <td className="px-3 py-3 text-right tabular-nums font-semibold text-emerald-400">
-                          {fmtCurrency(ev.value, currency)}
-                        </td>
-                        <td className="px-4 py-3 text-right text-slate-400 tabular-nums">
-                          {String(ev.event_time).slice(0, 16)}
-                        </td>
-                      </tr>
-                    ))}
+                    {capiData.recent_events.map((ev) => {
+                      const delivery = ev.meta_delivery_status ?? 'local_only';
+                      return (
+                        <tr key={ev.id} className="hover:bg-slate-800/30">
+                          <td className="px-4 py-3 font-semibold text-slate-100">
+                            {ev.event_name}{' '}
+                            <span className="text-[10px] font-normal text-slate-500">
+                              ({ev.event_id})
+                            </span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <StatusBadge label={ev.channel} variant="slate" />
+                          </td>
+                          <td className="px-3 py-3 text-slate-300">{ev.source}</td>
+                          <td className="px-3 py-3 text-center">
+                            <StatusBadge
+                              label={`${ev.emq_score} / 10`}
+                              variant={ev.emq_score >= 7.5 ? 'emerald' : 'rose'}
+                            />
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {delivery === 'sent' ? (
+                                <span
+                                  title={
+                                    ev.meta_fbtrace_id
+                                      ? `fbtrace_id: ${ev.meta_fbtrace_id}`
+                                      : 'Aceptado por Meta CAPI'
+                                  }
+                                >
+                                  <StatusBadge
+                                    label="Enviado a Meta"
+                                    variant="emerald"
+                                  />
+                                </span>
+                              ) : delivery === 'failed' ? (
+                                <>
+                                  <span
+                                    title={ev.meta_error || 'Error en envío a Meta'}
+                                  >
+                                    <StatusBadge
+                                      label="Error Meta"
+                                      variant="rose"
+                                    />
+                                  </span>
+                                  {canManage && (
+                                    <button
+                                      type="button"
+                                      disabled={retryCapiMutation.isPending}
+                                      onClick={() =>
+                                        retryCapiMutation.mutate(ev.id)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-semibold text-rose-200 border border-rose-500/30"
+                                    >
+                                      <RotateCcw className="h-2.5 w-2.5" />
+                                      Reintentar
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <StatusBadge label="Solo local" variant="slate" />
+                                  {canManage && metaCapiConnected && (
+                                    <button
+                                      type="button"
+                                      disabled={retryCapiMutation.isPending}
+                                      onClick={() =>
+                                        retryCapiMutation.mutate(ev.id)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/25 text-[10px] font-semibold text-indigo-300 border border-indigo-500/30"
+                                    >
+                                      <Send className="h-2.5 w-2.5" />
+                                      Enviar a Meta
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums font-semibold text-emerald-400">
+                            {fmtCurrency(ev.value, currency)}
+                          </td>
+                          <td className="px-4 py-3 text-right text-slate-400 tabular-nums">
+                            {String(ev.event_time).slice(0, 16)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -601,6 +747,9 @@ export const GrowthAddonPage: React.FC = () => {
   // ============================================================================
   if (section === 'creatives') {
     const creatives = creativesData?.creatives ?? [];
+    const adsReady = Boolean(
+      metaConfigData?.config.ad_account_id && metaConfigData?.config.has_ads_token
+    );
     return (
       <div className="space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -610,25 +759,52 @@ export const GrowthAddonPage: React.FC = () => {
               Enton<span className="text-indigo-400">Growth</span> · Anuncios y Videos
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              Identifica qué creativos escalar, cuáles tienen fatiga y guarda decisiones para tu equipo de medios.
+              Identifica qué creativos escalar, cuáles tienen fatiga y sincroniza gasto real desde Meta Ads.
             </p>
           </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {['ALL', 'META', 'TIKTOK', 'GOOGLE'].map((ch) => (
+          <div className="flex items-center gap-2 flex-wrap">
+            {adsReady && canManage ? (
               <button
-                key={ch}
                 type="button"
-                aria-pressed={channel === ch}
-                onClick={() => setChannel(ch)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${
-                  channel === ch
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-100'
-                }`}
+                disabled={syncAdsMutation.isPending}
+                onClick={() => syncAdsMutation.mutate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
               >
-                {ch === 'ALL' ? 'Todos' : ch}
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    syncAdsMutation.isPending ? 'animate-spin' : ''
+                  }`}
+                />
+                {syncAdsMutation.isPending
+                  ? 'Sincronizando...'
+                  : 'Sincronizar Meta Ads'}
               </button>
-            ))}
+            ) : (
+              <Link
+                to="/growth/settings"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/35 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10"
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+                Conectar Meta Ads
+              </Link>
+            )}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {['ALL', 'META', 'TIKTOK', 'GOOGLE'].map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  aria-pressed={channel === ch}
+                  onClick={() => setChannel(ch)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                    channel === ch
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {ch === 'ALL' ? 'Todos' : ch}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -1015,19 +1191,22 @@ export const GrowthAddonPage: React.FC = () => {
   }
 
   // ============================================================================
-  // SECCIÓN 6: COMISIONES Y METAS
+  // SECCIÓN 6: CONEXIÓN META, COMISIONES Y METAS
   // ============================================================================
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight flex items-center gap-2">
           <Coins className="h-5 w-5 text-amber-400" />
-          Enton<span className="text-indigo-400">Growth</span> · Comisiones y Metas
+          Enton<span className="text-indigo-400">Growth</span> · Meta CAPI, Ads, Comisiones y Metas
         </h1>
         <p className="text-xs text-slate-400 mt-1">
-          Define tus metas mensuales y tarifas versionadas de pasarelas o canales sin alterar el histórico pasado.
+          Conecta Meta Conversions API y Meta Ads (con Cron diario), define tus metas mensuales y versiona tarifas de pasarelas.
         </p>
       </div>
+
+      {/* Conexión Oficial Meta CAPI + Meta Marketing API */}
+      <MetaGrowthConfigPanel canManage={canManage} currency={currency} />
 
       {/* Editor de Metas */}
       <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-5 space-y-4">

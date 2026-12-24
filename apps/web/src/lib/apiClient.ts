@@ -34,6 +34,8 @@ import {
   GrowthCapiResponse,
   GrowthCommissionsResponse,
   GrowthCreativeItem,
+  GrowthMetaAdsSyncResponse,
+  GrowthMetaConfig,
   GrowthOverviewResponse,
   GrowthRecommendationsResponse,
   InboxChannel,
@@ -1465,6 +1467,83 @@ export const apiClient = {
 
   getGrowthCapi: () =>
     request<GrowthCapiResponse>('/api/v1/addons/growth/capi'),
+
+  retryGrowthCapiEvent: (id: string) =>
+    request<{
+      ok: boolean;
+      fbtrace_id: string | null;
+      events_received?: number;
+      error?: string;
+    }>(`/api/v1/addons/growth/capi/${id}/retry`, { method: 'POST' }),
+
+  getGrowthMetaConfig: () =>
+    request<{ config: GrowthMetaConfig }>('/api/v1/addons/growth/meta-config'),
+
+  patchGrowthMetaConfig: (payload: {
+    capi_enabled?: boolean;
+    ads_sync_enabled?: boolean;
+    capi_test_event_code?: string | null;
+  }) =>
+    request<{ ok: boolean }>('/api/v1/addons/growth/meta-config', {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  verifyGrowthMetaCapi: (payload: {
+    pixel_id: string;
+    access_token?: string;
+    test_event_code?: string | null;
+  }) =>
+    request<{
+      ok: boolean;
+      pixel_id: string;
+      pixel_name: string | null;
+      error?: string;
+    }>('/api/v1/addons/growth/meta-config/verify-capi', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  testGrowthMetaCapi: (payload?: {
+    value?: number;
+    test_event_code?: string | null;
+  }) =>
+    request<{
+      ok: boolean;
+      event_id: string;
+      fbtrace_id: string | null;
+      events_received?: number;
+      error?: string;
+    }>('/api/v1/addons/growth/meta-config/test-capi', {
+      method: 'POST',
+      body: payload ?? {},
+    }),
+
+  verifyGrowthMetaAds: (payload: {
+    ad_account_id: string;
+    access_token?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      ad_account_id: string;
+      account_name: string | null;
+      currency: string;
+      error?: string;
+    }>('/api/v1/addons/growth/meta-config/verify-ads', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  syncGrowthMetaAds: (
+    date_preset: 'last_7d' | 'last_30d' | 'this_month' = 'last_30d'
+  ) =>
+    request<GrowthMetaAdsSyncResponse>(
+      '/api/v1/addons/growth/meta-config/sync-ads',
+      {
+        method: 'POST',
+        body: { date_preset },
+      }
+    ),
 
   getGrowthCreatives: (channel = 'ALL') =>
     request<{ source: string; creatives: GrowthCreativeItem[] }>(

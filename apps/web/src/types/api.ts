@@ -757,6 +757,7 @@ export interface ProfitabilityResponse {
 
 export interface GrowthCreativeItem {
   id: string;
+  external_ad_id?: string | null;
   ad_name: string;
   campaign_name: string;
   channel: string;
@@ -773,6 +774,35 @@ export interface GrowthCreativeItem {
   ctr_pct: number;
   cpa: number;
   roas: number;
+}
+
+export interface GrowthMetaConfig {
+  pixel_id: string;
+  has_capi_token: boolean;
+  capi_test_event_code: string;
+  capi_enabled: boolean;
+  ad_account_id: string;
+  has_ads_token: boolean;
+  has_dedicated_ads_token: boolean;
+  ads_account_name: string | null;
+  ads_currency: string | null;
+  ads_sync_enabled: boolean;
+  secrets_encrypted: boolean;
+  last_capi_sent_at: string | null;
+  last_capi_error: string | null;
+  last_ads_sync_at: string | null;
+  last_ads_sync_status: string | null;
+  last_ads_sync_summary: string | null;
+}
+
+export interface GrowthMetaAdsSyncResponse {
+  ok: boolean;
+  synced_ads: number;
+  total_spend: number;
+  total_purchases: number;
+  total_revenue: number;
+  recommendations_generated: number;
+  error?: string;
 }
 
 export interface GrowthOverviewResponse {
@@ -819,10 +849,18 @@ export interface GrowthOverviewResponse {
 
 export interface GrowthCapiResponse {
   source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  meta_capi?: {
+    connected: boolean;
+    pixel_id: string | null;
+    last_sent_at: string | null;
+    last_error: string | null;
+  };
   summary: {
     avg_emq: number;
     total_events: number;
     deduplicated_count: number;
+    sent_to_meta_count?: number;
+    failed_meta_count?: number;
     purchase_value: number;
   };
   by_channel: Array<{
@@ -842,6 +880,10 @@ export interface GrowthCapiResponse {
     emq_score: number;
     value: number;
     event_time: string;
+    meta_delivery_status?: 'local_only' | 'sent' | 'failed';
+    meta_fbtrace_id?: string | null;
+    meta_error?: string | null;
+    dispatched_at?: string | null;
   }>;
 }
 

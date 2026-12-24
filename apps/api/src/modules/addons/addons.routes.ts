@@ -1,7 +1,22 @@
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
-import { createId } from '../../lib/ids';
+import { recordAuditLog } from '../../lib/audit';
+import {
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
+  resolveSecretKeyMaterial,
+} from '../../lib/crypto';
+import { createId, sha256Hex } from '../../lib/ids';
+import {
+  dispatchMetaCapiEvent,
+  GrowthMetaIntegrationRow,
+  normalizeAdAccountId,
+  syncTenantMetaAds,
+  verifyMetaAdAccount,
+  verifyMetaPixelConnection,
+} from '../../lib/meta-growth';
 import {
   requireAddonOrExtension,
   requireAuth,
@@ -9,6 +24,32 @@ import {
   requireTenantContext,
 } from '../../middleware/auth.middleware';
 import { AddonId, AppEnv } from '../../types/env';
+
+const verifyMetaCapiSchema = z.object({
+  pixel_id: z.string().min(4, 'Ingresa un Pixel / Dataset ID válido.').max(60),
+  access_token: z.string().optional(),
+  test_event_code: z.string().max(60).nullable().optional(),
+});
+
+const verifyMetaAdsSchema = z.object({
+  ad_account_id: z.string().min(4, 'Ingresa un Ad Account ID válido (ej. act_123456).').max(60),
+  access_token: z.string().optional(),
+});
+
+const patchMetaConfigSchema = z.object({
+  capi_enabled: z.boolean().optional(),
+  ads_sync_enabled: z.boolean().optional(),
+  capi_test_event_code: z.string().max(60).nullable().optional(),
+});
+
+const testCapiSchema = z.object({
+  value: z.number().nonnegative().default(99),
+  test_event_code: z.string().max(60).nullable().optional(),
+});
+
+const syncAdsSchema = z.object({
+  date_preset: z.enum(['last_7d', 'last_30d', 'this_month']).default('last_30d'),
+});
 
 const patchRecSchema = z.object({
   status: z.enum(['pending', 'applied', 'dismissed']),
@@ -554,7 +595,7 @@ addonsRoutes.get(
   async (c) => {
     const tenantId = c.get('tenantId');
 
-    const [eventsRes, byChannelRes] = await Promise.all([
+    const [eventsRes, byChannelRes, metaRow] = await Promise.all([
       c.env.DB.prepare(
         `SELECT * FROM growth_capi_events
          WHERE tenant_id = ?
@@ -576,6 +617,18 @@ addonsRoutes.get(
       )
         .bind(tenantId)
         .all<Record<string, unknown>>(),
+      c.env.DB.prepare(
+        `SELECT pixel_id, capi_enabled, last_capi_sent_at, last_capi_error
+         FROM growth_meta_integrations
+         WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .first<{
+          pixel_id: string | null;
+          capi_enabled: number;
+          last_capi_sent_at: string | null;
+          last_capi_error: string | null;
+        }>(),
     ]);
 
     const events = eventsRes.results;
@@ -590,6 +643,12 @@ addonsRoutes.get(
     const deduplicatedCount = events.filter(
       (e) => Number(e.deduplicated ?? 0) === 1
     ).length;
+    const sentToMetaCount = events.filter(
+      (e) => e.meta_delivery_status === 'sent'
+    ).length;
+    const failedMetaCount = events.filter(
+      (e) => e.meta_delivery_status === 'failed'
+    ).length;
     const purchaseValue =
       Math.round(
         events
@@ -599,15 +658,568 @@ addonsRoutes.get(
 
     return c.json({
       source: 'enton-suite-native',
+      meta_capi: {
+        connected: Boolean(metaRow?.capi_enabled === 1 && metaRow?.pixel_id),
+        pixel_id: metaRow?.pixel_id ?? null,
+        last_sent_at: metaRow?.last_capi_sent_at ?? null,
+        last_error: metaRow?.last_capi_error ?? null,
+      },
       summary: {
         avg_emq: avgEmq,
         total_events: events.length,
         deduplicated_count: deduplicatedCount,
+        sent_to_meta_count: sentToMetaCount,
+        failed_meta_count: failedMetaCount,
         purchase_value: purchaseValue,
       },
       by_channel: byChannelRes.results,
       recent_events: events,
     });
+  }
+);
+
+// Reintentar envío a Meta CAPI para un evento local o fallido
+addonsRoutes.post(
+  '/growth/capi/:id/retry',
+  requireGrowthAccess('addon_growth_capi'),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const id = c.req.param('id');
+
+    const [ev, metaCfg, tenantRow] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT * FROM growth_capi_events WHERE id = ? AND tenant_id = ?`
+      )
+        .bind(id, tenantId)
+        .first<Record<string, unknown>>(),
+      c.env.DB.prepare(
+        `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .first<GrowthMetaIntegrationRow>(),
+      c.env.DB.prepare(`SELECT currency FROM tenants WHERE id = ?`)
+        .bind(tenantId)
+        .first<{ currency: string }>(),
+    ]);
+
+    if (!ev) {
+      return c.json({ error: 'Evento CAPI no encontrado.' }, 404);
+    }
+    if (!metaCfg?.pixel_id || !metaCfg.capi_access_token_enc) {
+      return c.json(
+        { error: 'Configura primero tu Pixel ID y Access Token de Meta CAPI.' },
+        400
+      );
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const token = await decryptSecret(
+      metaCfg.capi_access_token_enc,
+      keyMaterial
+    ).catch(() => null);
+    if (!token) {
+      return c.json(
+        { error: 'No se pudo descifrar el Access Token de Meta CAPI.' },
+        400
+      );
+    }
+
+    let rawPayload: Record<string, unknown> = {};
+    try {
+      rawPayload = JSON.parse(String(ev.raw_payload_json || '{}'));
+    } catch {
+      rawPayload = {};
+    }
+
+    const metaRes = await dispatchMetaCapiEvent({
+      pixelId: metaCfg.pixel_id,
+      accessToken: token,
+      testEventCode: metaCfg.capi_test_event_code,
+      eventName: String(ev.event_name) as
+        | 'Purchase'
+        | 'InitiateCheckout'
+        | 'AddToCart'
+        | 'ViewContent',
+      eventId: String(ev.event_id),
+      eventTimeIso: String(ev.event_time),
+      value: Number(ev.value ?? 0),
+      currency: tenantRow?.currency || 'USD',
+      emailHash:
+        typeof rawPayload.email_hash === 'string' ? rawPayload.email_hash : null,
+      phoneHash:
+        typeof rawPayload.phone_hash === 'string' ? rawPayload.phone_hash : null,
+      orderId: typeof ev.deal_id === 'string' ? ev.deal_id : String(ev.id),
+      contentName:
+        typeof rawPayload.deal_title === 'string' ? rawPayload.deal_title : null,
+      utmCampaign:
+        typeof rawPayload.utm_campaign === 'string' ? rawPayload.utm_campaign : null,
+    });
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE growth_capi_events
+         SET meta_delivery_status = ?, meta_fbtrace_id = ?, meta_error = ?, dispatched_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      ).bind(
+        metaRes.ok ? 'sent' : 'failed',
+        metaRes.fbtrace_id ?? null,
+        metaRes.error ?? null,
+        id,
+        tenantId
+      ),
+      c.env.DB.prepare(
+        `UPDATE growth_meta_integrations
+         SET last_capi_sent_at = CASE WHEN ? = 1 THEN datetime('now') ELSE last_capi_sent_at END,
+             last_capi_error = ?,
+             updated_at = datetime('now')
+         WHERE tenant_id = ?`
+      ).bind(metaRes.ok ? 1 : 0, metaRes.error ?? null, tenantId),
+    ]);
+
+    if (!metaRes.ok) {
+      return c.json(
+        {
+          ok: false,
+          error: metaRes.error || 'Meta rechazó el evento.',
+          fbtrace_id: metaRes.fbtrace_id ?? null,
+        },
+        400
+      );
+    }
+
+    return c.json({
+      ok: true,
+      fbtrace_id: metaRes.fbtrace_id ?? null,
+      events_received: metaRes.events_received ?? 1,
+    });
+  }
+);
+
+// --- CONFIGURACIÓN REAL META CAPI + META MARKETING API (ADS) ---
+
+addonsRoutes.get(
+  '/growth/meta-config',
+  requireGrowthAccess(),
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const row = await c.env.DB.prepare(
+      `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .first<GrowthMetaIntegrationRow>();
+
+    return c.json({
+      config: {
+        pixel_id: row?.pixel_id ?? '',
+        has_capi_token: Boolean(row?.capi_access_token_enc),
+        capi_test_event_code: row?.capi_test_event_code ?? '',
+        capi_enabled: row?.capi_enabled === 1,
+        ad_account_id: row?.ad_account_id ?? '',
+        has_ads_token: Boolean(
+          row?.ads_access_token_enc || row?.capi_access_token_enc
+        ),
+        has_dedicated_ads_token: Boolean(row?.ads_access_token_enc),
+        ads_account_name: row?.ads_account_name ?? null,
+        ads_currency: row?.ads_currency ?? null,
+        ads_sync_enabled: row?.ads_sync_enabled === 1,
+        secrets_encrypted: Boolean(
+          isEncryptedSecret(row?.capi_access_token_enc) ||
+            isEncryptedSecret(row?.ads_access_token_enc)
+        ),
+        last_capi_sent_at: row?.last_capi_sent_at ?? null,
+        last_capi_error: row?.last_capi_error ?? null,
+        last_ads_sync_at: row?.last_ads_sync_at ?? null,
+        last_ads_sync_status: row?.last_ads_sync_status ?? null,
+        last_ads_sync_summary: row?.last_ads_sync_summary ?? null,
+      },
+    });
+  }
+);
+
+addonsRoutes.patch(
+  '/growth/meta-config',
+  requireGrowthAccess(),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = await c.req.json().catch(() => null);
+    const parsed = patchMetaConfigSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Configuración Meta inválida.' }, 400);
+    }
+
+    const d = parsed.data;
+    const existing = await c.env.DB.prepare(
+      `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .first<GrowthMetaIntegrationRow>();
+
+    if (!existing) {
+      await c.env.DB.prepare(
+        `INSERT INTO growth_meta_integrations (tenant_id, capi_enabled, ads_sync_enabled, capi_test_event_code)
+         VALUES (?, ?, ?, ?)`
+      )
+        .bind(
+          tenantId,
+          d.capi_enabled ? 1 : 0,
+          d.ads_sync_enabled ? 1 : 0,
+          d.capi_test_event_code?.trim() || null
+        )
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `UPDATE growth_meta_integrations
+         SET capi_enabled = ?,
+             ads_sync_enabled = ?,
+             capi_test_event_code = ?,
+             updated_at = datetime('now')
+         WHERE tenant_id = ?`
+      )
+        .bind(
+          d.capi_enabled !== undefined
+            ? d.capi_enabled
+              ? 1
+              : 0
+            : existing.capi_enabled,
+          d.ads_sync_enabled !== undefined
+            ? d.ads_sync_enabled
+              ? 1
+              : 0
+            : existing.ads_sync_enabled,
+          d.capi_test_event_code !== undefined
+            ? d.capi_test_event_code?.trim() || null
+            : existing.capi_test_event_code,
+          tenantId
+        )
+        .run();
+    }
+
+    return c.json({ ok: true });
+  }
+);
+
+addonsRoutes.post(
+  '/growth/meta-config/verify-capi',
+  requireGrowthAccess('addon_growth_capi'),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = verifyMetaCapiSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message || 'Datos CAPI inválidos.' },
+        400
+      );
+    }
+
+    const existing = await c.env.DB.prepare(
+      `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .first<GrowthMetaIntegrationRow>();
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const rawToken =
+      parsed.data.access_token?.trim() ||
+      (await decryptSecret(existing?.capi_access_token_enc, keyMaterial).catch(
+        () => null
+      )) ||
+      '';
+
+    if (!rawToken) {
+      return c.json(
+        { error: 'Ingresa el Access Token permanente de Meta CAPI.' },
+        400
+      );
+    }
+
+    const check = await verifyMetaPixelConnection({
+      pixelId: parsed.data.pixel_id,
+      accessToken: rawToken,
+    });
+    if (!check.ok) {
+      return c.json({ ok: false, error: check.error }, 400);
+    }
+
+    const encryptedToken = keyMaterial
+      ? await encryptSecret(rawToken, keyMaterial)
+      : rawToken;
+    const testCode =
+      parsed.data.test_event_code !== undefined
+        ? parsed.data.test_event_code?.trim() || null
+        : existing?.capi_test_event_code ?? null;
+
+    if (existing) {
+      await c.env.DB.prepare(
+        `UPDATE growth_meta_integrations
+         SET pixel_id = ?, capi_access_token_enc = ?, capi_test_event_code = ?,
+             capi_enabled = 1, last_capi_error = NULL, updated_at = datetime('now')
+         WHERE tenant_id = ?`
+      )
+        .bind(parsed.data.pixel_id.trim(), encryptedToken, testCode, tenantId)
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO growth_meta_integrations (
+           tenant_id, pixel_id, capi_access_token_enc, capi_test_event_code, capi_enabled
+         ) VALUES (?, ?, ?, ?, 1)`
+      )
+        .bind(tenantId, parsed.data.pixel_id.trim(), encryptedToken, testCode)
+        .run();
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'META_CAPI_CONNECTED',
+      message: `Meta CAPI activado para Pixel ${parsed.data.pixel_id.trim()}${
+        check.pixel_name ? ` (${check.pixel_name})` : ''
+      }.`,
+    });
+
+    return c.json({
+      ok: true,
+      pixel_id: check.pixel_id ?? parsed.data.pixel_id.trim(),
+      pixel_name: check.pixel_name ?? null,
+    });
+  }
+);
+
+addonsRoutes.post(
+  '/growth/meta-config/test-capi',
+  requireGrowthAccess('addon_growth_capi'),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = testCapiSchema.safeParse(body ?? {});
+    const val = parsed.success ? parsed.data.value : 99;
+    const overrideTestCode = parsed.success ? parsed.data.test_event_code : undefined;
+
+    const [cfg, tenantRow] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .first<GrowthMetaIntegrationRow>(),
+      c.env.DB.prepare(`SELECT currency FROM tenants WHERE id = ?`)
+        .bind(tenantId)
+        .first<{ currency: string }>(),
+    ]);
+
+    if (!cfg?.pixel_id || !cfg.capi_access_token_enc) {
+      return c.json(
+        { error: 'Primero verifica y guarda tu Pixel ID y Token de Meta CAPI.' },
+        400
+      );
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const token = await decryptSecret(
+      cfg.capi_access_token_enc,
+      keyMaterial
+    ).catch(() => null);
+    if (!token) {
+      return c.json({ error: 'Token CAPI no descifrable.' }, 400);
+    }
+
+    const eventId = `test_capi_${createId('gce')}`;
+    const eventTime = new Date().toISOString();
+    const emailHash = await sha256Hex(user.email.trim().toLowerCase());
+    const metaRes = await dispatchMetaCapiEvent({
+      pixelId: cfg.pixel_id,
+      accessToken: token,
+      testEventCode:
+        overrideTestCode !== undefined
+          ? overrideTestCode
+          : cfg.capi_test_event_code,
+      eventName: 'Purchase',
+      eventId,
+      eventTimeIso: eventTime,
+      value: val,
+      currency: tenantRow?.currency || 'USD',
+      emailHash,
+      orderId: eventId,
+      contentName: 'Prueba EntonGrowth Meta CAPI',
+    });
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO growth_capi_events (
+           id, tenant_id, event_id, event_name, channel, source, deduplicated,
+           emq_score, value, event_time, raw_payload_json, meta_delivery_status,
+           meta_fbtrace_id, meta_error, dispatched_at
+         ) VALUES (?, ?, ?, 'Purchase', 'META', 'CAPI_ONLY', 1, 8.6, ?, ?, ?, ?, ?, ?, datetime('now'))`
+      ).bind(
+        createId('gce'),
+        tenantId,
+        eventId,
+        val,
+        eventTime,
+        JSON.stringify({ test: true, email_hash: emailHash }),
+        metaRes.ok ? 'sent' : 'failed',
+        metaRes.fbtrace_id ?? null,
+        metaRes.error ?? null
+      ),
+      c.env.DB.prepare(
+        `UPDATE growth_meta_integrations
+         SET last_capi_sent_at = CASE WHEN ? = 1 THEN datetime('now') ELSE last_capi_sent_at END,
+             last_capi_error = ?,
+             updated_at = datetime('now')
+         WHERE tenant_id = ?`
+      ).bind(metaRes.ok ? 1 : 0, metaRes.error ?? null, tenantId),
+    ]);
+
+    if (!metaRes.ok) {
+      return c.json(
+        { ok: false, error: metaRes.error, fbtrace_id: metaRes.fbtrace_id ?? null },
+        400
+      );
+    }
+
+    return c.json({
+      ok: true,
+      event_id: eventId,
+      fbtrace_id: metaRes.fbtrace_id ?? null,
+      events_received: metaRes.events_received ?? 1,
+    });
+  }
+);
+
+addonsRoutes.post(
+  '/growth/meta-config/verify-ads',
+  requireGrowthAccess('addon_growth_profit'),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = verifyMetaAdsSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message || 'Ad Account ID inválido.' },
+        400
+      );
+    }
+
+    const existing = await c.env.DB.prepare(
+      `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .first<GrowthMetaIntegrationRow>();
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const rawToken =
+      parsed.data.access_token?.trim() ||
+      (await decryptSecret(
+        existing?.ads_access_token_enc || existing?.capi_access_token_enc,
+        keyMaterial
+      ).catch(() => null)) ||
+      '';
+
+    if (!rawToken) {
+      return c.json(
+        {
+          error:
+            'Ingresa un Access Token de Meta Marketing API (o configura primero el token de System User en CAPI).',
+        },
+        400
+      );
+    }
+
+    const normalizedAct = normalizeAdAccountId(parsed.data.ad_account_id);
+    const check = await verifyMetaAdAccount({
+      adAccountId: normalizedAct,
+      accessToken: rawToken,
+    });
+    if (!check.ok) {
+      return c.json({ ok: false, error: check.error }, 400);
+    }
+
+    const encryptedDedicated = parsed.data.access_token?.trim()
+      ? keyMaterial
+        ? await encryptSecret(parsed.data.access_token.trim(), keyMaterial)
+        : parsed.data.access_token.trim()
+      : existing?.ads_access_token_enc ?? null;
+
+    if (existing) {
+      await c.env.DB.prepare(
+        `UPDATE growth_meta_integrations
+         SET ad_account_id = ?, ads_access_token_enc = ?,
+             ads_account_name = ?, ads_currency = ?, ads_sync_enabled = 1,
+             updated_at = datetime('now')
+         WHERE tenant_id = ?`
+      )
+        .bind(
+          check.ad_account_id ?? normalizedAct,
+          encryptedDedicated,
+          check.account_name ?? null,
+          check.currency ?? 'USD',
+          tenantId
+        )
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO growth_meta_integrations (
+           tenant_id, ad_account_id, ads_access_token_enc,
+           ads_account_name, ads_currency, ads_sync_enabled
+         ) VALUES (?, ?, ?, ?, ?, 1)`
+      )
+        .bind(
+          tenantId,
+          check.ad_account_id ?? normalizedAct,
+          encryptedDedicated,
+          check.account_name ?? null,
+          check.currency ?? 'USD'
+        )
+        .run();
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'META_ADS_CONNECTED',
+      message: `Meta Ads conectado (${check.account_name || normalizedAct}).`,
+    });
+
+    return c.json({
+      ok: true,
+      ad_account_id: check.ad_account_id ?? normalizedAct,
+      account_name: check.account_name ?? null,
+      currency: check.currency ?? 'USD',
+    });
+  }
+);
+
+addonsRoutes.post(
+  '/growth/meta-config/sync-ads',
+  requireGrowthAccess('addon_growth_profit'),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = syncAdsSchema.safeParse(body ?? {});
+    const datePreset = parsed.success ? parsed.data.date_preset : 'last_30d';
+
+    const res = await syncTenantMetaAds({
+      db: c.env.DB,
+      tenantId,
+      keyMaterial: resolveSecretKeyMaterial(c.env),
+      datePreset,
+    });
+
+    if (!res.ok) {
+      return c.json(res, 400);
+    }
+
+    return c.json(res);
   }
 );
 

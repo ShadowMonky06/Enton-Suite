@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { apiLogger } from './lib/logger';
+import { runDailyMetaAdsCron } from './lib/meta-growth';
 import { activitiesRoutes } from './modules/activities/activities.routes';
 import { addonsRoutes } from './modules/addons/addons.routes';
 import { agencyRoutes } from './modules/agency/agency.routes';
@@ -99,4 +100,7 @@ app.route('/api/v1/webhooks', webhooksRoutes);
 
 export default {
   fetch: app.fetch,
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(runDailyMetaAdsCron(env));
+  },
 } satisfies ExportedHandler<AppEnv['Bindings']>;
