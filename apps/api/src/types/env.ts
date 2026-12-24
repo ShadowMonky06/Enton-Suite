@@ -89,6 +89,7 @@ export interface AuthContext {
 
 export type ApiBindings = Pick<Env, 'DB'> & {
   JWT_SECRET?: string;
+  ENCRYPTION_KEY?: string;
   APP_ENV?: string;
   CORS_ORIGINS?: string;
   GROWTH_API?: Fetcher;

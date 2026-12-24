@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ChangePasswordForm } from '../../components/security/ChangePasswordForm';
+import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import {
@@ -69,10 +70,6 @@ export const SettingsPage: React.FC = () => {
     navigate(`/settings/${next}`);
   };
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [metaMockConnected, setMetaMockConnected] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem('enton-suite-meta-wa-mock') === '1';
-  });
 
   // --- Queries ---
   const { data: pipelinesData } = useQuery({
@@ -380,7 +377,7 @@ export const SettingsPage: React.FC = () => {
     channels: {
       title: 'Configuración · Canales de Bandeja y Meta WhatsApp',
       subtitle:
-        'Administra el mockup de conexión oficial Meta WhatsApp Cloud API, correo y respuestas rápidas (/).',
+        'Conecta Meta WhatsApp Cloud API oficial con credenciales cifradas, configura correo y respuestas rápidas (/).',
     },
     webhooks: {
       title: 'Configuración · Webhooks y Automatización',
@@ -995,80 +992,17 @@ export const SettingsPage: React.FC = () => {
       {/* TAB 3: CANALES DE BANDEJA & RESPUESTAS RÁPIDAS */}
       {tab === 'channels' && (
         <div className="space-y-6">
-          {/* Mockup de Conexión Oficial Meta WhatsApp Cloud API */}
-          <section className="surface-card p-5 rounded-2xl border border-emerald-500/30 bg-slate-900/85 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm font-semibold text-slate-100">
-                    Conexión Oficial de Meta · WhatsApp Cloud API
-                  </h2>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    Mockup previo a App Meta
-                  </span>
-                  {metaMockConnected && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      Simulación conectada
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
-                  La Bandeja de Conversaciones es estándar en Enton Suite. Aquí vivirán el flujo oficial <strong>Meta Embedded Signup</strong> (OAuth Meta Business + selección de número WhatsApp) y la sincronización automática de plantillas. Mientras se tramita la verificación de la App en Meta, puedes probar el flujo en modo Mockup.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !metaMockConnected;
-                  setMetaMockConnected(next);
-                  window.localStorage.setItem(
-                    'enton-suite-meta-wa-mock',
-                    next ? '1' : '0'
-                  );
-                }}
-                className={`shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
-                  metaMockConnected
-                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                }`}
-              >
-                <MessageSquare className="h-4 w-4" />
-                {metaMockConnected
-                  ? 'Desconectar simulación Meta'
-                  : 'Conectar con Meta Business (Mockup)'}
-              </button>
-            </div>
-
-            {metaMockConnected && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800 text-xs">
-                <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800">
-                  <p className="text-[10px] text-slate-400">
-                    WhatsApp Business Account (WABA)
-                  </p>
-                  <p className="font-mono text-emerald-300 mt-0.5">
-                    WABA-MOCK-904821
-                  </p>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800">
-                  <p className="text-[10px] text-slate-400">
-                    Phone Number ID (Simulado)
-                  </p>
-                  <p className="font-mono text-slate-200 mt-0.5">
-                    10948271005521 · +51 999 000 123
-                  </p>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800">
-                  <p className="text-[10px] text-slate-400">
-                    Estado de Mensajería
-                  </p>
-                  <p className="text-amber-300 font-medium mt-0.5">
-                    Modo Mockup (sin envío real a Meta)
-                  </p>
-                </div>
-              </div>
-            )}
-          </section>
+          {/* Conexión Oficial Real Meta WhatsApp Cloud API */}
+          <WhatsAppMetaPanel
+            channel={
+              (channelsData?.channels ?? []).find(
+                (c) => c.channel === 'WHATSAPP'
+              ) ?? null
+            }
+            tenantSlug={tenantSlug}
+            apiBase={apiBase}
+            canManage={canManage}
+          />
 
           <section className="space-y-3">
             <div>

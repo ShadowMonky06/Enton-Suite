@@ -535,14 +535,38 @@ export interface InboxMessage {
   created_at: string;
 }
 
+export interface WhatsAppWindowState {
+  is_open: boolean;
+  expires_at: string | null;
+  remaining_minutes: number;
+  requires_template: boolean;
+  last_inbound_at: string | null;
+}
+
+export interface MetaWhatsAppTemplate {
+  id: string;
+  name: string;
+  language: string;
+  status: string;
+  category: string;
+  body_text: string;
+  variable_count: number;
+  header_text?: string | null;
+  footer_text?: string | null;
+}
+
 export interface ConversationDetail {
   conversation: ConversationListItem;
   messages: InboxMessage[];
+  whatsapp_window?: WhatsAppWindowState | null;
   channel_status: {
     channel: InboxChannel;
     provider: string;
     status: 'connected' | 'sandbox' | 'disconnected';
     display_name: string;
+    display_phone_number?: string | null;
+    verified_name?: string | null;
+    has_waba_id?: boolean;
   };
   crm_context: {
     contact: Contact;
@@ -579,6 +603,15 @@ export interface TenantChannelConfig {
   verify_token: string;
   from_email: string;
   outbound_webhook_url: string;
+  waba_id?: string;
+  has_access_token?: boolean;
+  has_app_secret?: boolean;
+  secrets_encrypted?: boolean;
+  verified_name?: string | null;
+  display_phone_number?: string | null;
+  quality_rating?: string | null;
+  verified_at?: string | null;
+  last_webhook_at?: string | null;
   has_credentials: boolean;
 }
 

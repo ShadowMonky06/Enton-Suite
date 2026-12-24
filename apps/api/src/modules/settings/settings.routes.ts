@@ -1,8 +1,20 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { recordAuditLog } from '../../lib/audit';
+import {
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
+  resolveSecretKeyMaterial,
+} from '../../lib/crypto';
 import { DEFAULT_LOST_REASONS } from '../../lib/defaults';
 import { createId, generateSecretToken, slugify } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
+import {
+  fetchMetaWhatsAppTemplates,
+  sendMetaWhatsAppMessage,
+  verifyMetaWhatsAppConnection,
+} from '../../lib/whatsapp-meta';
 import {
   requireAuth,
   requireOwnerOrAgency,
@@ -28,12 +40,32 @@ const patchChannelSchema = z.object({
   config: z
     .object({
       access_token: z.string().optional(),
+      app_secret: z.string().optional(),
+      clear_app_secret: z.boolean().optional(),
+      waba_id: z.string().optional(),
       api_key: z.string().optional(),
       from_email: z.string().optional(),
       outbound_webhook_url: z.string().optional(),
     })
     .optional(),
   regenerate_secret: z.boolean().optional(),
+  regenerate_verify_token: z.boolean().optional(),
+});
+
+const verifyWhatsAppSchema = z.object({
+  phone_number_id: z.string().optional(),
+  waba_id: z.string().optional(),
+  access_token: z.string().optional(),
+  app_secret: z.string().optional(),
+  display_name: z.string().max(100).optional(),
+});
+
+const testWhatsAppSendSchema = z.object({
+  to_phone: z.string().min(7, 'Ingresa un número de WhatsApp válido con código de país.'),
+  mode: z.enum(['template', 'text']).default('template'),
+  template_name: z.string().min(1).max(120).optional().default('hello_world'),
+  template_language: z.string().min(2).max(15).optional().default('en_US'),
+  body: z.string().max(1000).optional(),
 });
 
 const patchAutomationSchema = z.object({
@@ -326,6 +358,18 @@ settingsRoutes.get('/channels', async (c) => {
       verify_token: ch.verify_token,
       from_email: parsedCfg.from_email || '',
       outbound_webhook_url: parsedCfg.outbound_webhook_url || '',
+      waba_id: parsedCfg.waba_id || '',
+      has_access_token: Boolean(parsedCfg.access_token),
+      has_app_secret: Boolean(parsedCfg.app_secret),
+      secrets_encrypted:
+        isEncryptedSecret(parsedCfg.access_token) ||
+        isEncryptedSecret(parsedCfg.app_secret) ||
+        isEncryptedSecret(parsedCfg.api_key),
+      verified_name: parsedCfg.verified_name || null,
+      display_phone_number: parsedCfg.display_phone_number || null,
+      quality_rating: parsedCfg.quality_rating || null,
+      verified_at: parsedCfg.verified_at || null,
+      last_webhook_at: parsedCfg.last_webhook_at || null,
       has_credentials: Boolean(
         parsedCfg.access_token ||
           parsedCfg.api_key ||
@@ -376,13 +420,28 @@ settingsRoutes.patch('/channels/:channel', requireOwnerOrAgency, async (c) => {
     }
   }
 
+  const keyMaterial = resolveSecretKeyMaterial(c.env);
   const nextCfg: Record<string, string> = { ...prevCfg };
   if (d.config) {
     if (d.config.access_token !== undefined && d.config.access_token.trim()) {
-      nextCfg.access_token = d.config.access_token.trim();
+      nextCfg.access_token = keyMaterial
+        ? await encryptSecret(d.config.access_token.trim(), keyMaterial)
+        : d.config.access_token.trim();
+    }
+    if (d.config.clear_app_secret) {
+      delete nextCfg.app_secret;
+    } else if (d.config.app_secret !== undefined && d.config.app_secret.trim()) {
+      nextCfg.app_secret = keyMaterial
+        ? await encryptSecret(d.config.app_secret.trim(), keyMaterial)
+        : d.config.app_secret.trim();
+    }
+    if (d.config.waba_id !== undefined) {
+      nextCfg.waba_id = d.config.waba_id.trim();
     }
     if (d.config.api_key !== undefined && d.config.api_key.trim()) {
-      nextCfg.api_key = d.config.api_key.trim();
+      nextCfg.api_key = keyMaterial
+        ? await encryptSecret(d.config.api_key.trim(), keyMaterial)
+        : d.config.api_key.trim();
     }
     if (d.config.from_email !== undefined) {
       nextCfg.from_email = d.config.from_email.trim();
@@ -395,15 +454,15 @@ settingsRoutes.patch('/channels/:channel', requireOwnerOrAgency, async (c) => {
   const nextWebhookSecret = d.regenerate_secret
     ? generateSecretToken('whsec')
     : String(existing?.webhook_secret || generateSecretToken('whsec'));
-  const nextVerifyToken = String(
-    existing?.verify_token || generateSecretToken('verify')
-  );
+  const nextVerifyToken = d.regenerate_verify_token
+    ? generateSecretToken('verify')
+    : String(existing?.verify_token || generateSecretToken('verify'));
 
   if (existing) {
     await c.env.DB.prepare(
       `UPDATE tenant_channels
        SET provider = ?, status = ?, display_name = ?, external_id = ?,
-           webhook_secret = ?, config_json = ?, updated_at = datetime('now')
+           webhook_secret = ?, verify_token = ?, config_json = ?, updated_at = datetime('now')
        WHERE id = ? AND tenant_id = ?`
     )
       .bind(
@@ -412,6 +471,7 @@ settingsRoutes.patch('/channels/:channel', requireOwnerOrAgency, async (c) => {
         d.display_name?.trim() ?? existing.display_name,
         d.external_id !== undefined ? d.external_id?.trim() || null : existing.external_id,
         nextWebhookSecret,
+        nextVerifyToken,
         JSON.stringify(nextCfg),
         existing.id,
         tenantId
@@ -445,7 +505,278 @@ settingsRoutes.patch('/channels/:channel', requireOwnerOrAgency, async (c) => {
     provider: d.provider ?? existing?.provider ?? 'SANDBOX',
   });
 
-  return c.json({ ok: true, channel });
+  return c.json({ ok: true, channel, verify_token: nextVerifyToken });
+});
+
+// Verifica credenciales oficiales de Meta WhatsApp Cloud API contra graph.facebook.com y guarda cifrado
+settingsRoutes.post(
+  '/channels/whatsapp/verify',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = verifyWhatsAppSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      return c.json({ error: 'Datos de verificación inválidos.' }, 400);
+    }
+
+    const d = parsed.data;
+    const existing = await c.env.DB.prepare(
+      `SELECT * FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
+      .bind(tenantId)
+      .first<Record<string, unknown>>();
+
+    let prevCfg: Record<string, string> = {};
+    if (existing?.config_json) {
+      try {
+        prevCfg = JSON.parse(String(existing.config_json)) as Record<string, string>;
+      } catch {
+        prevCfg = {};
+      }
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const phoneNumberId =
+      d.phone_number_id?.trim() || String(existing?.external_id ?? '').trim();
+    const rawToken =
+      d.access_token?.trim() ||
+      (await decryptSecret(prevCfg.access_token, keyMaterial).catch(() => null)) ||
+      '';
+
+    if (!phoneNumberId || !rawToken) {
+      return c.json(
+        {
+          error:
+            'Ingresa el Phone Number ID y el Access Token permanente de Meta antes de verificar.',
+        },
+        400
+      );
+    }
+
+    const check = await verifyMetaWhatsAppConnection({
+      phoneNumberId,
+      accessToken: rawToken,
+    });
+
+    if (!check.ok) {
+      return c.json(
+        {
+          ok: false,
+          error: check.error || 'Meta rechazó las credenciales.',
+          error_code: check.error_code,
+        },
+        400
+      );
+    }
+
+    const nextCfg: Record<string, string> = {
+      ...prevCfg,
+      access_token: keyMaterial
+        ? await encryptSecret(rawToken, keyMaterial)
+        : rawToken,
+      verified_name: check.verified_name || prevCfg.verified_name || '',
+      display_phone_number:
+        check.display_phone_number || prevCfg.display_phone_number || '',
+      quality_rating: check.quality_rating || prevCfg.quality_rating || '',
+      verified_at: new Date().toISOString(),
+    };
+
+    if (d.waba_id !== undefined && d.waba_id.trim()) {
+      nextCfg.waba_id = d.waba_id.trim();
+    }
+    if (d.app_secret !== undefined && d.app_secret.trim()) {
+      nextCfg.app_secret = keyMaterial
+        ? await encryptSecret(d.app_secret.trim(), keyMaterial)
+        : d.app_secret.trim();
+    }
+
+    const displayName =
+      d.display_name?.trim() ||
+      check.verified_name ||
+      String(existing?.display_name || 'WhatsApp Business Cloud');
+
+    if (existing) {
+      await c.env.DB.prepare(
+        `UPDATE tenant_channels
+         SET provider = 'WHATSAPP_CLOUD',
+             status = 'connected',
+             display_name = ?,
+             external_id = ?,
+             config_json = ?,
+             updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      )
+        .bind(displayName, phoneNumberId, JSON.stringify(nextCfg), existing.id, tenantId)
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO tenant_channels (
+           id, tenant_id, channel, provider, status, display_name, external_id,
+           webhook_secret, verify_token, config_json
+         ) VALUES (?, ?, 'WHATSAPP', 'WHATSAPP_CLOUD', 'connected', ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          createId('chn'),
+          tenantId,
+          displayName,
+          phoneNumberId,
+          generateSecretToken('whsec'),
+          generateSecretToken('verify'),
+          JSON.stringify(nextCfg)
+        )
+        .run();
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_CLOUD_CONNECTED',
+      message: `WhatsApp Cloud API conectado (${check.display_phone_number || phoneNumberId}).`,
+    });
+
+    return c.json({
+      ok: true,
+      phone_number_id: phoneNumberId,
+      display_phone_number: check.display_phone_number ?? null,
+      verified_name: check.verified_name ?? null,
+      quality_rating: check.quality_rating ?? null,
+      verified_at: nextCfg.verified_at,
+    });
+  }
+);
+
+// Envía un mensaje de prueba real (plantilla hello_world o texto) para comprobar salida en Meta
+settingsRoutes.post(
+  '/channels/whatsapp/test-send',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = await c.req.json().catch(() => null);
+    const parsed = testWhatsAppSendSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error:
+            parsed.error.issues[0]?.message ||
+            'Datos inválidos para mensaje de prueba.',
+        },
+        400
+      );
+    }
+
+    const waChannel = await c.env.DB.prepare(
+      `SELECT external_id, config_json FROM tenant_channels
+       WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
+      .bind(tenantId)
+      .first<{ external_id: string | null; config_json: string }>();
+
+    let cfg: Record<string, string> = {};
+    if (waChannel?.config_json) {
+      try {
+        cfg = JSON.parse(waChannel.config_json) as Record<string, string>;
+      } catch {
+        cfg = {};
+      }
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const accessToken = await decryptSecret(cfg.access_token, keyMaterial).catch(
+      () => null
+    );
+    if (!waChannel?.external_id || !accessToken) {
+      return c.json(
+        {
+          error:
+            'Primero guarda y verifica tu Phone Number ID y Access Token de Meta.',
+        },
+        400
+      );
+    }
+
+    const d = parsed.data;
+    const sendRes = await sendMetaWhatsAppMessage({
+      phoneNumberId: waChannel.external_id,
+      accessToken,
+      recipientPhone: d.to_phone,
+      body:
+        d.mode === 'text'
+          ? d.body?.trim() || 'Mensaje de prueba desde Enton Suite · WhatsApp Cloud API'
+          : undefined,
+      template:
+        d.mode === 'template'
+          ? {
+              name: d.template_name,
+              language: d.template_language,
+            }
+          : undefined,
+    });
+
+    if (!sendRes.ok) {
+      return c.json(
+        {
+          ok: false,
+          error: sendRes.errorMessage || 'Meta rechazó el envío de prueba.',
+          error_code: sendRes.errorCode,
+        },
+        400
+      );
+    }
+
+    return c.json({
+      ok: true,
+      external_message_id: sendRes.externalMessageId,
+    });
+  }
+);
+
+// Sincroniza y lista plantillas aprobadas del WABA desde Meta Graph API
+settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
+  const tenantId = c.get('tenantId');
+  const waChannel = await c.env.DB.prepare(
+    `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+  )
+    .bind(tenantId)
+    .first<{ config_json: string }>();
+
+  let cfg: Record<string, string> = {};
+  if (waChannel?.config_json) {
+    try {
+      cfg = JSON.parse(waChannel.config_json) as Record<string, string>;
+    } catch {
+      cfg = {};
+    }
+  }
+
+  const keyMaterial = resolveSecretKeyMaterial(c.env);
+  const accessToken = await decryptSecret(cfg.access_token, keyMaterial).catch(
+    () => null
+  );
+  if (!cfg.waba_id || !accessToken) {
+    return c.json(
+      {
+        ok: false,
+        templates: [],
+        error:
+          'Configura tu WABA ID y Access Token para consultar las plantillas aprobadas de Meta.',
+      },
+      400
+    );
+  }
+
+  const res = await fetchMetaWhatsAppTemplates({
+    wabaId: cfg.waba_id,
+    accessToken,
+  });
+
+  if (!res.ok) {
+    return c.json({ ok: false, templates: [], error: res.error }, 400);
+  }
+
+  return c.json({ ok: true, templates: res.templates });
 });
 
 settingsRoutes.get('/automation', async (c) => {

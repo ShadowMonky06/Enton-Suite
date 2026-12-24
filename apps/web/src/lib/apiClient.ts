@@ -40,6 +40,7 @@ import {
   InboxMessage,
   LoginMotionStyle,
   MessageDirection,
+  MetaWhatsAppTemplate,
   OperationalReportResponse,
   PaymentMethod,
   Pipeline,
@@ -745,15 +746,27 @@ export const apiClient = {
   sendMessage: (
     conversationId: string,
     payload: {
-      body: string;
+      body?: string;
       direction: Exclude<MessageDirection, 'inbound'>;
       subject?: string | null;
+      message_type?: 'text' | 'template';
+      template_name?: string;
+      template_language?: string;
+      template_params?: string[];
     }
   ) =>
     request<{ message: InboxMessage; mode: 'live' | 'sandbox' }>(
       `/api/v1/inbox/conversations/${conversationId}/messages`,
       { method: 'POST', body: payload }
     ),
+
+  getInboxWhatsAppTemplates: () =>
+    request<{
+      connected: boolean;
+      templates: MetaWhatsAppTemplate[];
+      hint?: string;
+      error?: string;
+    }>('/api/v1/inbox/whatsapp-templates'),
 
   patchConversation: (
     conversationId: string,
@@ -809,17 +822,65 @@ export const apiClient = {
       external_id?: string | null;
       config?: {
         access_token?: string;
+        app_secret?: string;
+        clear_app_secret?: boolean;
+        waba_id?: string;
         api_key?: string;
         from_email?: string;
         outbound_webhook_url?: string;
       };
       regenerate_secret?: boolean;
+      regenerate_verify_token?: boolean;
     }
   ) =>
-    request<{ ok: boolean }>(`/api/v1/settings/channels/${channel}`, {
-      method: 'PATCH',
+    request<{ ok: boolean; verify_token?: string }>(
+      `/api/v1/settings/channels/${channel}`,
+      {
+        method: 'PATCH',
+        body: payload,
+      }
+    ),
+
+  verifyWhatsAppMeta: (payload: {
+    phone_number_id?: string;
+    waba_id?: string;
+    access_token?: string;
+    app_secret?: string;
+    display_name?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      phone_number_id: string;
+      display_phone_number: string | null;
+      verified_name: string | null;
+      quality_rating: string | null;
+      verified_at: string;
+    }>('/api/v1/settings/channels/whatsapp/verify', {
+      method: 'POST',
       body: payload,
     }),
+
+  testSendWhatsAppMeta: (payload: {
+    to_phone: string;
+    mode: 'template' | 'text';
+    template_name?: string;
+    template_language?: string;
+    body?: string;
+  }) =>
+    request<{ ok: boolean; external_message_id: string | null }>(
+      '/api/v1/settings/channels/whatsapp/test-send',
+      {
+        method: 'POST',
+        body: payload,
+      }
+    ),
+
+  getWhatsAppMetaTemplates: () =>
+    request<{
+      ok: boolean;
+      templates: MetaWhatsAppTemplate[];
+      error?: string;
+    }>('/api/v1/settings/channels/whatsapp/templates'),
 
   getSettingsAutomation: () =>
     request<{ tenant_slug: string; automation: TenantAutomationConfig }>(

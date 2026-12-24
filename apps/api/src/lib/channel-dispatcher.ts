@@ -1,5 +1,10 @@
-import { normalizePhoneDigits, signHmacSha256Hex } from './ids';
+import { decryptSecret } from './crypto';
+import { signHmacSha256Hex } from './ids';
 import { apiLogger } from './logger';
+import {
+  MetaTemplateSendPayload,
+  sendMetaWhatsAppMessage,
+} from './whatsapp-meta';
 
 export interface TenantChannelRow {
   id: string;
@@ -28,11 +33,13 @@ export interface DispatchResult {
 
 export async function dispatchOutboundMessage(params: {
   channelConfig: TenantChannelRow | null;
+  secretKeyMaterial: string | null;
   recipientPhone: string | null;
   recipientEmail: string | null;
   externalThreadId: string | null;
   subject: string | null;
   body: string;
+  template?: MetaTemplateSendPayload;
   conversationId: string;
   messageId: string;
 }): Promise<DispatchResult> {
@@ -53,79 +60,53 @@ export async function dispatchOutboundMessage(params: {
     parsedConfig = {};
   }
 
-  // 1. WhatsApp Cloud API (Meta Graph v21.0)
+  // 1. WhatsApp Cloud API (Meta Graph v21.0 — texto y plantillas aprobadas)
   if (cfg.provider === 'WHATSAPP_CLOUD') {
-    const phoneNumberId = cfg.external_id?.trim();
-    const accessToken = parsedConfig.access_token?.trim();
-    const toDigits = normalizePhoneDigits(
-      params.recipientPhone || params.externalThreadId
-    );
-
-    if (!phoneNumberId || !accessToken || !toDigits) {
-      return {
-        deliveryStatus: 'failed',
-        externalMessageId: null,
-        errorMessage:
-          'Falta Phone Number ID, Access Token o teléfono válido del contacto.',
-        mode: 'live',
-      };
-    }
-
+    const phoneNumberId = cfg.external_id?.trim() ?? '';
+    let accessToken = '';
     try {
-      const res = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: toDigits,
-            type: 'text',
-            text: { preview_url: true, body: params.body },
-          }),
-        }
-      );
-
-      const json = (await res.json().catch(() => ({}))) as {
-        messages?: Array<{ id: string }>;
-        error?: { message?: string };
-      };
-
-      if (!res.ok) {
-        return {
-          deliveryStatus: 'failed',
-          externalMessageId: null,
-          errorMessage: json.error?.message || `WhatsApp HTTP ${res.status}`,
-          mode: 'live',
-        };
-      }
-
-      return {
-        deliveryStatus: 'sent',
-        externalMessageId: json.messages?.[0]?.id ?? null,
-        errorMessage: null,
-        mode: 'live',
-      };
+      accessToken =
+        (await decryptSecret(parsedConfig.access_token, params.secretKeyMaterial)) ??
+        '';
     } catch (err) {
-      apiLogger.error('INBOX', 'WHATSAPP_DISPATCH_EXCEPTION', {
+      apiLogger.error('INBOX', 'WHATSAPP_TOKEN_DECRYPT_FAILED', {
+        tenant_id: cfg.tenant_id,
         message: err instanceof Error ? err.message : String(err),
       });
       return {
         deliveryStatus: 'failed',
         externalMessageId: null,
-        errorMessage: 'Error de red al enviar por WhatsApp Cloud API.',
+        errorMessage:
+          'No se pudo descifrar el Access Token de WhatsApp. Vuelve a guardarlo en Configuración → Canales.',
         mode: 'live',
       };
     }
+
+    const result = await sendMetaWhatsAppMessage({
+      phoneNumberId,
+      accessToken,
+      recipientPhone: params.recipientPhone || params.externalThreadId || '',
+      body: params.body,
+      template: params.template,
+    });
+
+    return {
+      deliveryStatus: result.ok ? 'sent' : 'failed',
+      externalMessageId: result.externalMessageId,
+      errorMessage: result.errorMessage,
+      mode: 'live',
+    };
   }
 
   // 2. Resend Email API (ideal para respuestas B2B / B2C por correo)
   if (cfg.provider === 'RESEND_EMAIL') {
-    const apiKey = parsedConfig.api_key?.trim();
+    let apiKey = '';
+    try {
+      apiKey =
+        (await decryptSecret(parsedConfig.api_key, params.secretKeyMaterial)) ?? '';
+    } catch {
+      apiKey = '';
+    }
     const fromEmail =
       parsedConfig.from_email?.trim() || cfg.external_id?.trim();
     const toEmail = params.recipientEmail?.trim();
@@ -252,4 +233,3 @@ export async function dispatchOutboundMessage(params: {
     mode: 'sandbox',
   };
 }
-

@@ -1,0 +1,400 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../src/index';
+import {
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
+} from '../src/lib/crypto';
+import { signHmacSha256Hex } from '../src/lib/ids';
+import { createTestD1, TEST_JWT_SECRET } from './helpers/d1-memory';
+
+async function loginAs(db: D1Database, email: string): Promise<string> {
+  const res = await app.fetch(
+    new Request('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: 'EntonDemo2026!' }),
+    }),
+    { DB: db, JWT_SECRET: TEST_JWT_SECRET }
+  );
+  if (res.status !== 200) {
+    throw new Error(`Login falló para ${email}: ${res.status}`);
+  }
+  const data = (await res.json()) as { access_token: string };
+  return data.access_token;
+}
+
+describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplicación, Ventana 24 h y Plantillas)', () => {
+  let closeDb: (() => void) | null = null;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    closeDb?.();
+    closeDb = null;
+  });
+
+  it('cifra y descifra secretos por tenant con AES-256-GCM y nunca los expone en GET /settings/channels', async () => {
+    const encrypted = await encryptSecret('EAA_META_SUPER_SECRET_TOKEN', TEST_JWT_SECRET);
+    expect(isEncryptedSecret(encrypted)).toBe(true);
+    expect(encrypted).not.toContain('EAA_META_SUPER_SECRET_TOKEN');
+    expect(await decryptSecret(encrypted, TEST_JWT_SECRET)).toBe(
+      'EAA_META_SUPER_SECRET_TOKEN'
+    );
+
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+    const token = await loginAs(db, 'daniela@lumiaskincare.com');
+
+    const patchRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/WHATSAPP', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          provider: 'WHATSAPP_CLOUD',
+          external_id: '384910293847102',
+          config: {
+            waba_id: '109482710055210',
+            access_token: 'EAA_REAL_SYSTEM_USER_TOKEN_12345',
+            app_secret: 'meta_app_secret_987654',
+          },
+        }),
+      }),
+      env
+    );
+    expect(patchRes.status).toBe(200);
+
+    // En D1 el token debe persistirse cifrado, nunca en texto plano
+    const rawRow = await db
+      .prepare(
+        `SELECT config_json FROM tenant_channels WHERE tenant_id = 'ten_lumia_b2c' AND channel = 'WHATSAPP'`
+      )
+      .first<{ config_json: string }>();
+    expect(rawRow?.config_json).toContain('enc:v1:');
+    expect(rawRow?.config_json).not.toContain('EAA_REAL_SYSTEM_USER_TOKEN_12345');
+    expect(rawRow?.config_json).not.toContain('meta_app_secret_987654');
+
+    // En GET /settings/channels nunca se devuelven los secretos, solo flags seguros
+    const getRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(getRes.status).toBe(200);
+    const bodyText = await getRes.text();
+    expect(bodyText).not.toContain('EAA_REAL_SYSTEM_USER_TOKEN_12345');
+    expect(bodyText).not.toContain('meta_app_secret_987654');
+    const json = JSON.parse(bodyText) as {
+      channels: Array<{
+        channel: string;
+        has_access_token: boolean;
+        has_app_secret: boolean;
+        secrets_encrypted: boolean;
+        waba_id: string;
+      }>;
+    };
+    const wa = json.channels.find((c) => c.channel === 'WHATSAPP');
+    expect(wa?.has_access_token).toBe(true);
+    expect(wa?.has_app_secret).toBe(true);
+    expect(wa?.secrets_encrypted).toBe(true);
+    expect(wa?.waba_id).toBe('109482710055210');
+  });
+
+  it('valida X-Hub-Signature-256, deduplica reintentos por wamid y parsea mensajes multimedia/interactivos + errores de entrega', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+    const token = await loginAs(db, 'daniela@lumiaskincare.com');
+    const appSecret = 'meta_webhook_hmac_secret_2026';
+
+    // Configurar App Secret cifrado en Lumia
+    await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/WHATSAPP', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          config: { app_secret: appSecret },
+        }),
+      }),
+      env
+    );
+
+    const webhookPayload = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [
+                  { profile: { name: 'Fernanda Ríos' }, wa_id: '51977001122' },
+                ],
+                messages: [
+                  {
+                    id: 'wamid.dedup.100',
+                    from: '51977001122',
+                    type: 'interactive',
+                    interactive: {
+                      type: 'button_reply',
+                      button_reply: { id: 'btn_buy', title: 'Quiero el Kit Glow' },
+                    },
+                  },
+                  {
+                    id: 'wamid.img.101',
+                    from: '51977001122',
+                    type: 'image',
+                    image: {
+                      id: 'media_img_9',
+                      caption: 'Adjunto comprobante Yape',
+                      mime_type: 'image/jpeg',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    // Sin firma o firma inválida -> 401
+    const badSigRes = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': 'sha256=' + '0'.repeat(64),
+        },
+        body: webhookPayload,
+      }),
+      env
+    );
+    expect(badSigRes.status).toBe(401);
+
+    // Con firma X-Hub-Signature-256 válida -> 200 y procesa ambos mensajes
+    const validHex = await signHmacSha256Hex(webhookPayload, appSecret);
+    const okRes = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': `sha256=${validHex}`,
+        },
+        body: webhookPayload,
+      }),
+      env
+    );
+    expect(okRes.status).toBe(200);
+    const firstData = (await okRes.json()) as {
+      processed_messages: number;
+      deduplicated_messages: number;
+    };
+    expect(firstData.processed_messages).toBe(2);
+    expect(firstData.deduplicated_messages).toBe(0);
+
+    // Reintento duplicado de Meta con los mismos wamid -> deduplicado (0 nuevos)
+    const retryRes = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': `sha256=${validHex}`,
+        },
+        body: webhookPayload,
+      }),
+      env
+    );
+    expect(retryRes.status).toBe(200);
+    const retryData = (await retryRes.json()) as {
+      processed_messages: number;
+      deduplicated_messages: number;
+    };
+    expect(retryData.processed_messages).toBe(0);
+    expect(retryData.deduplicated_messages).toBe(2);
+
+    // Verificar cuerpos parseados en D1
+    const saved = await db
+      .prepare(
+        `SELECT body, external_message_id FROM messages
+         WHERE tenant_id = 'ten_lumia_b2c' AND external_message_id IN ('wamid.dedup.100', 'wamid.img.101')
+         ORDER BY external_message_id ASC`
+      )
+      .all<{ body: string; external_message_id: string }>();
+    expect(saved.results.length).toBe(2);
+    expect(saved.results[0].body).toBe('Quiero el Kit Glow');
+    expect(saved.results[1].body).toBe('[Imagen] Adjunto comprobante Yape');
+  });
+
+  it('verifica conexión contra Meta Graph API, sincroniza plantillas y exige plantilla fuera de ventana 24 h', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+    const token = await loginAs(db, 'daniela@lumiaskincare.com');
+
+    const sentGraphPayloads: Array<{ url: string; body?: unknown }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('graph.facebook.com/v21.0/384910293847102?fields=')) {
+        return new Response(
+          JSON.stringify({
+            id: '384910293847102',
+            display_phone_number: '+51 987 654 321',
+            verified_name: 'Lumia Skincare Oficial',
+            quality_rating: 'GREEN',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('graph.facebook.com/v21.0/109482710055210/message_templates')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'tpl_meta_1',
+                name: 'reactivacion_pedido',
+                language: 'es',
+                status: 'APPROVED',
+                category: 'MARKETING',
+                components: [
+                  { type: 'BODY', text: 'Hola {{1}}, tu pedido {{2}} está listo.' },
+                ],
+              },
+              {
+                id: 'tpl_meta_2',
+                name: 'pendiente_revision',
+                language: 'es',
+                status: 'PENDING',
+                category: 'UTILITY',
+                components: [{ type: 'BODY', text: 'No debería listarse' }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('graph.facebook.com/v21.0/384910293847102/messages')) {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : undefined;
+        sentGraphPayloads.push({ url, body: parsed });
+        return new Response(
+          JSON.stringify({ messages: [{ id: 'wamid.live.sent.777' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    // 1. Verificar y activar conexión real con Meta
+    const verifyRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/verify', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          phone_number_id: '384910293847102',
+          waba_id: '109482710055210',
+          access_token: 'EAA_LIVE_TOKEN_META',
+        }),
+      }),
+      env
+    );
+    expect(verifyRes.status).toBe(200);
+    const verified = (await verifyRes.json()) as {
+      ok: boolean;
+      display_phone_number: string;
+      verified_name: string;
+      quality_rating: string;
+    };
+    expect(verified.ok).toBe(true);
+    expect(verified.verified_name).toBe('Lumia Skincare Oficial');
+    expect(verified.quality_rating).toBe('GREEN');
+
+    // 2. Sincronizar plantillas aprobadas (filtra solo APPROVED)
+    const tplRes = await app.fetch(
+      new Request('http://localhost/api/v1/inbox/whatsapp-templates', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(tplRes.status).toBe(200);
+    const tplJson = (await tplRes.json()) as {
+      templates: Array<{ name: string; variable_count: number }>;
+    };
+    expect(tplJson.templates.length).toBe(1);
+    expect(tplJson.templates[0].name).toBe('reactivacion_pedido');
+    expect(tplJson.templates[0].variable_count).toBe(2);
+
+    // 3. Simular ventana de 24 h EXPIRADA en cnv_lumia_1 (hace 30 horas)
+    await db
+      .prepare(
+        `UPDATE conversations SET last_inbound_at = datetime('now', '-30 hours') WHERE id = 'cnv_lumia_1'`
+      )
+      .run();
+
+    // Intentar enviar texto libre -> bloqueado 422 WINDOW_EXPIRED
+    const blockedText = await app.fetch(
+      new Request('http://localhost/api/v1/inbox/conversations/cnv_lumia_1/messages', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          direction: 'outbound',
+          body: 'Hola, ¿sigues interesada?',
+        }),
+      }),
+      env
+    );
+    expect(blockedText.status).toBe(422);
+    const blockedJson = (await blockedText.json()) as { code: string };
+    expect(blockedJson.code).toBe('WINDOW_EXPIRED');
+
+    // Enviar plantilla aprobada -> permitido (201) y despachado a Meta Graph API
+    const okTemplate = await app.fetch(
+      new Request('http://localhost/api/v1/inbox/conversations/cnv_lumia_1/messages', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          direction: 'outbound',
+          message_type: 'template',
+          template_name: 'reactivacion_pedido',
+          template_language: 'es',
+          template_params: ['Gabriela', '#1042'],
+          body: 'Hola Gabriela, tu pedido #1042 está listo.',
+        }),
+      }),
+      env
+    );
+    expect(okTemplate.status).toBe(201);
+    const okTplJson = (await okTemplate.json()) as {
+      mode: string;
+      message: { delivery_status: string; external_message_id: string };
+    };
+    expect(okTplJson.mode).toBe('live');
+    expect(okTplJson.message.delivery_status).toBe('sent');
+    expect(okTplJson.message.external_message_id).toBe('wamid.live.sent.777');
+
+    // Validar payload exacto enviado a graph.facebook.com
+    const lastCall = sentGraphPayloads[sentGraphPayloads.length - 1]?.body as {
+      type: string;
+      template: { name: string; components: Array<{ parameters: Array<{ text: string }> }> };
+    };
+    expect(lastCall.type).toBe('template');
+    expect(lastCall.template.name).toBe('reactivacion_pedido');
+    expect(lastCall.template.components[0].parameters.map((p) => p.text)).toEqual([
+      'Gabriela',
+      '#1042',
+    ]);
+  });
+});

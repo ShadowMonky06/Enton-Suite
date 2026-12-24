@@ -7,6 +7,8 @@ import {
   Check,
   CheckCheck,
   CheckCircle2,
+  Clock,
+  FileText,
   Globe,
   Handshake,
   Inbox as InboxIcon,
@@ -25,6 +27,7 @@ import {
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import {
   formatDateTime,
@@ -38,8 +41,33 @@ import {
   InboxChannel,
   InboxMessage,
   LifecycleStage,
+  MetaWhatsAppTemplate,
   QuickReply,
 } from '../../types/api';
+
+function formatWindowRemaining(minutes: number): string {
+  if (minutes <= 0) return 'Expirada';
+  const hrs = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hrs > 0) return `${hrs} h ${mins} min`;
+  return `${mins} min`;
+}
+
+function renderMetaTemplatePreview(
+  tpl: MetaWhatsAppTemplate | null,
+  params: string[],
+  fallbackName: string
+): string {
+  if (!tpl?.body_text) {
+    return `[Plantilla Meta: ${fallbackName}]${
+      params.filter(Boolean).length > 0 ? ` · ${params.filter(Boolean).join(' | ')}` : ''
+    }`;
+  }
+  return tpl.body_text.replace(/\{\{(\d+)\}\}/g, (_, idxStr) => {
+    const idx = Number(idxStr) - 1;
+    return params[idx]?.trim() || `{{${idxStr}}}`;
+  });
+}
 
 const CHANNEL_META: Record<
   InboxChannel,
@@ -105,6 +133,7 @@ const DeliveryIcon: React.FC<{ msg: InboxMessage }> = ({ msg }) => {
 export const InboxPage: React.FC = () => {
   const qc = useQueryClient();
   const { activeTenant } = useAuth();
+  const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const currency = activeTenant?.currency || 'USD';
 
@@ -143,6 +172,13 @@ export const InboxPage: React.FC = () => {
   const [quickDealOpen, setQuickDealOpen] = useState(false);
   const [quickDealTitle, setQuickDealTitle] = useState('');
   const [quickDealAmount, setQuickDealAmount] = useState('');
+
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [manualTemplateName, setManualTemplateName] = useState('hello_world');
+  const [manualTemplateLang, setManualTemplateLang] = useState('en_US');
+  const [templateParams, setTemplateParams] = useState<string[]>([]);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -199,6 +235,26 @@ export const InboxPage: React.FC = () => {
     queryFn: apiClient.getQuickReplies,
   });
 
+  const { data: channelsSummary } = useQuery({
+    queryKey: ['settings-channels'],
+    queryFn: apiClient.getSettingsChannels,
+    staleTime: 60_000,
+  });
+
+  const { data: waTemplatesData, isLoading: waTemplatesLoading } = useQuery({
+    queryKey: ['inbox-wa-templates'],
+    queryFn: apiClient.getInboxWhatsAppTemplates,
+    enabled: templateModalOpen,
+    staleTime: 60_000,
+  });
+
+  const whatsappChannelCfg = (channelsSummary?.channels ?? []).find(
+    (ch) => ch.channel === 'WHATSAPP'
+  );
+  const whatsappLiveConnected =
+    whatsappChannelCfg?.provider === 'WHATSAPP_CLOUD' &&
+    whatsappChannelCfg?.status === 'connected';
+
   const { data: contactsData } = useQuery({
     queryKey: ['contacts-options'],
     queryFn: () => apiClient.getContacts({ page_size: 100 }),
@@ -233,12 +289,99 @@ export const InboxPage: React.FC = () => {
             ? draftSubject.trim()
             : null,
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      setSendError(null);
       setDraftBody('');
       setShowQuickReplies(false);
       invalidateInbox();
+      if (res.message.delivery_status === 'failed' && res.message.error_message) {
+        toast({
+          title: 'Error de entrega en el proveedor',
+          description: res.message.error_message,
+          variant: 'error',
+        });
+      }
+    },
+    onError: (err: Error) => {
+      setSendError(err.message);
+      toast({
+        title: 'No se pudo enviar el mensaje',
+        description: err.message,
+        variant: 'error',
+      });
     },
   });
+
+  const sendTemplateMutation = useMutation({
+    mutationFn: () => {
+      const picked = (waTemplatesData?.templates ?? []).find(
+        (t) => t.id === selectedTemplateId
+      );
+      const name = picked ? picked.name : manualTemplateName.trim();
+      const language = picked ? picked.language : manualTemplateLang.trim() || 'es';
+      const cleanedParams = picked
+        ? templateParams.slice(0, picked.variable_count)
+        : templateParams.filter((p) => p.trim().length > 0);
+      const renderedBody = renderMetaTemplatePreview(
+        picked ?? null,
+        cleanedParams,
+        name
+      );
+
+      return apiClient.sendMessage(selectedConvId!, {
+        direction: 'outbound',
+        message_type: 'template',
+        template_name: name,
+        template_language: language,
+        template_params: cleanedParams,
+        body: renderedBody,
+      });
+    },
+    onSuccess: (res) => {
+      setTemplateModalOpen(false);
+      setSendError(null);
+      invalidateInbox();
+      if (res.message.delivery_status === 'failed') {
+        toast({
+          title: 'Meta rechazó la plantilla',
+          description: res.message.error_message || 'Revisa el nombre o idioma.',
+          variant: 'error',
+        });
+      } else {
+        toast({
+          title: 'Plantilla Meta enviada',
+          description:
+            res.mode === 'live'
+              ? 'Enviada por WhatsApp Cloud API.'
+              : 'Registrada en modo Sandbox.',
+          variant: 'success',
+        });
+      }
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'Error enviando plantilla',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const openTemplateModal = () => {
+    setSendError(null);
+    const first = waTemplatesData?.templates?.[0];
+    if (first) {
+      setSelectedTemplateId(first.id);
+      const defaults = Array.from({ length: first.variable_count }, (_, idx) =>
+        idx === 0 ? detail?.crm_context.contact.first_name || '' : ''
+      );
+      setTemplateParams(defaults);
+    } else {
+      setSelectedTemplateId('');
+      setTemplateParams([]);
+    }
+    setTemplateModalOpen(true);
+  };
 
   const patchConvMutation = useMutation({
     mutationFn: (patch: Parameters<typeof apiClient.patchConversation>[1]) =>
@@ -360,11 +503,19 @@ export const InboxPage: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           <Link
             to="/settings/channels"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
-            title="Configurar conexión oficial de Meta WhatsApp Cloud API (Mockup)"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${
+              whatsappLiveConnected
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
+                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300'
+            }`}
+            title="Gestionar conexión oficial Meta WhatsApp Cloud API"
           >
             <MessageCircle className="h-3.5 w-3.5" />
-            Meta WhatsApp (Mockup)
+            {whatsappLiveConnected
+              ? `WhatsApp Cloud · ${
+                  whatsappChannelCfg?.display_phone_number || 'En vivo'
+                }`
+              : 'Conectar WhatsApp Cloud'}
           </Link>
           <button
             type="button"
@@ -738,7 +889,17 @@ export const InboxPage: React.FC = () => {
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {activeConv.channel === 'WHATSAPP' && (
+                      <button
+                        type="button"
+                        onClick={openTemplateModal}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] text-emerald-300 border border-emerald-500/30 font-medium"
+                      >
+                        <FileText className="h-3 w-3" />
+                        Plantilla Meta
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setShowQuickReplies((prev) => !prev)}
@@ -761,6 +922,50 @@ export const InboxPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Indicador oficial de Ventana de 24 horas de Meta WhatsApp */}
+                {activeConv.channel === 'WHATSAPP' &&
+                  detail.whatsapp_window &&
+                  composerMode === 'outbound' && (
+                    <div
+                      className={`mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 flex-wrap ${
+                        detail.whatsapp_window.requires_template
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                          : detail.whatsapp_window.is_open
+                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        {detail.whatsapp_window.requires_template
+                          ? 'Ventana de 24 h de Meta cerrada. Envía una plantilla aprobada para reactivar este chat.'
+                          : detail.whatsapp_window.is_open
+                            ? `Ventana de 24 h abierta · quedan ${formatWindowRemaining(
+                                detail.whatsapp_window.remaining_minutes
+                              )}`
+                            : 'Sin mensaje entrante en 24 h (en vivo requerirá plantilla Meta; activo en Sandbox).'}
+                      </span>
+                      {detail.whatsapp_window.requires_template && (
+                        <button
+                          type="button"
+                          onClick={openTemplateModal}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold border border-amber-400/40 shrink-0"
+                        >
+                          Elegir plantilla Meta
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                {sendError && (
+                  <p
+                    role="alert"
+                    className="mb-2 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5"
+                  >
+                    {sendError}
+                  </p>
+                )}
+
                 {activeConv.channel === 'EMAIL' &&
                   composerMode === 'outbound' && (
                     <input
@@ -775,26 +980,50 @@ export const InboxPage: React.FC = () => {
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!draftBody.trim()) return;
+                    if (
+                      composerMode === 'outbound' &&
+                      detail.whatsapp_window?.requires_template
+                    ) {
+                      openTemplateModal();
+                      return;
+                    }
                     sendMutation.mutate();
                   }}
                   className="flex items-end gap-2"
                 >
                   <textarea
                     rows={2}
+                    disabled={
+                      composerMode === 'outbound' &&
+                      Boolean(detail.whatsapp_window?.requires_template)
+                    }
                     value={draftBody}
-                    onChange={(e) => setDraftBody(e.target.value)}
+                    onChange={(e) => {
+                      setDraftBody(e.target.value);
+                      if (sendError) setSendError(null);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
-                        if (draftBody.trim()) sendMutation.mutate();
+                        if (
+                          draftBody.trim() &&
+                          !(
+                            composerMode === 'outbound' &&
+                            detail.whatsapp_window?.requires_template
+                          )
+                        ) {
+                          sendMutation.mutate();
+                        }
                       }
                     }}
                     placeholder={
                       composerMode === 'internal_note'
                         ? 'Escribe una nota interna solo visible para tu equipo...'
-                        : `Escribe tu respuesta por ${activeChannelMeta?.label}... (Enter para enviar)`
+                        : detail.whatsapp_window?.requires_template
+                          ? 'Ventana de 24 h cerrada · usa "Plantilla Meta" para reactivar la conversación.'
+                          : `Escribe tu respuesta por ${activeChannelMeta?.label}... (Enter para enviar)`
                     }
-                    className={`flex-1 px-3 py-2 rounded-xl border text-xs resize-none focus:outline-none ${
+                    className={`flex-1 px-3 py-2 rounded-xl border text-xs resize-none focus:outline-none disabled:opacity-60 ${
                       composerMode === 'internal_note'
                         ? 'bg-amber-500/5 border-amber-500/30 text-amber-100 placeholder:text-amber-200/40 focus:border-amber-400'
                         : 'bg-slate-950 border-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-indigo-500'
@@ -802,7 +1031,12 @@ export const InboxPage: React.FC = () => {
                   />
                   <button
                     type="submit"
-                    disabled={sendMutation.isPending || !draftBody.trim()}
+                    disabled={
+                      sendMutation.isPending ||
+                      !draftBody.trim() ||
+                      (composerMode === 'outbound' &&
+                        Boolean(detail.whatsapp_window?.requires_template))
+                    }
                     className={`px-4 py-2.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 ${
                       composerMode === 'internal_note'
                         ? 'bg-amber-600 hover:bg-amber-500'
@@ -1184,6 +1418,167 @@ export const InboxPage: React.FC = () => {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Enviar Plantilla Aprobada de Meta WhatsApp */}
+      <Modal
+        open={templateModalOpen}
+        onClose={() => setTemplateModalOpen(false)}
+        title="Enviar Plantilla Aprobada de Meta WhatsApp"
+        subtitle="Obligatorio para iniciar chats o responder cuando venció la ventana de 24 horas."
+        size="md"
+      >
+        {(() => {
+          const availableTemplates = waTemplatesData?.templates ?? [];
+          const pickedTpl =
+            availableTemplates.find((t) => t.id === selectedTemplateId) ?? null;
+
+          return (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendTemplateMutation.mutate();
+              }}
+              className="space-y-4"
+            >
+              {waTemplatesLoading ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  Consultando plantillas aprobadas en Meta...
+                </p>
+              ) : availableTemplates.length > 0 ? (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Plantilla aprobada ({availableTemplates.length})
+                  </label>
+                  <select
+                    value={selectedTemplateId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setSelectedTemplateId(id);
+                      const next = availableTemplates.find((t) => t.id === id);
+                      if (next) {
+                        setTemplateParams(
+                          Array.from({ length: next.variable_count }, (_, idx) =>
+                            idx === 0
+                              ? detail?.crm_context.contact.first_name || ''
+                              : ''
+                          )
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                  >
+                    <option value="">-- Ingresar nombre manualmente --</option>
+                    {availableTemplates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name} ({tpl.language} · {tpl.category})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+                  {waTemplatesData?.error ||
+                    waTemplatesData?.hint ||
+                    'Puedes escribir directamente el nombre exacto de una plantilla aprobada en tu cuenta Meta (ej. hello_world).'}
+                </div>
+              )}
+
+              {!pickedTpl && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Nombre de plantilla *
+                    </label>
+                    <input
+                      required
+                      value={manualTemplateName}
+                      onChange={(e) => setManualTemplateName(e.target.value)}
+                      placeholder="hello_world"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Código de idioma *
+                    </label>
+                    <input
+                      required
+                      value={manualTemplateLang}
+                      onChange={(e) => setManualTemplateLang(e.target.value)}
+                      placeholder="es / en_US"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {pickedTpl && pickedTpl.variable_count > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-slate-300">
+                    Variables de la plantilla
+                  </p>
+                  {Array.from({ length: pickedTpl.variable_count }).map(
+                    (_, idx) => (
+                      <div key={idx}>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Parámetro {`{{${idx + 1}}}`}
+                        </label>
+                        <input
+                          required
+                          value={templateParams[idx] ?? ''}
+                          onChange={(e) => {
+                            const next = [...templateParams];
+                            next[idx] = e.target.value;
+                            setTemplateParams(next);
+                          }}
+                          placeholder={`Valor para {{${idx + 1}}}`}
+                          className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                        />
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-1">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                  Vista previa
+                </p>
+                <p className="text-xs text-slate-100 whitespace-pre-wrap">
+                  {renderMetaTemplatePreview(
+                    pickedTpl,
+                    templateParams,
+                    manualTemplateName
+                  )}
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setTemplateModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    sendTemplateMutation.isPending ||
+                    (!pickedTpl && !manualTemplateName.trim())
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {sendTemplateMutation.isPending
+                    ? 'Enviando...'
+                    : 'Enviar plantilla'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </div>
   );

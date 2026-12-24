@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import {
   createId,
   normalizePhoneDigits,
@@ -7,6 +8,11 @@ import {
 } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
+import {
+  MetaRawInboundMessage,
+  parseMetaInboundMessage,
+  verifyMetaWebhookSignature,
+} from '../../lib/whatsapp-meta';
 import { AppEnv } from '../../types/env';
 
 const leadWebhookSchema = z.object({
@@ -132,7 +138,26 @@ async function upsertConversationAndInboundMessage(params: {
   subject: string | null;
   body: string;
   externalMessageId: string | null;
-}): Promise<{ conversationId: string; messageId: string }> {
+  metadataJson?: string;
+}): Promise<{ conversationId: string; messageId: string; deduplicated?: boolean }> {
+  if (params.externalMessageId?.trim()) {
+    const dupMsg = await params.db
+      .prepare(
+        `SELECT id, conversation_id FROM messages
+         WHERE tenant_id = ? AND external_message_id = ?
+         LIMIT 1`
+      )
+      .bind(params.tenantId, params.externalMessageId.trim())
+      .first<{ id: string; conversation_id: string }>();
+    if (dupMsg) {
+      return {
+        conversationId: dupMsg.conversation_id,
+        messageId: dupMsg.id,
+        deduplicated: true,
+      };
+    }
+  }
+
   const existingConv = await params.db
     .prepare(
       `SELECT id FROM conversations
@@ -194,8 +219,8 @@ async function upsertConversationAndInboundMessage(params: {
       .prepare(
         `INSERT INTO messages (
            id, tenant_id, conversation_id, direction, sender_type, body, subject,
-           delivery_status, external_message_id
-         ) VALUES (?, ?, ?, 'inbound', 'contact', ?, ?, 'received', ?)`
+           delivery_status, external_message_id, metadata_json
+         ) VALUES (?, ?, ?, 'inbound', 'contact', ?, ?, 'received', ?, ?)`
       )
       .bind(
         msgId,
@@ -203,7 +228,8 @@ async function upsertConversationAndInboundMessage(params: {
         convId,
         params.body.trim(),
         params.subject,
-        params.externalMessageId
+        params.externalMessageId,
+        params.metadataJson ?? '{}'
       )
   );
 
@@ -430,38 +456,90 @@ webhooksRoutes.get('/whatsapp/:tenant_slug', async (c) => {
 });
 
 /**
- * 2B. Recepción de mensajes entrantes y acuses de lectura de WhatsApp Cloud API (POST).
+ * 2B. Recepción oficial de mensajes entrantes y acuses de lectura de WhatsApp Cloud API (POST).
+ * - Valida firma HMAC-SHA256 `X-Hub-Signature-256` cuando el tenant configuró App Secret.
+ * - Deduplica reintentos de Meta por `wamid` (`external_message_id`).
+ * - Parsea texto, botones, respuestas interactivas, imágenes, documentos, audio y ubicación.
+ * - Propaga estados `sent` / `delivered` / `read` / `failed` y motivos de error de Meta.
  */
 webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   const slug = c.req.param('tenant_slug');
   const tenant = await resolveTenantBySlug(c.env.DB, slug);
   if (!tenant) return c.json({ error: 'Tenant no encontrado.' }, 404);
 
-  const payload = (await c.req.json().catch(() => null)) as {
+  const rawBody = await c.req.text();
+
+  const waChannel = await c.env.DB.prepare(
+    `SELECT id, config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+  )
+    .bind(tenant.id)
+    .first<{ id: string; config_json: string }>();
+
+  let waCfg: Record<string, string> = {};
+  if (waChannel?.config_json) {
+    try {
+      waCfg = JSON.parse(waChannel.config_json) as Record<string, string>;
+    } catch {
+      waCfg = {};
+    }
+  }
+
+  // Si el tenant configuró App Secret de Meta, exigir firma X-Hub-Signature-256 válida
+  if (waCfg.app_secret) {
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    let decryptedAppSecret: string | null = null;
+    try {
+      decryptedAppSecret = await decryptSecret(waCfg.app_secret, keyMaterial);
+    } catch {
+      decryptedAppSecret = null;
+    }
+
+    if (!decryptedAppSecret) {
+      return c.json({ error: 'App Secret de WhatsApp no descifrable.' }, 500);
+    }
+
+    const sigHeader = c.req.header('X-Hub-Signature-256');
+    const validSig = await verifyMetaWebhookSignature(
+      rawBody,
+      sigHeader,
+      decryptedAppSecret
+    );
+    if (!validSig) {
+      apiLogger.warn('WEBHOOKS', 'WHATSAPP_INVALID_SIGNATURE', {
+        tenant_id: tenant.id,
+      });
+      return c.json({ error: 'Firma X-Hub-Signature-256 inválida.' }, 401);
+    }
+  }
+
+  let payload: {
     entry?: Array<{
       changes?: Array<{
         value?: {
           contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
-          messages?: Array<{
-            id?: string;
-            from?: string;
-            type?: string;
-            text?: { body?: string };
-          }>;
+          messages?: MetaRawInboundMessage[];
           statuses?: Array<{
             id?: string;
             status?: string;
+            errors?: Array<{ code?: number; title?: string; message?: string }>;
           }>;
         };
       }>;
     }>;
-  } | null;
+  } | null = null;
+
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: 'JSON de webhook inválido.' }, 400);
+  }
 
   if (!payload?.entry) {
-    return c.json({ ok: true, processed: 0 });
+    return c.json({ ok: true, processed_messages: 0, updated_statuses: 0 });
   }
 
   let processedMessages = 0;
+  let deduplicatedMessages = 0;
   let updatedStatuses = 0;
 
   for (const entry of payload.entry) {
@@ -469,7 +547,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
       const val = change.value;
       if (!val) continue;
 
-      // Actualizar estados de entrega (sent / delivered / read / failed)
+      // Actualizar estados de entrega (sent / delivered / read / failed) + detalle de error Meta
       for (const st of val.statuses ?? []) {
         if (!st.id || !st.status) continue;
         const mapped =
@@ -481,33 +559,50 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             : null;
         if (!mapped) continue;
 
+        const metaErr =
+          mapped === 'failed' && st.errors?.[0]
+            ? `[Meta ${st.errors[0].code ?? ''}] ${
+                st.errors[0].title || st.errors[0].message || 'Error de entrega'
+              }`.trim()
+            : null;
+
         const res = await c.env.DB.prepare(
-          `UPDATE messages SET delivery_status = ?
+          `UPDATE messages
+           SET delivery_status = ?,
+               error_message = COALESCE(?, error_message)
            WHERE tenant_id = ? AND external_message_id = ?`
         )
-          .bind(mapped, tenant.id, st.id)
+          .bind(mapped, metaErr, tenant.id, st.id)
           .run();
         if ((res.meta.changes ?? 0) > 0) updatedStatuses++;
       }
 
-      // Procesar mensajes entrantes
-      const profileName = val.contacts?.[0]?.profile?.name?.trim() || 'Contacto WhatsApp';
+      // Mapa wa_id -> nombre de perfil para conversaciones múltiples en un mismo batch
+      const profileByWaId = new Map<string, string>();
+      for (const ct of val.contacts ?? []) {
+        if (ct.wa_id && ct.profile?.name?.trim()) {
+          profileByWaId.set(ct.wa_id, ct.profile.name.trim());
+        }
+      }
+      const fallbackProfileName =
+        val.contacts?.[0]?.profile?.name?.trim() || 'Contacto WhatsApp';
+
+      // Procesar mensajes entrantes con soporte multimedia/interactivo e idempotencia
       for (const msg of val.messages ?? []) {
         const from = msg.from?.trim();
-        const text =
-          msg.text?.body?.trim() ||
-          (msg.type ? `[Mensaje ${msg.type}]` : '');
-        if (!from || !text) continue;
+        const parsedMsg = parseMetaInboundMessage(msg);
+        if (!from || !parsedMsg) continue;
 
+        const profileName = profileByWaId.get(from) || fallbackProfileName;
         const formattedPhone = from.startsWith('+') ? from : `+${from}`;
-        let existing = await findContactByEmailOrPhone(
+        const existing = await findContactByEmailOrPhone(
           c.env.DB,
           tenant.id,
           null,
           formattedPhone
         );
         let contactId: string;
-        let companyId: string | null = existing?.company_id ?? null;
+        const companyId: string | null = existing?.company_id ?? null;
         let ownerId: string | null = existing?.owner_id ?? null;
 
         if (existing) {
@@ -532,7 +627,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             .run();
         }
 
-        await upsertConversationAndInboundMessage({
+        const upserted = await upsertConversationAndInboundMessage({
           db: c.env.DB,
           tenantId: tenant.id,
           contactId,
@@ -542,23 +637,40 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           channel: 'WHATSAPP',
           externalThreadId: formattedPhone,
           subject: null,
-          body: text,
+          body: parsedMsg.body,
           externalMessageId: msg.id ?? null,
+          metadataJson: JSON.stringify(parsedMsg.metadata),
         });
-        processedMessages++;
+        if (upserted.deduplicated) {
+          deduplicatedMessages++;
+        } else {
+          processedMessages++;
+        }
       }
     }
+  }
+
+  // Registrar marca de último webhook recibido en el canal WHATSAPP del tenant
+  if (waChannel && (processedMessages > 0 || updatedStatuses > 0)) {
+    const nextCfg = { ...waCfg, last_webhook_at: new Date().toISOString() };
+    await c.env.DB.prepare(
+      `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(JSON.stringify(nextCfg), waChannel.id)
+      .run();
   }
 
   apiLogger.info('WEBHOOKS', 'WHATSAPP_WEBHOOK_PROCESSED', {
     tenant_id: tenant.id,
     processed_messages: processedMessages,
+    deduplicated_messages: deduplicatedMessages,
     updated_statuses: updatedStatuses,
   });
 
   return c.json({
     ok: true,
     processed_messages: processedMessages,
+    deduplicated_messages: deduplicatedMessages,
     updated_statuses: updatedStatuses,
   });
 });

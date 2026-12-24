@@ -4,8 +4,14 @@ import {
   dispatchOutboundMessage,
   TenantChannelRow,
 } from '../../lib/channel-dispatcher';
+import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import { createId } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
+import {
+  computeWhatsAppWindow,
+  fetchMetaWhatsAppTemplates,
+  markMetaWhatsAppMessageRead,
+} from '../../lib/whatsapp-meta';
 import {
   requireAuth,
   requireModule,
@@ -22,11 +28,26 @@ const openConversationSchema = z.object({
   deal_id: z.string().nullable().optional(),
 });
 
-const sendMessageSchema = z.object({
-  body: z.string().min(1, 'El mensaje no puede estar vacío.').max(4000),
-  direction: z.enum(['outbound', 'internal_note']).default('outbound'),
-  subject: z.string().nullable().optional(),
-});
+const sendMessageSchema = z
+  .object({
+    body: z.string().max(4000).optional().default(''),
+    direction: z.enum(['outbound', 'internal_note']).default('outbound'),
+    subject: z.string().nullable().optional(),
+    message_type: z.enum(['text', 'template']).optional().default('text'),
+    template_name: z.string().min(1).max(120).optional(),
+    template_language: z.string().min(2).max(15).optional().default('es'),
+    template_params: z.array(z.string().max(500)).max(10).optional(),
+  })
+  .refine(
+    (d) =>
+      d.message_type === 'template'
+        ? Boolean(d.template_name?.trim())
+        : Boolean(d.body?.trim()),
+    {
+      message:
+        'Debes escribir un mensaje o seleccionar una plantilla aprobada de Meta.',
+    }
+  );
 
 const patchConversationSchema = z.object({
   status: z.enum(['open', 'pending', 'resolved']).optional(),
@@ -265,8 +286,9 @@ inboxRoutes.get('/conversations/:id', async (c) => {
     return c.json({ error: 'No tienes acceso a esta conversación.' }, 403);
   }
 
+  const hadUnread = Number(conv.unread_count ?? 0) > 0;
   // Marcar leída al abrir
-  if (Number(conv.unread_count ?? 0) > 0) {
+  if (hadUnread) {
     await c.env.DB.prepare(
       `UPDATE conversations SET unread_count = 0 WHERE id = ? AND tenant_id = ?`
     )
@@ -289,7 +311,7 @@ inboxRoutes.get('/conversations/:id', async (c) => {
          LIMIT 200`
       )
         .bind(tenantId, convId)
-        .all(),
+        .all<Record<string, unknown>>(),
       c.env.DB.prepare(
         `SELECT ct.*, cp.name AS company_name, u.name AS owner_name
          FROM contacts ct
@@ -329,23 +351,99 @@ inboxRoutes.get('/conversations/:id', async (c) => {
         .bind(tenantId)
         .all(),
       c.env.DB.prepare(
-        `SELECT id, channel, provider, status, display_name
+        `SELECT id, channel, provider, status, display_name, external_id, config_json
          FROM tenant_channels
          WHERE tenant_id = ? AND channel = ?`
       )
         .bind(tenantId, String(conv.channel))
-        .first(),
+        .first<{
+          id: string;
+          channel: string;
+          provider: string;
+          status: string;
+          display_name: string;
+          external_id: string | null;
+          config_json: string;
+        }>(),
     ]);
+
+  let parsedChCfg: Record<string, string> = {};
+  if (channelRow?.config_json) {
+    try {
+      parsedChCfg = JSON.parse(channelRow.config_json) as Record<string, string>;
+    } catch {
+      parsedChCfg = {};
+    }
+  }
+
+  const isLiveWhatsApp =
+    conv.channel === 'WHATSAPP' &&
+    channelRow?.provider === 'WHATSAPP_CLOUD' &&
+    channelRow?.status === 'connected';
+
+  // Acuse de lectura automático en Meta (best-effort) al abrir chat con no leídos
+  if (hadUnread && isLiveWhatsApp && channelRow?.external_id && parsedChCfg.access_token) {
+    const lastInbound = [...messagesRes.results]
+      .reverse()
+      .find(
+        (m) =>
+          m.direction === 'inbound' &&
+          typeof m.external_message_id === 'string' &&
+          m.external_message_id.startsWith('wamid.')
+      );
+    if (lastInbound && typeof lastInbound.external_message_id === 'string') {
+      const keyMaterial = resolveSecretKeyMaterial(c.env);
+      const token = await decryptSecret(
+        parsedChCfg.access_token,
+        keyMaterial
+      ).catch(() => null);
+      if (token) {
+        const readPromise = markMetaWhatsAppMessageRead({
+          phoneNumberId: channelRow.external_id,
+          accessToken: token,
+          messageId: lastInbound.external_message_id,
+        });
+        try {
+          c.executionCtx.waitUntil(readPromise);
+        } catch {
+          void readPromise;
+        }
+      }
+    }
+  }
+
+  const whatsappWindow =
+    conv.channel === 'WHATSAPP'
+      ? computeWhatsAppWindow(
+          typeof conv.last_inbound_at === 'string' ? conv.last_inbound_at : null,
+          isLiveWhatsApp
+        )
+      : null;
 
   return c.json({
     conversation: conv,
     messages: messagesRes.results,
-    channel_status: channelRow ?? {
-      channel: conv.channel,
-      provider: 'SANDBOX',
-      status: 'sandbox',
-      display_name: `${String(conv.channel)} (Sandbox)`,
-    },
+    whatsapp_window: whatsappWindow,
+    channel_status: channelRow
+      ? {
+          id: channelRow.id,
+          channel: channelRow.channel,
+          provider: channelRow.provider,
+          status: channelRow.status,
+          display_name: channelRow.display_name,
+          display_phone_number: parsedChCfg.display_phone_number ?? null,
+          verified_name: parsedChCfg.verified_name ?? null,
+          has_waba_id: Boolean(parsedChCfg.waba_id),
+        }
+      : {
+          channel: conv.channel,
+          provider: 'SANDBOX',
+          status: 'sandbox',
+          display_name: `${String(conv.channel)} (Sandbox)`,
+          display_phone_number: null,
+          verified_name: null,
+          has_waba_id: false,
+        },
     crm_context: {
       contact: contactRow
         ? {
@@ -392,6 +490,7 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
       external_thread_id: string | null;
       subject: string | null;
       assigned_to_user_id: string | null;
+      last_inbound_at: string | null;
       contact_phone: string | null;
       contact_email: string | null;
     }>();
@@ -402,7 +501,14 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
 
   const d = parsed.data;
   const msgId = createId('msg');
-  const textBody = d.body.trim();
+  const isTemplate = d.direction === 'outbound' && d.message_type === 'template';
+  const templateParams = (d.template_params ?? []).map((p) => p.trim());
+  const textBody = isTemplate
+    ? d.body?.trim() ||
+      `[Plantilla Meta: ${d.template_name}]${
+        templateParams.length > 0 ? ` · ${templateParams.join(' | ')}` : ''
+      }`
+    : (d.body ?? '').trim();
   const effectiveSubject = d.subject?.trim() || conv.subject || null;
 
   let deliveryStatus: 'sent' | 'failed' = 'sent';
@@ -417,13 +523,42 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
       .bind(tenantId, conv.channel)
       .first<TenantChannelRow>();
 
+    // Regla oficial Meta WhatsApp: bloquear texto libre fuera de la ventana de 24 h en modo conectado
+    const isLiveWhatsApp =
+      conv.channel === 'WHATSAPP' &&
+      channelRow?.provider === 'WHATSAPP_CLOUD' &&
+      channelRow?.status === 'connected';
+
+    if (isLiveWhatsApp && !isTemplate) {
+      const windowState = computeWhatsAppWindow(conv.last_inbound_at, true);
+      if (windowState.requires_template) {
+        return c.json(
+          {
+            error:
+              'La ventana de atención de 24 h de Meta expiró. Envía una plantilla aprobada para reactivar la conversación.',
+            code: 'WINDOW_EXPIRED',
+            whatsapp_window: windowState,
+          },
+          422
+        );
+      }
+    }
+
     const result = await dispatchOutboundMessage({
       channelConfig: channelRow,
+      secretKeyMaterial: resolveSecretKeyMaterial(c.env),
       recipientPhone: conv.contact_phone,
       recipientEmail: conv.contact_email,
       externalThreadId: conv.external_thread_id,
       subject: effectiveSubject,
       body: textBody,
+      template: isTemplate
+        ? {
+            name: d.template_name!,
+            language: d.template_language || 'es',
+            params: templateParams,
+          }
+        : undefined,
       conversationId: conv.id,
       messageId: msgId,
     });
@@ -438,6 +573,16 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
   const autoAssign =
     conv.assigned_to_user_id ??
     (user.role === 'AGENCY_ADMIN' ? null : user.userId);
+
+  const messageMeta = isTemplate
+    ? {
+        mode: dispatchMode,
+        message_type: 'template',
+        template_name: d.template_name,
+        template_language: d.template_language,
+        template_params: templateParams,
+      }
+    : { mode: dispatchMode, message_type: 'text' };
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
@@ -456,7 +601,7 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
       deliveryStatus,
       externalMessageId,
       errorMessage,
-      JSON.stringify({ mode: dispatchMode })
+      JSON.stringify(messageMeta)
     ),
   ];
 
@@ -584,6 +729,64 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
   ]);
 
   return c.json({ ok: true, message_id: msgId }, 201);
+});
+
+// Plantillas aprobadas de Meta WhatsApp del tenant (para reactivar chats fuera de ventana 24 h)
+inboxRoutes.get('/whatsapp-templates', async (c) => {
+  const tenantId = c.get('tenantId');
+  const waChannel = await c.env.DB.prepare(
+    `SELECT provider, status, config_json FROM tenant_channels
+     WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+  )
+    .bind(tenantId)
+    .first<{ provider: string; status: string; config_json: string }>();
+
+  let cfg: Record<string, string> = {};
+  if (waChannel?.config_json) {
+    try {
+      cfg = JSON.parse(waChannel.config_json) as Record<string, string>;
+    } catch {
+      cfg = {};
+    }
+  }
+
+  if (!cfg.waba_id || !cfg.access_token) {
+    return c.json({
+      connected: waChannel?.provider === 'WHATSAPP_CLOUD' && waChannel?.status === 'connected',
+      templates: [],
+      hint: 'Configura tu WABA ID y Access Token en Configuración → Canales para listar tus plantillas aprobadas de Meta.',
+    });
+  }
+
+  const keyMaterial = resolveSecretKeyMaterial(c.env);
+  const token = await decryptSecret(cfg.access_token, keyMaterial).catch(
+    () => null
+  );
+  if (!token) {
+    return c.json({
+      connected: false,
+      templates: [],
+      hint: 'No se pudo descifrar el Access Token. Vuelve a guardarlo en Configuración → Canales.',
+    });
+  }
+
+  const res = await fetchMetaWhatsAppTemplates({
+    wabaId: cfg.waba_id,
+    accessToken: token,
+  });
+
+  if (!res.ok) {
+    return c.json({
+      connected: waChannel?.status === 'connected',
+      templates: [],
+      error: res.error,
+    });
+  }
+
+  return c.json({
+    connected: waChannel?.status === 'connected',
+    templates: res.templates,
+  });
 });
 
 // --- Respuestas Rápidas (/) ---

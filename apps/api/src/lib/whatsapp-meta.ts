@@ -1,0 +1,572 @@
+/**
+ * Cliente oficial Meta WhatsApp Cloud API (Graph API v21.0)
+ * - Verificación de firma de webhook X-Hub-Signature-256 (HMAC-SHA256 tiempo constante)
+ * - Verificación en vivo de Phone Number ID + Access Token (nombre verificado, calidad)
+ * - Sincronización de plantillas aprobadas del WABA
+ * - Despacho de mensajes de texto y plantillas aprobadas (con parámetros {{1}}, {{2}}...)
+ * - Acuse de lectura automático (mark as read)
+ * - Cálculo exacto de ventana de atención al cliente de 24 horas de Meta
+ */
+
+import {
+  normalizePhoneDigits,
+  signHmacSha256Hex,
+  timingSafeEqualStrings,
+} from './ids';
+
+export const META_GRAPH_VERSION = 'v21.0';
+export const META_GRAPH_BASE = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
+export const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface WhatsAppWindowState {
+  is_open: boolean;
+  expires_at: string | null;
+  remaining_minutes: number;
+  requires_template: boolean;
+  last_inbound_at: string | null;
+}
+
+export interface MetaPhoneVerificationResult {
+  ok: boolean;
+  phone_number_id?: string;
+  display_phone_number?: string;
+  verified_name?: string;
+  quality_rating?: string;
+  code_verification_status?: string;
+  error?: string;
+  error_code?: number;
+}
+
+export interface MetaWhatsAppTemplate {
+  id: string;
+  name: string;
+  language: string;
+  status: string;
+  category: string;
+  body_text: string;
+  variable_count: number;
+  header_text?: string | null;
+  footer_text?: string | null;
+}
+
+export interface MetaTemplateSendPayload {
+  name: string;
+  language: string;
+  params?: string[];
+}
+
+export interface MetaSendResult {
+  ok: boolean;
+  externalMessageId: string | null;
+  errorMessage: string | null;
+  errorCode?: number;
+}
+
+/**
+ * Parsea fechas SQLite (`YYYY-MM-DD HH:MM:SS`) o ISO-8601 a epoch ms UTC.
+ */
+export function parseUtcTimestamp(raw?: string | null): number | null {
+  if (!raw || !raw.trim()) return null;
+  const normalized = raw.includes('T')
+    ? raw.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(raw)
+      ? raw
+      : `${raw}Z`
+    : `${raw.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Calcula el estado exacto de la ventana oficial de 24 horas de Meta WhatsApp.
+ * Cuando `last_inbound_at` supera las 24 h (o el lead nunca escribió primero),
+ * Meta exige enviar una Plantilla Aprobada (`requires_template: true`).
+ */
+export function computeWhatsAppWindow(
+  lastInboundAt: string | null | undefined,
+  isLiveConnected: boolean,
+  nowMs = Date.now()
+): WhatsAppWindowState {
+  const inboundMs = parseUtcTimestamp(lastInboundAt);
+  if (!inboundMs) {
+    return {
+      is_open: false,
+      expires_at: null,
+      remaining_minutes: 0,
+      requires_template: isLiveConnected,
+      last_inbound_at: null,
+    };
+  }
+
+  const expiresMs = inboundMs + WHATSAPP_WINDOW_MS;
+  const remainingMs = expiresMs - nowMs;
+  const isOpen = remainingMs > 0;
+
+  return {
+    is_open: isOpen,
+    expires_at: new Date(expiresMs).toISOString(),
+    remaining_minutes: isOpen ? Math.ceil(remainingMs / 60_000) : 0,
+    requires_template: isLiveConnected && !isOpen,
+    last_inbound_at: lastInboundAt ?? null,
+  };
+}
+
+/**
+ * Verifica el header oficial `X-Hub-Signature-256: sha256=<hex>` de Meta Webhooks
+ * contra el cuerpo crudo (raw text) usando HMAC-SHA256 en tiempo constante.
+ */
+export async function verifyMetaWebhookSignature(
+  rawBody: string,
+  signatureHeader: string | null | undefined,
+  appSecret: string
+): Promise<boolean> {
+  if (!signatureHeader || !appSecret.trim()) return false;
+  const match = signatureHeader.trim().match(/^sha256=([0-9a-fA-F]{64})$/);
+  if (!match) return false;
+  const providedHex = match[1].toLowerCase();
+  const expectedHex = await signHmacSha256Hex(rawBody, appSecret.trim());
+  return timingSafeEqualStrings(providedHex, expectedHex);
+}
+
+/**
+ * Consulta Meta Graph API para validar Phone Number ID + Access Token.
+ */
+export async function verifyMetaWhatsAppConnection(params: {
+  phoneNumberId: string;
+  accessToken: string;
+}): Promise<MetaPhoneVerificationResult> {
+  const phoneId = params.phoneNumberId.trim();
+  const token = params.accessToken.trim();
+  if (!phoneId || !token) {
+    return {
+      ok: false,
+      error: 'Debes ingresar el Phone Number ID y el Access Token de Meta.',
+    };
+  }
+
+  try {
+    const url = `${META_GRAPH_BASE}/${encodeURIComponent(
+      phoneId
+    )}?fields=id,display_phone_number,verified_name,quality_rating,code_verification_status`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      display_phone_number?: string;
+      verified_name?: string;
+      quality_rating?: string;
+      code_verification_status?: string;
+      error?: { message?: string; code?: number };
+    };
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          json.error?.message ||
+          `Meta Graph API rechazó las credenciales (HTTP ${res.status}).`,
+        error_code: json.error?.code,
+      };
+    }
+
+    return {
+      ok: true,
+      phone_number_id: json.id ?? phoneId,
+      display_phone_number: json.display_phone_number,
+      verified_name: json.verified_name,
+      quality_rating: json.quality_rating,
+      code_verification_status: json.code_verification_status,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'No se pudo conectar con graph.facebook.com. Revisa conectividad.',
+    };
+  }
+}
+
+/**
+ * Obtiene las plantillas aprobadas (status=APPROVED) del WABA desde Meta Graph API.
+ */
+export async function fetchMetaWhatsAppTemplates(params: {
+  wabaId: string;
+  accessToken: string;
+}): Promise<{ ok: boolean; templates: MetaWhatsAppTemplate[]; error?: string }> {
+  const wabaId = params.wabaId.trim();
+  const token = params.accessToken.trim();
+  if (!wabaId || !token) {
+    return {
+      ok: false,
+      templates: [],
+      error:
+        'Configura tu WABA ID (WhatsApp Business Account ID) y Access Token para sincronizar plantillas.',
+    };
+  }
+
+  try {
+    const url = `${META_GRAPH_BASE}/${encodeURIComponent(
+      wabaId
+    )}/message_templates?fields=id,name,status,language,category,components&limit=100`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        status?: string;
+        language?: string;
+        category?: string;
+        components?: Array<{
+          type?: string;
+          text?: string;
+        }>;
+      }>;
+      error?: { message?: string };
+    };
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        templates: [],
+        error:
+          json.error?.message ||
+          `Error consultando plantillas en Meta (HTTP ${res.status}).`,
+      };
+    }
+
+    const templates: MetaWhatsAppTemplate[] = (json.data ?? [])
+      .filter((t) => t.name && (t.status ?? '').toUpperCase() === 'APPROVED')
+      .map((t) => {
+        const bodyComp = (t.components ?? []).find(
+          (c) => (c.type ?? '').toUpperCase() === 'BODY'
+        );
+        const headerComp = (t.components ?? []).find(
+          (c) => (c.type ?? '').toUpperCase() === 'HEADER'
+        );
+        const footerComp = (t.components ?? []).find(
+          (c) => (c.type ?? '').toUpperCase() === 'FOOTER'
+        );
+        const bodyText = bodyComp?.text ?? '';
+        const matches = bodyText.match(/\{\{\d+\}\}/g) ?? [];
+        const uniqueVars = new Set(matches);
+
+        return {
+          id: t.id ?? `${t.name}_${t.language ?? 'es'}`,
+          name: String(t.name),
+          language: t.language ?? 'es',
+          status: (t.status ?? 'APPROVED').toUpperCase(),
+          category: (t.category ?? 'UTILITY').toUpperCase(),
+          body_text: bodyText,
+          variable_count: uniqueVars.size,
+          header_text: headerComp?.text ?? null,
+          footer_text: footerComp?.text ?? null,
+        };
+      });
+
+    return { ok: true, templates };
+  } catch {
+    return {
+      ok: false,
+      templates: [],
+      error: 'Error de red consultando plantillas en Meta Graph API.',
+    };
+  }
+}
+
+/**
+ * Envía un mensaje de texto o una plantilla aprobada vía Meta WhatsApp Cloud API.
+ */
+export async function sendMetaWhatsAppMessage(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  recipientPhone: string;
+  body?: string;
+  template?: MetaTemplateSendPayload;
+}): Promise<MetaSendResult> {
+  const toDigits = normalizePhoneDigits(params.recipientPhone);
+  if (!params.phoneNumberId.trim() || !params.accessToken.trim() || !toDigits) {
+    return {
+      ok: false,
+      externalMessageId: null,
+      errorMessage:
+        'Falta Phone Number ID, Access Token o teléfono válido del contacto.',
+    };
+  }
+
+  let payload: Record<string, unknown>;
+  if (params.template) {
+    const cleanParams = (params.template.params ?? []).map((v) =>
+      String(v).trim()
+    );
+    const components =
+      cleanParams.length > 0
+        ? [
+            {
+              type: 'body',
+              parameters: cleanParams.map((text) => ({
+                type: 'text',
+                text: text || '-',
+              })),
+            },
+          ]
+        : undefined;
+
+    payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: toDigits,
+      type: 'template',
+      template: {
+        name: params.template.name.trim(),
+        language: { code: params.template.language.trim() || 'es' },
+        ...(components ? { components } : {}),
+      },
+    };
+  } else {
+    payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: toDigits,
+      type: 'text',
+      text: { preview_url: true, body: params.body ?? '' },
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(params.phoneNumberId.trim())}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.accessToken.trim()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+
+    const json = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id: string }>;
+      error?: { message?: string; code?: number; error_user_msg?: string };
+    };
+
+    if (!res.ok) {
+      const code = json.error?.code;
+      const friendly =
+        code === 131047
+          ? 'La ventana de 24 h de Meta expiró (código 131047). Envía una plantilla aprobada para reactivar el chat.'
+          : json.error?.error_user_msg ||
+            json.error?.message ||
+            `WhatsApp Cloud API HTTP ${res.status}`;
+      return {
+        ok: false,
+        externalMessageId: null,
+        errorMessage: friendly,
+        errorCode: code,
+      };
+    }
+
+    return {
+      ok: true,
+      externalMessageId: json.messages?.[0]?.id ?? null,
+      errorMessage: null,
+    };
+  } catch {
+    return {
+      ok: false,
+      externalMessageId: null,
+      errorMessage: 'Error de red al enviar por Meta WhatsApp Cloud API.',
+    };
+  }
+}
+
+/**
+ * Envía acuse de lectura (doble check azul en el teléfono del lead) de forma no bloqueante.
+ */
+export async function markMetaWhatsAppMessageRead(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  messageId: string;
+}): Promise<void> {
+  if (!params.phoneNumberId.trim() || !params.accessToken.trim() || !params.messageId.trim()) {
+    return;
+  }
+  try {
+    await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(params.phoneNumberId.trim())}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.accessToken.trim()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: params.messageId.trim(),
+        }),
+      }
+    );
+  } catch {
+    // Best-effort: nunca bloquear apertura de conversación por un fallo de red hacia Meta
+  }
+}
+
+export interface MetaRawInboundMessage {
+  id?: string;
+  from?: string;
+  type?: string;
+  timestamp?: string;
+  text?: { body?: string };
+  button?: { text?: string; payload?: string };
+  interactive?: {
+    type?: string;
+    button_reply?: { id?: string; title?: string };
+    list_reply?: { id?: string; title?: string; description?: string };
+  };
+  image?: { id?: string; caption?: string; mime_type?: string };
+  video?: { id?: string; caption?: string; mime_type?: string };
+  audio?: { id?: string; mime_type?: string; voice?: boolean };
+  document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
+  sticker?: { id?: string; mime_type?: string };
+  location?: { latitude?: number; longitude?: number; name?: string; address?: string };
+  reaction?: { message_id?: string; emoji?: string };
+  contacts?: Array<{ name?: { formatted_name?: string } }>;
+}
+
+/**
+ * Extrae texto legible y metadatos estructurados de cualquier tipo de mensaje
+ * soportado por Meta WhatsApp Cloud API (text, interactive, image, document, audio, location, etc.).
+ */
+export function parseMetaInboundMessage(msg: MetaRawInboundMessage): {
+  body: string;
+  metadata: Record<string, unknown>;
+} | null {
+  const type = (msg.type || 'text').toLowerCase();
+  const baseMeta: Record<string, unknown> = {
+    provider: 'WHATSAPP_CLOUD',
+    wa_type: type,
+  };
+
+  if (type === 'text' && msg.text?.body?.trim()) {
+    return { body: msg.text.body.trim(), metadata: baseMeta };
+  }
+  if (type === 'button' && msg.button?.text?.trim()) {
+    return {
+      body: msg.button.text.trim(),
+      metadata: { ...baseMeta, payload: msg.button.payload ?? null },
+    };
+  }
+  if (type === 'interactive') {
+    const replyTitle =
+      msg.interactive?.button_reply?.title?.trim() ||
+      msg.interactive?.list_reply?.title?.trim();
+    const replyDesc = msg.interactive?.list_reply?.description?.trim();
+    if (replyTitle) {
+      return {
+        body: replyDesc ? `${replyTitle} — ${replyDesc}` : replyTitle,
+        metadata: {
+          ...baseMeta,
+          interactive_type: msg.interactive?.type ?? null,
+          reply_id:
+            msg.interactive?.button_reply?.id ??
+            msg.interactive?.list_reply?.id ??
+            null,
+        },
+      };
+    }
+  }
+  if (type === 'image') {
+    const cap = msg.image?.caption?.trim();
+    return {
+      body: cap ? `[Imagen] ${cap}` : '[Imagen recibida]',
+      metadata: {
+        ...baseMeta,
+        media_id: msg.image?.id ?? null,
+        mime_type: msg.image?.mime_type ?? null,
+      },
+    };
+  }
+  if (type === 'video') {
+    const cap = msg.video?.caption?.trim();
+    return {
+      body: cap ? `[Video] ${cap}` : '[Video recibido]',
+      metadata: {
+        ...baseMeta,
+        media_id: msg.video?.id ?? null,
+        mime_type: msg.video?.mime_type ?? null,
+      },
+    };
+  }
+  if (type === 'audio') {
+    return {
+      body: msg.audio?.voice ? '[Nota de voz]' : '[Audio recibido]',
+      metadata: {
+        ...baseMeta,
+        media_id: msg.audio?.id ?? null,
+        mime_type: msg.audio?.mime_type ?? null,
+      },
+    };
+  }
+  if (type === 'document') {
+    const fname = msg.document?.filename?.trim();
+    const cap = msg.document?.caption?.trim();
+    const label = fname ? `[Documento: ${fname}]` : '[Documento recibido]';
+    return {
+      body: cap ? `${label} ${cap}` : label,
+      metadata: {
+        ...baseMeta,
+        media_id: msg.document?.id ?? null,
+        filename: fname ?? null,
+        mime_type: msg.document?.mime_type ?? null,
+      },
+    };
+  }
+  if (type === 'sticker') {
+    return {
+      body: '[Sticker]',
+      metadata: { ...baseMeta, media_id: msg.sticker?.id ?? null },
+    };
+  }
+  if (type === 'location' && msg.location) {
+    const place =
+      msg.location.name || msg.location.address || `${msg.location.latitude}, ${msg.location.longitude}`;
+    return {
+      body: `[Ubicación] ${place}`,
+      metadata: {
+        ...baseMeta,
+        latitude: msg.location.latitude ?? null,
+        longitude: msg.location.longitude ?? null,
+      },
+    };
+  }
+  if (type === 'reaction') {
+    const emoji = msg.reaction?.emoji?.trim();
+    if (!emoji) return null;
+    return {
+      body: `[Reacción ${emoji}]`,
+      metadata: {
+        ...baseMeta,
+        reacted_message_id: msg.reaction?.message_id ?? null,
+      },
+    };
+  }
+  if (type === 'contacts') {
+    const names = (msg.contacts ?? [])
+      .map((c) => c.name?.formatted_name)
+      .filter(Boolean)
+      .join(', ');
+    return {
+      body: names ? `[Contacto compartido: ${names}]` : '[Contacto compartido]',
+      metadata: baseMeta,
+    };
+  }
+
+  return {
+    body: `[Mensaje ${type}]`,
+    metadata: baseMeta,
+  };
+}
