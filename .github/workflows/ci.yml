@@ -25,15 +25,15 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 22
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: apps/api/package-lock.json
 
       - name: Instalar dependencias API
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: TypeScript typecheck
         run: npm run typecheck
@@ -54,15 +54,15 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 22
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Instalar dependencias Web
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Build de producción (tsc + Vite)
         run: npm run build

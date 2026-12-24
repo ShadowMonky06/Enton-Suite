@@ -26,15 +26,15 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 22
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Instalar y probar API
         working-directory: apps/api
         run: |
-          npm ci
+          npm ci --legacy-peer-deps
           npm run typecheck
           npm test
           npx wrangler deploy --dry-run
@@ -42,7 +42,7 @@ jobs:
       - name: Instalar y compilar Web
         working-directory: apps/web
         run: |
-          npm ci
+          npm ci --legacy-peer-deps
           npm run build
           npx wrangler deploy --dry-run
 
@@ -67,15 +67,15 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 22
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: apps/api/package-lock.json
 
       - name: Instalar dependencias API
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Aplicar migraciones D1 remotas (idempotente)
         if: github.event_name != 'workflow_dispatch' || inputs.apply_migrations == true
@@ -103,15 +103,15 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 22
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Instalar dependencias Web
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Compilar frontend de producción
         run: npm run build
