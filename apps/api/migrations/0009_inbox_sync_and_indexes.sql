@@ -8,7 +8,11 @@ PRAGMA foreign_keys = ON;
 
 -- 1. Versión monotónica del inbox por empresa (lectura O(1) de 1 sola fila en /inbox/pulse)
 ALTER TABLE tenant_settings ADD COLUMN inbox_version INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE tenant_settings ADD COLUMN inbox_last_event_at TEXT NOT NULL DEFAULT (datetime('now'));
+ALTER TABLE tenant_settings ADD COLUMN inbox_last_event_at TEXT;
+
+UPDATE tenant_settings
+SET inbox_last_event_at = COALESCE(updated_at, datetime('now'))
+WHERE inbox_last_event_at IS NULL;
 
 -- 2. Índice parcial para sumar no leídos escaneando SOLO conversaciones con unread_count > 0
 CREATE INDEX IF NOT EXISTS idx_conversations_tenant_unread_active
