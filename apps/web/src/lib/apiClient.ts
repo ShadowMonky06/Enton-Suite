@@ -721,15 +721,40 @@ export const apiClient = {
       '/api/v1/inbox/unread-count'
     ),
 
+  getInboxPulse: (params?: {
+    since_version?: number | null;
+    conv_id?: string | null;
+    since_conv_updated?: string | null;
+  }) =>
+    request<{
+      changed: boolean;
+      version: number;
+      last_event_at: string | null;
+      unread_total?: number;
+      conv_changed?: boolean;
+      conv_updated_at?: string | null;
+    }>(
+      `/api/v1/inbox/pulse${buildQuery({
+        since_version: params?.since_version ?? undefined,
+        conv_id: params?.conv_id ?? undefined,
+        since_conv_updated: params?.since_conv_updated ?? undefined,
+      })}`
+    ),
+
   getConversations: (params?: {
     status?: ConversationStatus | 'all';
     channel?: InboxChannel | 'ALL';
     assigned?: 'me' | 'unassigned' | 'all';
     q?: string;
+    limit?: number;
+    offset?: number;
   }) =>
     request<{
       conversations: ConversationListItem[];
       unread_total: number;
+      inbox_version?: number;
+      has_more?: boolean;
+      next_offset?: number | null;
     }>(`/api/v1/inbox/conversations${buildQuery(params ?? {})}`),
 
   openConversation: (payload: {
@@ -743,8 +768,26 @@ export const apiClient = {
       body: payload,
     }),
 
-  getConversationDetail: (id: string) =>
-    request<ConversationDetail>(`/api/v1/inbox/conversations/${id}`),
+  getConversationDetail: (id: string, msgLimit = 80) =>
+    request<ConversationDetail>(
+      `/api/v1/inbox/conversations/${id}${buildQuery({ msg_limit: msgLimit })}`
+    ),
+
+  getConversationDelta: (id: string, afterCreatedAt?: string | null) =>
+    request<{
+      conversation: ConversationDetail['conversation'];
+      new_messages: InboxMessage[];
+      status_updates: Array<{
+        id: string;
+        delivery_status: InboxMessage['delivery_status'];
+        error_message: string | null;
+      }>;
+      whatsapp_window?: ConversationDetail['whatsapp_window'];
+    }>(
+      `/api/v1/inbox/conversations/${id}/delta${buildQuery({
+        after_created_at: afterCreatedAt ?? undefined,
+      })}`
+    ),
 
   sendMessage: (
     conversationId: string,

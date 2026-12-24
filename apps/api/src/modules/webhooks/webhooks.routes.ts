@@ -6,6 +6,7 @@ import {
   normalizePhoneDigits,
   timingSafeEqualStrings,
 } from '../../lib/ids';
+import { buildBumpInboxVersionStmt } from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
 import {
@@ -230,7 +231,8 @@ async function upsertConversationAndInboundMessage(params: {
         params.subject,
         params.externalMessageId,
         params.metadataJson ?? '{}'
-      )
+      ),
+    buildBumpInboxVersionStmt(params.db, params.tenantId)
   );
 
   await params.db.batch(stmts);
@@ -541,6 +543,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   let processedMessages = 0;
   let deduplicatedMessages = 0;
   let updatedStatuses = 0;
+  const touchedStatusConvIds = new Set<string>();
 
   for (const entry of payload.entry) {
     for (const change of entry.changes ?? []) {
@@ -566,15 +569,28 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
               }`.trim()
             : null;
 
+        const targetMsg = await c.env.DB.prepare(
+          `SELECT id, conversation_id FROM messages
+           WHERE tenant_id = ? AND external_message_id = ?
+           LIMIT 1`
+        )
+          .bind(tenant.id, st.id)
+          .first<{ id: string; conversation_id: string }>();
+
+        if (!targetMsg) continue;
+
         const res = await c.env.DB.prepare(
           `UPDATE messages
            SET delivery_status = ?,
                error_message = COALESCE(?, error_message)
-           WHERE tenant_id = ? AND external_message_id = ?`
+           WHERE id = ? AND tenant_id = ?`
         )
-          .bind(mapped, metaErr, tenant.id, st.id)
+          .bind(mapped, metaErr, targetMsg.id, tenant.id)
           .run();
-        if ((res.meta.changes ?? 0) > 0) updatedStatuses++;
+        if ((res.meta.changes ?? 0) > 0) {
+          updatedStatuses++;
+          touchedStatusConvIds.add(targetMsg.conversation_id);
+        }
       }
 
       // Mapa wa_id -> nombre de perfil para conversaciones múltiples en un mismo batch
@@ -650,14 +666,28 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     }
   }
 
-  // Registrar marca de último webhook recibido en el canal WHATSAPP del tenant
+  // Registrar marca de último webhook recibido + notificar cambios de acuses a /inbox/pulse
+  const postStmts: D1PreparedStatement[] = [];
   if (waChannel && (processedMessages > 0 || updatedStatuses > 0)) {
     const nextCfg = { ...waCfg, last_webhook_at: new Date().toISOString() };
-    await c.env.DB.prepare(
-      `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`
-    )
-      .bind(JSON.stringify(nextCfg), waChannel.id)
-      .run();
+    postStmts.push(
+      c.env.DB.prepare(
+        `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`
+      ).bind(JSON.stringify(nextCfg), waChannel.id)
+    );
+  }
+  if (updatedStatuses > 0) {
+    for (const touchedConvId of touchedStatusConvIds) {
+      postStmts.push(
+        c.env.DB.prepare(
+          `UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
+        ).bind(touchedConvId, tenant.id)
+      );
+    }
+    postStmts.push(buildBumpInboxVersionStmt(c.env.DB, tenant.id));
+  }
+  if (postStmts.length > 0) {
+    await c.env.DB.batch(postStmts);
   }
 
   apiLogger.info('WEBHOOKS', 'WHATSAPP_WEBHOOK_PROCESSED', {

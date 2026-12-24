@@ -32,5 +32,11 @@
       "database_id": "c5dd54b0-adad-4fee-86c2-7773d00b48f7",
       "migrations_dir": "migrations"
     }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "enton-suite-media"
+    }
   ]
 }

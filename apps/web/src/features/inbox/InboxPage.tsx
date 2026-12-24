@@ -39,6 +39,7 @@ import {
   SOURCE_LABELS,
 } from '../../lib/formatters';
 import {
+  ConversationDetail,
   ConversationStatus,
   InboxChannel,
   InboxMessage,
@@ -185,8 +186,23 @@ export const InboxPage: React.FC = () => {
   const [manualTemplateLang, setManualTemplateLang] = useState('en_US');
   const [templateParams, setTemplateParams] = useState<string[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [listLimit, setListLimit] = useState(50);
+  const [msgLimit, setMsgLimit] = useState(80);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inboxVersionRef = useRef<number | null>(null);
+  const activeConvUpdatedRef = useRef<string | null>(null);
+  const lastMsgCreatedAtRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setListLimit(50);
+  }, [statusFilter, assignedFilter, channelFilter, search]);
+
+  useEffect(() => {
+    setMsgLimit(80);
+    activeConvUpdatedRef.current = null;
+    lastMsgCreatedAtRef.current = null;
+  }, [selectedConvId]);
 
   const { data: listData, isLoading: listLoading } = useQuery({
     queryKey: [
@@ -196,6 +212,7 @@ export const InboxPage: React.FC = () => {
         assigned: assignedFilter,
         channel: channelFilter,
         q: search,
+        limit: listLimit,
       },
     ],
     queryFn: () =>
@@ -204,10 +221,21 @@ export const InboxPage: React.FC = () => {
         assigned: assignedFilter,
         channel: channelFilter,
         q: search || undefined,
+        limit: listLimit,
       }),
-    refetchInterval: 15_000,
-    refetchIntervalInBackground: false,
   });
+
+  useEffect(() => {
+    if (typeof listData?.inbox_version === 'number') {
+      inboxVersionRef.current = listData.inbox_version;
+    }
+    if (typeof listData?.unread_total === 'number') {
+      qc.setQueryData(['inbox-unread-count', activeTenant?.id], {
+        unread_total: listData.unread_total,
+        open_count: 0,
+      });
+    }
+  }, [listData?.inbox_version, listData?.unread_total, activeTenant?.id, qc]);
 
   const conversations = listData?.conversations ?? [];
 
@@ -224,12 +252,125 @@ export const InboxPage: React.FC = () => {
   }, [conversations, selectedConvId, searchParams]);
 
   const { data: detail, isLoading: detailLoading } = useQuery({
-    queryKey: ['inbox-conversation', selectedConvId],
-    queryFn: () => apiClient.getConversationDetail(selectedConvId!),
+    queryKey: ['inbox-conversation', selectedConvId, msgLimit],
+    queryFn: () => apiClient.getConversationDetail(selectedConvId!, msgLimit),
     enabled: Boolean(selectedConvId),
-    refetchInterval: 10_000,
-    refetchIntervalInBackground: false,
   });
+
+  useEffect(() => {
+    if (detail?.conversation?.updated_at) {
+      activeConvUpdatedRef.current = detail.conversation.updated_at;
+    }
+    const msgs = detail?.messages ?? [];
+    if (msgs.length > 0) {
+      lastMsgCreatedAtRef.current = msgs[msgs.length - 1].created_at;
+    }
+  }, [detail?.conversation?.updated_at, detail?.messages]);
+
+  // Pulso O(1) cada 6 s (lee 1 sola fila D1 cuando no hay actividad nueva).
+  // Solo cuando cambia `inbox_version` sincroniza lista y hace delta ligero del hilo abierto.
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+
+    const runPulse = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return;
+      inFlight = true;
+      try {
+        const pulse = await apiClient.getInboxPulse({
+          since_version: inboxVersionRef.current,
+          conv_id: selectedConvId,
+          since_conv_updated: activeConvUpdatedRef.current,
+        });
+        if (cancelled) return;
+
+        inboxVersionRef.current = pulse.version;
+        if (!pulse.changed) return;
+
+        if (typeof pulse.unread_total === 'number') {
+          qc.setQueryData(['inbox-unread-count', activeTenant?.id], {
+            unread_total: pulse.unread_total,
+            open_count: 0,
+          });
+        }
+
+        // Refrescar la lista de conversaciones solo cuando hubo un evento real
+        qc.invalidateQueries({ queryKey: ['inbox-conversations'] });
+
+        // Si el chat abierto cambió, traer SOLO el delta (mensajes nuevos + acuses de entrega)
+        if (pulse.conv_changed && selectedConvId) {
+          const delta = await apiClient.getConversationDelta(
+            selectedConvId,
+            lastMsgCreatedAtRef.current
+          );
+          if (cancelled) return;
+
+          if (delta.conversation?.updated_at) {
+            activeConvUpdatedRef.current = delta.conversation.updated_at;
+          }
+
+          qc.setQueryData<ConversationDetail>(
+            ['inbox-conversation', selectedConvId, msgLimit],
+            (prev) => {
+              if (!prev) return prev;
+              const statusMap = new Map(
+                delta.status_updates.map((s) => [s.id, s])
+              );
+              const existingIds = new Set(prev.messages.map((m) => m.id));
+              const updatedExisting = prev.messages.map((m) => {
+                const st = statusMap.get(m.id);
+                return st
+                  ? {
+                      ...m,
+                      delivery_status: st.delivery_status,
+                      error_message: st.error_message ?? m.error_message,
+                    }
+                  : m;
+              });
+              const appended = delta.new_messages.filter(
+                (m) => !existingIds.has(m.id)
+              );
+              const mergedMessages = [...updatedExisting, ...appended];
+              if (mergedMessages.length > 0) {
+                lastMsgCreatedAtRef.current =
+                  mergedMessages[mergedMessages.length - 1].created_at;
+              }
+              return {
+                ...prev,
+                conversation: {
+                  ...prev.conversation,
+                  ...delta.conversation,
+                },
+                messages: mergedMessages,
+                whatsapp_window:
+                  delta.whatsapp_window !== undefined
+                    ? delta.whatsapp_window
+                    : prev.whatsapp_window,
+              };
+            }
+          );
+        }
+      } catch {
+        // Silencioso: el siguiente pulso reintentará sin interrumpir al asesor
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(runPulse, 6_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runPulse();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [selectedConvId, msgLimit, activeTenant?.id, qc]);
 
   const { data: teamData } = useQuery({
     queryKey: ['team-active'],
@@ -701,6 +842,17 @@ export const InboxPage: React.FC = () => {
                 );
               })
             )}
+            {listData?.has_more && (
+              <div className="p-2.5 text-center">
+                <button
+                  type="button"
+                  onClick={() => setListLimit((prev) => Math.min(prev + 50, 100))}
+                  className="w-full py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-indigo-300 transition-colors"
+                >
+                  Cargar más conversaciones
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -801,6 +953,17 @@ export const InboxPage: React.FC = () => {
 
               {/* Mensajes */}
               <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-950/35">
+                {detail.has_more_messages && (
+                  <div className="text-center pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setMsgLimit((prev) => Math.min(prev + 80, 200))}
+                      className="px-3 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 transition-colors"
+                    >
+                      Cargar mensajes anteriores
+                    </button>
+                  </div>
+                )}
                 {detail.messages.map((m) => {
                   if (m.direction === 'internal_note') {
                     return (

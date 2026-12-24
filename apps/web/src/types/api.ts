@@ -510,6 +510,7 @@ export interface ConversationListItem {
   last_message_preview: string;
   last_message_at: string;
   last_inbound_at: string | null;
+  updated_at?: string;
   contact_name: string;
   contact_phone: string | null;
   contact_email: string | null;
@@ -583,6 +584,7 @@ export interface MetaWhatsAppTemplate {
 export interface ConversationDetail {
   conversation: ConversationListItem;
   messages: InboxMessage[];
+  has_more_messages?: boolean;
   whatsapp_window?: WhatsAppWindowState | null;
   channel_status: {
     channel: InboxChannel;

@@ -310,6 +310,8 @@ export const WorkspaceLayout: React.FC = () => {
   const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
   const gChordRef = useRef<number>(0);
   const lastMainRouteRef = useRef<string>('/');
+  const sidebarInboxVersionRef = useRef<number | null>(null);
+  const sidebarUnreadRef = useRef<number>(0);
 
   const isAgency = user?.role === 'AGENCY_ADMIN';
   const canExploreCatalog =
@@ -346,11 +348,31 @@ export const WorkspaceLayout: React.FC = () => {
   });
   const agencyTenants = agencyTenantsData?.tenants ?? [];
 
+  const isInboxRoute = location.pathname.startsWith('/inbox');
+
+  useEffect(() => {
+    sidebarInboxVersionRef.current = null;
+    sidebarUnreadRef.current = 0;
+  }, [activeTenant?.id]);
+
+  // Pulso O(1) de 1 fila D1 cada 30 s fuera de /inbox (en /inbox lo controla InboxPage cada 6 s)
   const { data: unreadData } = useQuery({
     queryKey: ['inbox-unread-count', activeTenant?.id],
-    queryFn: apiClient.getInboxUnreadCount,
+    queryFn: async () => {
+      const pulse = await apiClient.getInboxPulse({
+        since_version: sidebarInboxVersionRef.current,
+      });
+      sidebarInboxVersionRef.current = pulse.version;
+      if (pulse.changed && typeof pulse.unread_total === 'number') {
+        sidebarUnreadRef.current = pulse.unread_total;
+      }
+      return {
+        unread_total: sidebarUnreadRef.current,
+        open_count: 0,
+      };
+    },
     enabled: inboxEnabled,
-    refetchInterval: 25_000,
+    refetchInterval: isInboxRoute ? false : 30_000,
     refetchIntervalInBackground: false,
   });
   const unreadTotal = inboxEnabled ? (unreadData?.unread_total ?? 0) : 0;

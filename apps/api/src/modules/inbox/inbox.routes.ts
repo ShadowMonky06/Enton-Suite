@@ -6,6 +6,7 @@ import {
 } from '../../lib/channel-dispatcher';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import { createId } from '../../lib/ids';
+import { buildBumpInboxVersionStmt } from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
 import {
   hydrateMediaSummary,
@@ -84,7 +85,93 @@ export const inboxRoutes = new Hono<AppEnv>();
 
 inboxRoutes.use('*', requireAuth, requireTenantContext, requireModule('inbox'));
 
-// Contador liviano de no leídos para el badge del menú lateral
+// Pulso ultra-liviano O(1) para mensajería de alto volumen (300+ chats/día):
+// Lee 1 sola fila por PK (`tenant_settings.inbox_version`). Si no cambió, retorna
+// al instante sin escanear `conversations` ni `messages`.
+inboxRoutes.get('/pulse', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const sinceVersionRaw = c.req.query('since_version');
+  const sinceVersion =
+    sinceVersionRaw !== undefined && sinceVersionRaw !== ''
+      ? Number(sinceVersionRaw)
+      : null;
+  const convId = c.req.query('conv_id')?.trim() || null;
+  const sinceConvUpdated = c.req.query('since_conv_updated')?.trim() || null;
+
+  const versionRow = await c.env.DB.prepare(
+    `SELECT inbox_version, inbox_last_event_at
+     FROM tenant_settings
+     WHERE tenant_id = ?`
+  )
+    .bind(tenantId)
+    .first<{ inbox_version: number; inbox_last_event_at: string | null }>();
+
+  const currentVersion = Number(versionRow?.inbox_version ?? 1);
+  const lastEventAt = versionRow?.inbox_last_event_at ?? null;
+
+  // Fast-path O(1): 0 cambios -> 1 sola fila D1 leída en total
+  if (sinceVersion !== null && Number.isFinite(sinceVersion) && sinceVersion === currentVersion) {
+    return c.json({
+      changed: false,
+      version: currentVersion,
+      last_event_at: lastEventAt,
+    });
+  }
+
+  // Solo si hubo cambios, consultamos el índice parcial de no leídos (> 0) y 1 fila del chat activo
+  const [unreadRow, convRow] = await Promise.all([
+    repRestricted
+      ? c.env.DB.prepare(
+          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+           FROM conversations
+           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
+        )
+          .bind(tenantId, user.userId)
+          .first<{ unread_total: number }>()
+      : c.env.DB.prepare(
+          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+           FROM conversations
+           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
+        )
+          .bind(tenantId)
+          .first<{ unread_total: number }>(),
+    convId
+      ? c.env.DB.prepare(
+          `SELECT updated_at, last_message_at, unread_count, status
+           FROM conversations
+           WHERE id = ? AND tenant_id = ?`
+        )
+          .bind(convId, tenantId)
+          .first<{
+            updated_at: string;
+            last_message_at: string;
+            unread_count: number;
+            status: string;
+          }>()
+      : Promise.resolve(null),
+  ]);
+
+  const convUpdatedAt = convRow?.updated_at ?? null;
+  const convChanged = Boolean(
+    convRow &&
+      (!sinceConvUpdated ||
+        convRow.updated_at !== sinceConvUpdated ||
+        Number(convRow.unread_count ?? 0) > 0)
+  );
+
+  return c.json({
+    changed: true,
+    version: currentVersion,
+    last_event_at: lastEventAt,
+    unread_total: Number(unreadRow?.unread_total ?? 0),
+    conv_changed: convChanged,
+    conv_updated_at: convUpdatedAt,
+  });
+});
+
+// Contador liviano de no leídos para el badge del menú lateral (usa índice parcial unread_count > 0)
 inboxRoutes.get('/unread-count', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
@@ -92,28 +179,28 @@ inboxRoutes.get('/unread-count', async (c) => {
   const row = repRestricted
     ? await c.env.DB.prepare(
         `SELECT COALESCE(SUM(unread_count), 0) AS unread_total,
-                COUNT(CASE WHEN status = 'open' THEN 1 END) AS open_count
+                COUNT(*) AS unread_conversations_count
          FROM conversations
-         WHERE tenant_id = ? AND status != 'resolved' AND assigned_to_user_id = ?`
+         WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
       )
         .bind(tenantId, user.userId)
-        .first<{ unread_total: number; open_count: number }>()
+        .first<{ unread_total: number; unread_conversations_count: number }>()
     : await c.env.DB.prepare(
         `SELECT COALESCE(SUM(unread_count), 0) AS unread_total,
-                COUNT(CASE WHEN status = 'open' THEN 1 END) AS open_count
+                COUNT(*) AS unread_conversations_count
          FROM conversations
-         WHERE tenant_id = ? AND status != 'resolved'`
+         WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
       )
         .bind(tenantId)
-        .first<{ unread_total: number; open_count: number }>();
+        .first<{ unread_total: number; unread_conversations_count: number }>();
 
   return c.json({
     unread_total: Number(row?.unread_total ?? 0),
-    open_count: Number(row?.open_count ?? 0),
+    open_count: Number(row?.unread_conversations_count ?? 0),
   });
 });
 
-// Lista de conversaciones con filtros (Abiertas / Mías / Sin asignar / Resueltas / Canal / Búsqueda)
+// Lista de conversaciones paginada (LIMIT+1 sin COUNT(*) completo) con filtros
 inboxRoutes.get('/conversations', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
@@ -122,6 +209,13 @@ inboxRoutes.get('/conversations', async (c) => {
   const channel = c.req.query('channel')?.trim();
   const assigned = c.req.query('assigned')?.trim() || 'all';
   const q = c.req.query('q')?.trim();
+  const limitRaw = Number(c.req.query('limit') || 50);
+  const limit = Number.isFinite(limitRaw)
+    ? Math.min(100, Math.max(10, Math.floor(limitRaw)))
+    : 50;
+  const offsetRaw = Number(c.req.query('offset') || 0);
+  const offset =
+    Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
 
   const whereParts = ['cv.tenant_id = ?'];
   const params: unknown[] = [tenantId];
@@ -151,7 +245,7 @@ inboxRoutes.get('/conversations', async (c) => {
     params.push(like, like, like, like, like, like);
   }
 
-  const [listRes, unreadRow] = await Promise.all([
+  const [listRes, unreadRow, versionRow] = await Promise.all([
     c.env.DB.prepare(
       `SELECT cv.*,
               TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
@@ -170,22 +264,41 @@ inboxRoutes.get('/conversations', async (c) => {
        LEFT JOIN users u ON u.id = cv.assigned_to_user_id
        WHERE ${whereParts.join(' AND ')}
        ORDER BY cv.last_message_at DESC
-       LIMIT 100`
+       LIMIT ? OFFSET ?`
     )
-      .bind(...params)
+      .bind(...params, limit + 1, offset)
       .all(),
+    repRestricted
+      ? c.env.DB.prepare(
+          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+           FROM conversations
+           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
+        )
+          .bind(tenantId, user.userId)
+          .first<{ unread_total: number }>()
+      : c.env.DB.prepare(
+          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+           FROM conversations
+           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
+        )
+          .bind(tenantId)
+          .first<{ unread_total: number }>(),
     c.env.DB.prepare(
-      `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
-       FROM conversations
-       WHERE tenant_id = ? AND status != 'resolved'`
+      `SELECT inbox_version FROM tenant_settings WHERE tenant_id = ?`
     )
       .bind(tenantId)
-      .first<{ unread_total: number }>(),
+      .first<{ inbox_version: number }>(),
   ]);
 
+  const hasMore = listRes.results.length > limit;
+  const pageItems = hasMore ? listRes.results.slice(0, limit) : listRes.results;
+
   return c.json({
-    conversations: listRes.results,
+    conversations: pageItems,
     unread_total: Number(unreadRow?.unread_total ?? 0),
+    inbox_version: Number(versionRow?.inbox_version ?? 1),
+    has_more: hasMore,
+    next_offset: hasMore ? offset + limit : null,
   });
 });
 
@@ -248,13 +361,13 @@ inboxRoutes.post('/conversations', async (c) => {
   const assignedTo =
     contact.owner_id ?? (user.role === 'AGENCY_ADMIN' ? null : user.userId);
 
-  await c.env.DB.prepare(
-    `INSERT INTO conversations (
-       id, tenant_id, contact_id, company_id, deal_id, channel, external_thread_id,
-       subject, status, assigned_to_user_id, unread_count, last_message_preview, last_message_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, 'Conversación iniciada', datetime('now'))`
-  )
-    .bind(
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO conversations (
+         id, tenant_id, contact_id, company_id, deal_id, channel, external_thread_id,
+         subject, status, assigned_to_user_id, unread_count, last_message_preview, last_message_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, 'Conversación iniciada', datetime('now'))`
+    ).bind(
       convId,
       tenantId,
       contact.id,
@@ -264,8 +377,9 @@ inboxRoutes.post('/conversations', async (c) => {
       externalThreadId,
       d.subject?.trim() || null,
       assignedTo
-    )
-    .run();
+    ),
+    buildBumpInboxVersionStmt(c.env.DB, tenantId),
+  ]);
 
   return c.json({ id: convId, reused: false }, 201);
 });
@@ -294,15 +408,21 @@ inboxRoutes.get('/conversations/:id', async (c) => {
   }
 
   const hadUnread = Number(conv.unread_count ?? 0) > 0;
-  // Marcar leída al abrir
+  // Marcar leída al abrir (y notificar versión del inbox para actualizar badges)
   if (hadUnread) {
-    await c.env.DB.prepare(
-      `UPDATE conversations SET unread_count = 0 WHERE id = ? AND tenant_id = ?`
-    )
-      .bind(convId, tenantId)
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE conversations SET unread_count = 0 WHERE id = ? AND tenant_id = ?`
+      ).bind(convId, tenantId),
+      buildBumpInboxVersionStmt(c.env.DB, tenantId),
+    ]);
     conv.unread_count = 0;
   }
+
+  const msgLimitRaw = Number(c.req.query('msg_limit') || 80);
+  const msgLimit = Number.isFinite(msgLimitRaw)
+    ? Math.min(200, Math.max(20, Math.floor(msgLimitRaw)))
+    : 80;
 
   const contactId = String(conv.contact_id);
   const companyId = conv.company_id ? String(conv.company_id) : null;
@@ -319,10 +439,10 @@ inboxRoutes.get('/conversations/:id', async (c) => {
          LEFT JOIN users u ON u.id = m.sender_user_id
          LEFT JOIN media_files mf ON mf.id = m.attachment_media_id AND mf.tenant_id = m.tenant_id
          WHERE m.tenant_id = ? AND m.conversation_id = ?
-         ORDER BY m.created_at ASC, m.rowid ASC
-         LIMIT 200`
+         ORDER BY m.created_at DESC, m.rowid DESC
+         LIMIT ?`
       )
-        .bind(tenantId, convId)
+        .bind(tenantId, convId, msgLimit + 1)
         .all<Record<string, unknown>>(),
       c.env.DB.prepare(
         `SELECT ct.*, cp.name AS company_name, u.name AS owner_name
@@ -393,16 +513,20 @@ inboxRoutes.get('/conversations/:id', async (c) => {
     channelRow?.provider === 'WHATSAPP_CLOUD' &&
     channelRow?.status === 'connected';
 
+  const hasMoreMessages = messagesRes.results.length > msgLimit;
+  const newestSlice = hasMoreMessages
+    ? messagesRes.results.slice(0, msgLimit)
+    : messagesRes.results;
+  const chronologicalMessages = [...newestSlice].reverse();
+
   // Acuse de lectura automático en Meta (best-effort) al abrir chat con no leídos
   if (hadUnread && isLiveWhatsApp && channelRow?.external_id && parsedChCfg.access_token) {
-    const lastInbound = [...messagesRes.results]
-      .reverse()
-      .find(
-        (m) =>
-          m.direction === 'inbound' &&
-          typeof m.external_message_id === 'string' &&
-          m.external_message_id.startsWith('wamid.')
-      );
+    const lastInbound = newestSlice.find(
+      (m) =>
+        m.direction === 'inbound' &&
+        typeof m.external_message_id === 'string' &&
+        m.external_message_id.startsWith('wamid.')
+    );
     if (lastInbound && typeof lastInbound.external_message_id === 'string') {
       const keyMaterial = resolveSecretKeyMaterial(c.env);
       const token = await decryptSecret(
@@ -434,7 +558,7 @@ inboxRoutes.get('/conversations/:id', async (c) => {
 
   const origin = new URL(c.req.url).origin;
   const hydratedMessages = await Promise.all(
-    messagesRes.results.map(async (row) => {
+    chronologicalMessages.map(async (row) => {
       const {
         mf_id,
         mf_category,
@@ -475,6 +599,7 @@ inboxRoutes.get('/conversations/:id', async (c) => {
   return c.json({
     conversation: conv,
     messages: hydratedMessages,
+    has_more_messages: hasMoreMessages,
     whatsapp_window: whatsappWindow,
     channel_status: channelRow
       ? {
@@ -509,6 +634,135 @@ inboxRoutes.get('/conversations/:id', async (c) => {
       deals: dealsRes.results,
       stages: stagesRes.results,
     },
+  });
+});
+
+// Delta incremental de conversación abierta: solo trae mensajes nuevos + acuses de entrega
+// recientes + ventana 24 h, sin re-consultar contacto/empresa/negocios/etapas ni 200 mensajes.
+inboxRoutes.get('/conversations/:id/delta', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const convId = c.req.param('id');
+  const afterCreatedAt = c.req.query('after_created_at')?.trim() || null;
+
+  const conv = await c.env.DB.prepare(
+    `SELECT cv.*, u.name AS assigned_to_name
+     FROM conversations cv
+     LEFT JOIN users u ON u.id = cv.assigned_to_user_id
+     WHERE cv.id = ? AND cv.tenant_id = ?`
+  )
+    .bind(convId, tenantId)
+    .first<Record<string, unknown>>();
+
+  if (!conv) {
+    return c.json({ error: 'Conversación no encontrada.' }, 404);
+  }
+  if (repRestricted && conv.assigned_to_user_id !== user.userId) {
+    return c.json({ error: 'No tienes acceso a esta conversación.' }, 403);
+  }
+
+  if (Number(conv.unread_count ?? 0) > 0) {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE conversations SET unread_count = 0 WHERE id = ? AND tenant_id = ?`
+      ).bind(convId, tenantId),
+      buildBumpInboxVersionStmt(c.env.DB, tenantId),
+    ]);
+    conv.unread_count = 0;
+  }
+
+  const [newMsgsRes, statusRes, channelRow] = await Promise.all([
+    afterCreatedAt
+      ? c.env.DB.prepare(
+          `SELECT m.*, u.name AS sender_user_name,
+                  mf.id AS mf_id, mf.category AS mf_category, mf.filename AS mf_filename,
+                  mf.content_type AS mf_content_type, mf.size_bytes AS mf_size_bytes,
+                  mf.storage_backend AS mf_storage_backend, mf.is_public AS mf_is_public,
+                  mf.created_at AS mf_created_at
+           FROM messages m
+           LEFT JOIN users u ON u.id = m.sender_user_id
+           LEFT JOIN media_files mf ON mf.id = m.attachment_media_id AND mf.tenant_id = m.tenant_id
+           WHERE m.tenant_id = ? AND m.conversation_id = ? AND m.created_at >= ?
+           ORDER BY m.created_at ASC, m.rowid ASC
+           LIMIT 50`
+        )
+          .bind(tenantId, convId, afterCreatedAt)
+          .all<Record<string, unknown>>()
+      : Promise.resolve({ results: [] as Record<string, unknown>[] }),
+    c.env.DB.prepare(
+      `SELECT id, delivery_status, error_message
+       FROM messages
+       WHERE tenant_id = ? AND conversation_id = ? AND direction = 'outbound'
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 25`
+    )
+      .bind(tenantId, convId)
+      .all<{ id: string; delivery_status: string; error_message: string | null }>(),
+    conv.channel === 'WHATSAPP'
+      ? c.env.DB.prepare(
+          `SELECT provider, status FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+        )
+          .bind(tenantId)
+          .first<{ provider: string; status: string }>()
+      : Promise.resolve(null),
+  ]);
+
+  const origin = new URL(c.req.url).origin;
+  const newMessages = await Promise.all(
+    newMsgsRes.results.map(async (row) => {
+      const {
+        mf_id,
+        mf_category,
+        mf_filename,
+        mf_content_type,
+        mf_size_bytes,
+        mf_storage_backend,
+        mf_is_public,
+        mf_created_at,
+        ...msgFields
+      } = row;
+      const attachment = mf_id
+        ? await hydrateMediaSummary(
+            {
+              id: String(mf_id),
+              tenant_id: tenantId,
+              category: String(mf_category) as MediaCategory,
+              filename: String(mf_filename),
+              content_type: String(mf_content_type),
+              size_bytes: Number(mf_size_bytes ?? 0),
+              storage_backend: (mf_storage_backend === 'r2' ? 'r2' : 'd1') as
+                | 'r2'
+                | 'd1',
+              is_public: Number(mf_is_public ?? 0),
+              created_at: String(mf_created_at),
+            },
+            origin,
+            c.env.JWT_SECRET
+          )
+        : null;
+      return { ...msgFields, attachment };
+    })
+  );
+
+  const isLiveWhatsApp =
+    conv.channel === 'WHATSAPP' &&
+    channelRow?.provider === 'WHATSAPP_CLOUD' &&
+    channelRow?.status === 'connected';
+
+  const whatsappWindow =
+    conv.channel === 'WHATSAPP'
+      ? computeWhatsAppWindow(
+          typeof conv.last_inbound_at === 'string' ? conv.last_inbound_at : null,
+          isLiveWhatsApp
+        )
+      : null;
+
+  return c.json({
+    conversation: conv,
+    new_messages: newMessages,
+    status_updates: statusRes.results,
+    whatsapp_window: whatsappWindow,
   });
 });
 
@@ -716,6 +970,8 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     );
   }
 
+  stmts.push(buildBumpInboxVersionStmt(c.env.DB, tenantId));
+
   await c.env.DB.batch(stmts);
 
   apiLogger.info('INBOX', 'MESSAGE_CREATED', {
@@ -766,12 +1022,12 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
   }
 
   const d = parsed.data;
-  await c.env.DB.prepare(
-    `UPDATE conversations
-     SET status = ?, assigned_to_user_id = ?, deal_id = ?, subject = ?, updated_at = datetime('now')
-     WHERE id = ? AND tenant_id = ?`
-  )
-    .bind(
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE conversations
+       SET status = ?, assigned_to_user_id = ?, deal_id = ?, subject = ?, updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
       d.status ?? existing.status,
       d.assigned_to_user_id !== undefined
         ? d.assigned_to_user_id
@@ -780,8 +1036,9 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
       d.subject !== undefined ? d.subject : existing.subject,
       convId,
       tenantId
-    )
-    .run();
+    ),
+    buildBumpInboxVersionStmt(c.env.DB, tenantId),
+  ]);
 
   return c.json({ ok: true, id: convId });
 });
@@ -825,6 +1082,7 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
            updated_at = datetime('now')
        WHERE id = ? AND tenant_id = ?`
     ).bind(textBody.slice(0, 140), conv.id, tenantId),
+    buildBumpInboxVersionStmt(c.env.DB, tenantId),
   ]);
 
   return c.json({ ok: true, message_id: msgId }, 201);
