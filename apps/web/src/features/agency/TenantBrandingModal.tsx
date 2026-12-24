@@ -8,6 +8,7 @@ import {
 } from '../../components/auth/DynamicBrandBackdrop';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { processUploadedLogo } from '../../lib/colorExtractor';
 import { BUSINESS_MODEL_META } from '../../lib/formatters';
@@ -24,7 +25,9 @@ export const TenantBrandingModal: React.FC<TenantBrandingModalProps> = ({
 }) => {
   const qc = useQueryClient();
   const { triggerSplash } = useAuth();
+  const { toast } = useToast();
   const [logoUrl, setLogoUrl] = useState<string | null>(tenant?.logo_url ?? null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [brandPrimary, setBrandPrimary] = useState(
     tenant?.brand_primary ?? '#6366f1'
   );
@@ -77,22 +80,60 @@ export const TenantBrandingModal: React.FC<TenantBrandingModalProps> = ({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (!file || !tenant) return;
+
     const reader = new FileReader();
     reader.onload = async () => {
-      const dataUrl = String(reader.result || '');
-      const processed = await processUploadedLogo(dataUrl);
-      if (processed) {
-        setLogoUrl(processed.processedDataUrl);
-        setBrandPrimary(processed.primary);
-        setBrandSecondary(processed.secondary);
+      setUploadingLogo(true);
+      try {
+        const dataUrl = String(reader.result || '');
+        const processed = await processUploadedLogo(dataUrl);
+        let fileToUpload: File = file;
+
+        if (processed) {
+          setBrandPrimary(processed.primary);
+          setBrandSecondary(processed.secondary);
+          const blob = await (await fetch(processed.processedDataUrl)).blob();
+          fileToUpload = new File(
+            [blob],
+            `${tenant.slug}-logo.png`,
+            { type: 'image/png' }
+          );
+        }
+
+        const { file: uploaded } = await apiClient.uploadMedia({
+          file: fileToUpload,
+          category: 'logo',
+          entity_type: 'tenant',
+          entity_id: tenant.id,
+          tenant_id: tenant.id,
+        });
+
+        setLogoUrl(uploaded.public_url || uploaded.signed_url);
+        const backendLabel =
+          uploaded.storage_backend === 'r2' ? 'Cloudflare R2' : 'respaldo D1';
         setLogoHint(
-          processed.backgroundRemoved
-            ? 'Fondo uniforme recortado y paleta extraída automáticamente.'
-            : 'Colores dominantes extraídos automáticamente del logo.'
+          processed?.backgroundRemoved
+            ? `Logo subido (${backendLabel}), fondo recortado y paleta extraída automáticamente.`
+            : `Logo subido (${backendLabel}) y paleta de marca extraída.`
         );
-      } else {
-        setLogoUrl(dataUrl);
+        toast({
+          title: 'Logo subido correctamente',
+          description: `Guardado en ${backendLabel}. Haz clic en "Guardar branding" para aplicarlo.`,
+          variant: 'success',
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'No se pudo subir el logo.';
+        setLogoHint(null);
+        toast({
+          title: 'Error subiendo logo',
+          description: msg,
+          variant: 'error',
+        });
+      } finally {
+        setUploadingLogo(false);
       }
     };
     reader.readAsDataURL(file);
@@ -120,12 +161,17 @@ export const TenantBrandingModal: React.FC<TenantBrandingModalProps> = ({
             <p className="text-sm font-semibold text-slate-100">{tenant.name}</p>
             <p className="text-xs text-slate-400 mt-0.5">{tagline}</p>
             <div className="mt-3 flex flex-wrap items-center justify-center sm:justify-start gap-2">
-              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition-colors">
+              <label
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition-colors ${
+                  uploadingLogo ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
                 <ImagePlus className="h-3.5 w-3.5" />
-                Subir logo
+                {uploadingLogo ? 'Subiendo logo...' : 'Subir logo'}
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={uploadingLogo}
                   onChange={handleFileChange}
                   className="hidden"
                 />

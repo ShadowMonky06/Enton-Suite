@@ -39,6 +39,9 @@ import {
   InboxChannel,
   InboxMessage,
   LoginMotionStyle,
+  MediaCategory,
+  MediaFileSummary,
+  MediaStorageStatus,
   MessageDirection,
   MetaWhatsAppTemplate,
   OperationalReportResponse,
@@ -749,6 +752,7 @@ export const apiClient = {
       body?: string;
       direction: Exclude<MessageDirection, 'inbound'>;
       subject?: string | null;
+      attachment_media_id?: string | null;
       message_type?: 'text' | 'template';
       template_name?: string;
       template_language?: string;
@@ -759,6 +763,71 @@ export const apiClient = {
       `/api/v1/inbox/conversations/${conversationId}/messages`,
       { method: 'POST', body: payload }
     ),
+
+  // --- MEDIA / CLOUDFLARE R2 ---
+  getMediaStatus: () =>
+    request<MediaStorageStatus>('/api/v1/media/status', {
+      skipTenantHeader: true,
+    }),
+
+  uploadMedia: async (params: {
+    file: File;
+    category: MediaCategory;
+    entity_type?: string;
+    entity_id?: string;
+    tenant_id?: string;
+  }): Promise<{ file: MediaFileSummary }> => {
+    const attempt = async (retried: boolean): Promise<{ file: MediaFileSummary }> => {
+      const form = new FormData();
+      form.append('file', params.file);
+      form.append('category', params.category);
+      if (params.entity_type) form.append('entity_type', params.entity_type);
+      if (params.entity_id) form.append('entity_id', params.entity_id);
+      if (params.tenant_id) form.append('tenant_id', params.tenant_id);
+
+      const headers: Record<string, string> = {};
+      const token = getStoredAccessToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const effectiveTenant = params.tenant_id || getActiveTenantId();
+      if (effectiveTenant) headers['X-Tenant-Id'] = effectiveTenant;
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/media/upload`, {
+        method: 'POST',
+        headers,
+        body: form,
+      });
+
+      if (res.status === 401 && !retried) {
+        const refreshed = await tryRefreshSession();
+        if (refreshed) return attempt(true);
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new ApiError(
+          res.status,
+          (data as { error?: string }).error || `Error subiendo archivo (${res.status})`,
+          data
+        );
+      }
+      return data as { file: MediaFileSummary };
+    };
+    return attempt(false);
+  },
+
+  listMedia: (params: {
+    entity_type?: string;
+    entity_id?: string;
+    category?: MediaCategory;
+  }) =>
+    request<{ files: MediaFileSummary[] }>(
+      `/api/v1/media${buildQuery(params)}`
+    ),
+
+  deleteMedia: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/media/${id}`, {
+      method: 'DELETE',
+    }),
 
   getInboxWhatsAppTemplates: () =>
     request<{
@@ -1039,6 +1108,7 @@ export const apiClient = {
       reference_code?: string | null;
       paid_at?: string;
       notes?: string;
+      voucher_media_id?: string | null;
     }
   ) =>
     request<{ id: string }>(`/api/v1/catalog/deals/${dealId}/payments`, {

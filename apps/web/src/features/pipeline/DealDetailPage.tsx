@@ -6,13 +6,16 @@ import {
   Building2,
   Calendar,
   CreditCard,
+  ExternalLink,
   FileText,
   Handshake,
   MessageCircle,
   Package,
+  Paperclip,
   Plus,
   Printer,
   Trash2,
+  Upload,
   UserRound,
 } from 'lucide-react';
 import {
@@ -23,6 +26,7 @@ import {
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import {
   buildWhatsAppHref,
@@ -31,8 +35,14 @@ import {
   SOURCE_LABELS,
 } from '../../lib/formatters';
 import { getTenantEnabledModules } from '../../lib/modules';
-import { PaymentMethod } from '../../types/api';
+import { MediaFileSummary, PaymentMethod } from '../../types/api';
 import { ActivityTimeline } from '../activities/ActivityTimeline';
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   YAPE_PLIN: 'Yape / Plin',
@@ -48,6 +58,7 @@ export const DealDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { activeTenant, user } = useAuth();
+  const { toast } = useToast();
   const catalogEnabled = getTenantEnabledModules(activeTenant).has('catalog');
   const canDeletePayments =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
@@ -64,6 +75,9 @@ export const DealDetailPage: React.FC = () => {
   const [payMethod, setPayMethod] = useState<PaymentMethod>('YAPE_PLIN');
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
+  const [payVoucher, setPayVoucher] = useState<MediaFileSummary | null>(null);
+  const [uploadingVoucher, setUploadingVoucher] = useState(false);
+  const [uploadingDealFile, setUploadingDealFile] = useState(false);
 
   const [quoteModalOpen, setQuoteModalOpen] = useState(false);
 
@@ -83,6 +97,86 @@ export const DealDetailPage: React.FC = () => {
     queryFn: () => apiClient.getProducts(),
     enabled: catalogEnabled,
   });
+
+  const { data: dealFilesData } = useQuery({
+    queryKey: ['deal-files', id],
+    queryFn: () =>
+      apiClient.listMedia({ entity_type: 'deal', entity_id: id! }),
+    enabled: Boolean(id),
+  });
+
+  const deleteDealFileMutation = useMutation({
+    mutationFn: (mediaId: string) => apiClient.deleteMedia(mediaId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deal-files', id] });
+      toast({ title: 'Archivo eliminado', variant: 'info' });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo eliminar',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const handleUploadVoucher = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !id) return;
+    setUploadingVoucher(true);
+    try {
+      const { file: uploaded } = await apiClient.uploadMedia({
+        file,
+        category: 'voucher',
+        entity_type: 'deal',
+        entity_id: id,
+      });
+      setPayVoucher(uploaded);
+      toast({
+        title: 'Comprobante cargado',
+        description: `${uploaded.filename} listo para asociar al abono.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'Error subiendo comprobante',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
+    } finally {
+      setUploadingVoucher(false);
+    }
+  };
+
+  const handleUploadDealFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !id) return;
+    setUploadingDealFile(true);
+    try {
+      const { file: uploaded } = await apiClient.uploadMedia({
+        file,
+        category: 'deal_file',
+        entity_type: 'deal',
+        entity_id: id,
+      });
+      qc.invalidateQueries({ queryKey: ['deal-files', id] });
+      toast({
+        title: 'Archivo adjuntado al negocio',
+        description: uploaded.filename,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'Error subiendo archivo',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
+    } finally {
+      setUploadingDealFile(false);
+    }
+  };
 
   const moveMutation = useMutation({
     mutationFn: ({
@@ -141,14 +235,18 @@ export const DealDetailPage: React.FC = () => {
         payment_method: payMethod,
         reference_code: payRef.trim() || null,
         notes: payNotes,
+        voucher_media_id: payVoucher?.id ?? null,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['deal-detail', id] });
       qc.invalidateQueries({ queryKey: ['deals'] });
+      qc.invalidateQueries({ queryKey: ['deal-files', id] });
       setPaymentModalOpen(false);
       setPayAmount('');
       setPayRef('');
       setPayNotes('');
+      setPayVoucher(null);
+      toast({ title: 'Abono registrado', variant: 'success' });
     },
   });
 
@@ -464,6 +562,20 @@ export const DealDetailPage: React.FC = () => {
                             {p.notes}
                           </p>
                         )}
+                        {p.voucher && (
+                          <a
+                            href={p.voucher.signed_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-[10px] font-medium text-indigo-300"
+                          >
+                            <Paperclip className="h-3 w-3" />
+                            <span className="truncate max-w-[160px]">
+                              Ver voucher ({p.voucher.filename})
+                            </span>
+                            <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                          </a>
+                        )}
                       </div>
                       {canDeletePayments && (
                         <button
@@ -480,6 +592,84 @@ export const DealDetailPage: React.FC = () => {
               )}
             </div>
           )}
+
+          {/* Archivos y Documentos adjuntos del Negocio */}
+          <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Paperclip className="h-3.5 w-3.5 text-indigo-400" />
+                Archivos ({(dealFilesData?.files ?? []).length})
+              </h2>
+              <label
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 ${
+                  uploadingDealFile
+                    ? 'opacity-60 pointer-events-none'
+                    : 'cursor-pointer'
+                }`}
+              >
+                <Upload className="h-3 w-3" />
+                {uploadingDealFile ? 'Subiendo...' : 'Subir archivo'}
+                <input
+                  type="file"
+                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+                  disabled={uploadingDealFile}
+                  onChange={handleUploadDealFile}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {(dealFilesData?.files ?? []).length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Sube cotizaciones PDF, contratos, capturas o comprobantes de este negocio.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {(dealFilesData?.files ?? []).map((f) => (
+                  <div
+                    key={f.id}
+                    className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between gap-2"
+                  >
+                    <a
+                      href={f.signed_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2 min-w-0 flex-1 group"
+                    >
+                      {f.content_type.startsWith('image/') ? (
+                        <img
+                          src={f.signed_url}
+                          alt={f.filename}
+                          className="h-8 w-8 rounded-lg object-cover border border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="h-8 w-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 flex items-center justify-center shrink-0">
+                          <FileText className="h-4 w-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-slate-200 group-hover:text-indigo-300 truncate">
+                          {f.filename}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          {formatFileSize(f.size_bytes)} ·{' '}
+                          {f.storage_backend === 'r2' ? 'R2' : 'D1'}
+                        </p>
+                      </div>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => deleteDealFileMutation.mutate(f.id)}
+                      title="Eliminar archivo"
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="lg:col-span-2 space-y-6">
@@ -732,6 +922,52 @@ export const DealDetailPage: React.FC = () => {
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
             />
           </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Comprobante / Voucher (Imagen o PDF · opcional)
+            </label>
+            {payVoucher ? (
+              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
+                <a
+                  href={payVoucher.signed_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-200 hover:underline truncate flex items-center gap-1.5"
+                >
+                  <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{payVoucher.filename}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPayVoucher(null)}
+                  className="text-rose-300 hover:text-rose-200 text-[11px] shrink-0"
+                >
+                  Quitar
+                </button>
+              </div>
+            ) : (
+              <label
+                className={`w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-700 bg-slate-950/70 hover:border-emerald-500/40 text-xs text-slate-300 transition-colors ${
+                  uploadingVoucher
+                    ? 'opacity-60 pointer-events-none'
+                    : 'cursor-pointer'
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5 text-emerald-400" />
+                {uploadingVoucher
+                  ? 'Subiendo comprobante...'
+                  : 'Adjuntar foto de Yape/Plin, transferencia o PDF'}
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  disabled={uploadingVoucher}
+                  onChange={handleUploadVoucher}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+
           <div>
             <label className="block text-xs text-slate-400 mb-1">Notas</label>
             <textarea

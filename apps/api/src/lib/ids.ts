@@ -15,6 +15,7 @@ export type IdPrefix =
   | 'chn'
   | 'cnv'
   | 'msg'
+  | 'med'
   | 'qr'
   | 'cfd'
   | 'prd'

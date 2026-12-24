@@ -88,6 +88,7 @@ export interface AuthContext {
 }
 
 export type ApiBindings = Pick<Env, 'DB'> & {
+  MEDIA?: R2Bucket;
   JWT_SECRET?: string;
   ENCRYPTION_KEY?: string;
   APP_ENV?: string;

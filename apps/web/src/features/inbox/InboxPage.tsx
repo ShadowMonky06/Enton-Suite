@@ -16,12 +16,14 @@ import {
   Lock,
   Mail,
   MessageCircle,
+  Paperclip,
   Plus,
   RotateCcw,
   Search,
   Send,
   Sparkles,
   UserRound,
+  X,
   Zap,
 } from 'lucide-react';
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
@@ -41,6 +43,7 @@ import {
   InboxChannel,
   InboxMessage,
   LifecycleStage,
+  MediaFileSummary,
   MetaWhatsAppTemplate,
   QuickReply,
 } from '../../types/api';
@@ -159,6 +162,9 @@ export const InboxPage: React.FC = () => {
   const [draftBody, setDraftBody] = useState('');
   const [draftSubject, setDraftSubject] = useState('');
   const [showQuickReplies, setShowQuickReplies] = useState(false);
+  const [pendingAttachment, setPendingAttachment] =
+    useState<MediaFileSummary | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
 
   // Modals
   const [newConvOpen, setNewConvOpen] = useState(false);
@@ -284,6 +290,7 @@ export const InboxPage: React.FC = () => {
       apiClient.sendMessage(selectedConvId!, {
         body: draftBody,
         direction: composerMode,
+        attachment_media_id: pendingAttachment?.id ?? null,
         subject:
           detail?.conversation.channel === 'EMAIL' && draftSubject.trim()
             ? draftSubject.trim()
@@ -292,6 +299,7 @@ export const InboxPage: React.FC = () => {
     onSuccess: (res) => {
       setSendError(null);
       setDraftBody('');
+      setPendingAttachment(null);
       setShowQuickReplies(false);
       invalidateInbox();
       if (res.message.delivery_status === 'failed' && res.message.error_message) {
@@ -311,6 +319,37 @@ export const InboxPage: React.FC = () => {
       });
     },
   });
+
+  const handleUploadInboxAttachment = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedConvId) return;
+    setUploadingAttachment(true);
+    try {
+      const { file: uploaded } = await apiClient.uploadMedia({
+        file,
+        category: 'inbox_attachment',
+        entity_type: 'conversation',
+        entity_id: selectedConvId,
+      });
+      setPendingAttachment(uploaded);
+      toast({
+        title: 'Adjunto listo para enviar',
+        description: uploaded.filename,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'No se pudo subir el adjunto',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
 
   const sendTemplateMutation = useMutation({
     mutationFn: () => {
@@ -803,6 +842,36 @@ export const InboxPage: React.FC = () => {
                             {m.subject}
                           </p>
                         )}
+                        {m.attachment && (
+                          <div className="mb-2">
+                            {m.attachment.content_type.startsWith('image/') ? (
+                              <a
+                                href={m.attachment.signed_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block overflow-hidden rounded-xl border border-white/15 bg-black/20"
+                              >
+                                <img
+                                  src={m.attachment.signed_url}
+                                  alt={m.attachment.filename}
+                                  className="max-h-56 w-auto object-contain"
+                                />
+                              </a>
+                            ) : (
+                              <a
+                                href={`${m.attachment.signed_url}&download=1`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-2 px-2.5 py-2 rounded-xl bg-black/25 hover:bg-black/35 border border-white/15 text-[11px] font-medium"
+                              >
+                                <FileText className="h-4 w-4 shrink-0" />
+                                <span className="truncate max-w-[200px]">
+                                  {m.attachment.filename}
+                                </span>
+                              </a>
+                            )}
+                          </div>
+                        )}
                         <p className="whitespace-pre-wrap">{m.body}</p>
                         {m.delivery_status === 'failed' && m.error_message && (
                           <p className="mt-1.5 text-[10px] text-rose-200 bg-rose-950/60 px-2 py-1 rounded">
@@ -890,6 +959,24 @@ export const InboxPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap">
+                    <label
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700 ${
+                        uploadingAttachment
+                          ? 'opacity-60 pointer-events-none'
+                          : 'cursor-pointer'
+                      }`}
+                      title="Adjuntar imagen, PDF o documento"
+                    >
+                      <Paperclip className="h-3 w-3 text-sky-400" />
+                      {uploadingAttachment ? 'Subiendo...' : 'Adjuntar'}
+                      <input
+                        type="file"
+                        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,audio/*"
+                        disabled={uploadingAttachment}
+                        onChange={handleUploadInboxAttachment}
+                        className="hidden"
+                      />
+                    </label>
                     {activeConv.channel === 'WHATSAPP' && (
                       <button
                         type="button"
@@ -966,6 +1053,28 @@ export const InboxPage: React.FC = () => {
                   </p>
                 )}
 
+                {pendingAttachment && (
+                  <div className="mb-2 px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-between gap-2 text-[11px] text-sky-200">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Paperclip className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <span className="truncate font-medium">
+                        {pendingAttachment.filename}
+                      </span>
+                      <span className="text-sky-300/70 shrink-0">
+                        ({(pendingAttachment.size_bytes / 1024).toFixed(1)} KB)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAttachment(null)}
+                      aria-label="Quitar adjunto"
+                      className="p-0.5 rounded hover:bg-sky-500/20 text-sky-300 shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {activeConv.channel === 'EMAIL' &&
                   composerMode === 'outbound' && (
                     <input
@@ -979,7 +1088,7 @@ export const InboxPage: React.FC = () => {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (!draftBody.trim()) return;
+                    if (!draftBody.trim() && !pendingAttachment) return;
                     if (
                       composerMode === 'outbound' &&
                       detail.whatsapp_window?.requires_template
@@ -1006,7 +1115,7 @@ export const InboxPage: React.FC = () => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
                         if (
-                          draftBody.trim() &&
+                          (draftBody.trim() || pendingAttachment) &&
                           !(
                             composerMode === 'outbound' &&
                             detail.whatsapp_window?.requires_template
@@ -1021,7 +1130,9 @@ export const InboxPage: React.FC = () => {
                         ? 'Escribe una nota interna solo visible para tu equipo...'
                         : detail.whatsapp_window?.requires_template
                           ? 'Ventana de 24 h cerrada · usa "Plantilla Meta" para reactivar la conversación.'
-                          : `Escribe tu respuesta por ${activeChannelMeta?.label}... (Enter para enviar)`
+                          : pendingAttachment
+                            ? 'Agrega un comentario opcional para el archivo adjunto... (Enter para enviar)'
+                            : `Escribe tu respuesta por ${activeChannelMeta?.label}... (Enter para enviar)`
                     }
                     className={`flex-1 px-3 py-2 rounded-xl border text-xs resize-none focus:outline-none disabled:opacity-60 ${
                       composerMode === 'internal_note'
@@ -1033,7 +1144,7 @@ export const InboxPage: React.FC = () => {
                     type="submit"
                     disabled={
                       sendMutation.isPending ||
-                      !draftBody.trim() ||
+                      (!draftBody.trim() && !pendingAttachment) ||
                       (composerMode === 'outbound' &&
                         Boolean(detail.whatsapp_window?.requires_template))
                     }

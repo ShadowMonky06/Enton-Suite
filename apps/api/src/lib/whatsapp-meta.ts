@@ -55,6 +55,12 @@ export interface MetaTemplateSendPayload {
   params?: string[];
 }
 
+export interface MetaAttachmentSendPayload {
+  url: string;
+  contentType: string;
+  filename: string;
+}
+
 export interface MetaSendResult {
   ok: boolean;
   externalMessageId: string | null;
@@ -285,6 +291,7 @@ export async function sendMetaWhatsAppMessage(params: {
   recipientPhone: string;
   body?: string;
   template?: MetaTemplateSendPayload;
+  attachment?: MetaAttachmentSendPayload;
 }): Promise<MetaSendResult> {
   const toDigits = normalizePhoneDigits(params.recipientPhone);
   if (!params.phoneNumberId.trim() || !params.accessToken.trim() || !toDigits) {
@@ -325,6 +332,41 @@ export async function sendMetaWhatsAppMessage(params: {
         ...(components ? { components } : {}),
       },
     };
+  } else if (params.attachment) {
+    const ct = params.attachment.contentType.toLowerCase();
+    const caption = params.body?.trim() || undefined;
+    if (ct.startsWith('image/')) {
+      payload = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: toDigits,
+        type: 'image',
+        image: {
+          link: params.attachment.url,
+          ...(caption ? { caption } : {}),
+        },
+      };
+    } else if (ct.startsWith('audio/')) {
+      payload = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: toDigits,
+        type: 'audio',
+        audio: { link: params.attachment.url },
+      };
+    } else {
+      payload = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: toDigits,
+        type: 'document',
+        document: {
+          link: params.attachment.url,
+          filename: params.attachment.filename,
+          ...(caption ? { caption } : {}),
+        },
+      };
+    }
   } else {
     payload = {
       messaging_product: 'whatsapp',

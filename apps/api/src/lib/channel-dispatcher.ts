@@ -2,6 +2,7 @@ import { decryptSecret } from './crypto';
 import { signHmacSha256Hex } from './ids';
 import { apiLogger } from './logger';
 import {
+  MetaAttachmentSendPayload,
   MetaTemplateSendPayload,
   sendMetaWhatsAppMessage,
 } from './whatsapp-meta';
@@ -40,6 +41,7 @@ export async function dispatchOutboundMessage(params: {
   subject: string | null;
   body: string;
   template?: MetaTemplateSendPayload;
+  attachment?: MetaAttachmentSendPayload;
   conversationId: string;
   messageId: string;
 }): Promise<DispatchResult> {
@@ -88,6 +90,7 @@ export async function dispatchOutboundMessage(params: {
       recipientPhone: params.recipientPhone || params.externalThreadId || '',
       body: params.body,
       template: params.template,
+      attachment: params.attachment,
     });
 
     return {

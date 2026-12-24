@@ -520,6 +520,29 @@ export interface ConversationListItem {
   deal_amount_cents?: number | null;
 }
 
+export type MediaCategory = 'logo' | 'voucher' | 'inbox_attachment' | 'deal_file';
+
+export interface MediaFileSummary {
+  id: string;
+  category: MediaCategory;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  storage_backend: 'r2' | 'd1';
+  is_public: boolean;
+  public_url: string | null;
+  signed_url: string;
+  created_at: string;
+}
+
+export interface MediaStorageStatus {
+  backend: 'r2' | 'd1';
+  r2_enabled: boolean;
+  bucket_name: string;
+  max_file_bytes: number;
+  max_logo_bytes: number;
+}
+
 export interface InboxMessage {
   id: string;
   conversation_id: string;
@@ -532,6 +555,8 @@ export interface InboxMessage {
   delivery_status: MessageDeliveryStatus;
   external_message_id: string | null;
   error_message: string | null;
+  attachment_media_id?: string | null;
+  attachment?: MediaFileSummary | null;
   created_at: string;
 }
 
@@ -898,6 +923,8 @@ export interface DealPayment {
   reference_code: string | null;
   paid_at: string;
   notes: string;
+  voucher_media_id?: string | null;
+  voucher?: MediaFileSummary | null;
   recorded_by_name?: string | null;
 }
 

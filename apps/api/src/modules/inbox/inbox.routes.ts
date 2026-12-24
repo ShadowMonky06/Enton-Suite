@@ -8,6 +8,12 @@ import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import { createId } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import {
+  hydrateMediaSummary,
+  HydratedMediaSummary,
+  MediaCategory,
+  MediaFileRow,
+} from '../../lib/media-storage';
+import {
   computeWhatsAppWindow,
   fetchMetaWhatsAppTemplates,
   markMetaWhatsAppMessageRead,
@@ -33,6 +39,7 @@ const sendMessageSchema = z
     body: z.string().max(4000).optional().default(''),
     direction: z.enum(['outbound', 'internal_note']).default('outbound'),
     subject: z.string().nullable().optional(),
+    attachment_media_id: z.string().max(80).nullable().optional(),
     message_type: z.enum(['text', 'template']).optional().default('text'),
     template_name: z.string().min(1).max(120).optional(),
     template_language: z.string().min(2).max(15).optional().default('es'),
@@ -42,10 +49,10 @@ const sendMessageSchema = z
     (d) =>
       d.message_type === 'template'
         ? Boolean(d.template_name?.trim())
-        : Boolean(d.body?.trim()),
+        : Boolean(d.body?.trim() || d.attachment_media_id?.trim()),
     {
       message:
-        'Debes escribir un mensaje o seleccionar una plantilla aprobada de Meta.',
+        'Debes escribir un mensaje, adjuntar un archivo o seleccionar una plantilla aprobada de Meta.',
     }
   );
 
@@ -303,9 +310,14 @@ inboxRoutes.get('/conversations/:id', async (c) => {
   const [messagesRes, contactRow, companyRow, dealsRes, stagesRes, channelRow] =
     await Promise.all([
       c.env.DB.prepare(
-        `SELECT m.*, u.name AS sender_user_name
+        `SELECT m.*, u.name AS sender_user_name,
+                mf.id AS mf_id, mf.category AS mf_category, mf.filename AS mf_filename,
+                mf.content_type AS mf_content_type, mf.size_bytes AS mf_size_bytes,
+                mf.storage_backend AS mf_storage_backend, mf.is_public AS mf_is_public,
+                mf.created_at AS mf_created_at
          FROM messages m
          LEFT JOIN users u ON u.id = m.sender_user_id
+         LEFT JOIN media_files mf ON mf.id = m.attachment_media_id AND mf.tenant_id = m.tenant_id
          WHERE m.tenant_id = ? AND m.conversation_id = ?
          ORDER BY m.created_at ASC, m.rowid ASC
          LIMIT 200`
@@ -420,9 +432,49 @@ inboxRoutes.get('/conversations/:id', async (c) => {
         )
       : null;
 
+  const origin = new URL(c.req.url).origin;
+  const hydratedMessages = await Promise.all(
+    messagesRes.results.map(async (row) => {
+      const {
+        mf_id,
+        mf_category,
+        mf_filename,
+        mf_content_type,
+        mf_size_bytes,
+        mf_storage_backend,
+        mf_is_public,
+        mf_created_at,
+        ...msgFields
+      } = row;
+      const attachment = mf_id
+        ? await hydrateMediaSummary(
+            {
+              id: String(mf_id),
+              tenant_id: tenantId,
+              category: String(mf_category) as MediaCategory,
+              filename: String(mf_filename),
+              content_type: String(mf_content_type),
+              size_bytes: Number(mf_size_bytes ?? 0),
+              storage_backend: (mf_storage_backend === 'r2' ? 'r2' : 'd1') as
+                | 'r2'
+                | 'd1',
+              is_public: Number(mf_is_public ?? 0),
+              created_at: String(mf_created_at),
+            },
+            origin,
+            c.env.JWT_SECRET
+          )
+        : null;
+      return {
+        ...msgFields,
+        attachment,
+      };
+    })
+  );
+
   return c.json({
     conversation: conv,
-    messages: messagesRes.results,
+    messages: hydratedMessages,
     whatsapp_window: whatsappWindow,
     channel_status: channelRow
       ? {
@@ -503,12 +555,34 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
   const msgId = createId('msg');
   const isTemplate = d.direction === 'outbound' && d.message_type === 'template';
   const templateParams = (d.template_params ?? []).map((p) => p.trim());
+
+  const attachmentMediaId = d.attachment_media_id?.trim() || null;
+  let hydratedAttachment: HydratedMediaSummary | null = null;
+  if (attachmentMediaId) {
+    const mediaRow = await c.env.DB.prepare(
+      `SELECT id, tenant_id, category, filename, content_type, size_bytes, storage_backend, is_public, created_at
+       FROM media_files
+       WHERE id = ? AND tenant_id = ?`
+    )
+      .bind(attachmentMediaId, tenantId)
+      .first<MediaFileRow>();
+    if (!mediaRow) {
+      return c.json({ error: 'Archivo adjunto no encontrado.' }, 400);
+    }
+    hydratedAttachment = await hydrateMediaSummary(
+      mediaRow,
+      new URL(c.req.url).origin,
+      c.env.JWT_SECRET
+    );
+  }
+
   const textBody = isTemplate
     ? d.body?.trim() ||
       `[Plantilla Meta: ${d.template_name}]${
         templateParams.length > 0 ? ` · ${templateParams.join(' | ')}` : ''
       }`
-    : (d.body ?? '').trim();
+    : (d.body ?? '').trim() ||
+      (hydratedAttachment ? `[Adjunto: ${hydratedAttachment.filename}]` : '');
   const effectiveSubject = d.subject?.trim() || conv.subject || null;
 
   let deliveryStatus: 'sent' | 'failed' = 'sent';
@@ -559,6 +633,13 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
             params: templateParams,
           }
         : undefined,
+      attachment: hydratedAttachment
+        ? {
+            url: hydratedAttachment.signed_url,
+            contentType: hydratedAttachment.content_type,
+            filename: hydratedAttachment.filename,
+          }
+        : undefined,
       conversationId: conv.id,
       messageId: msgId,
     });
@@ -582,14 +663,17 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
         template_language: d.template_language,
         template_params: templateParams,
       }
-    : { mode: dispatchMode, message_type: 'text' };
+    : {
+        mode: dispatchMode,
+        message_type: hydratedAttachment ? 'attachment' : 'text',
+      };
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `INSERT INTO messages (
          id, tenant_id, conversation_id, direction, sender_type, sender_user_id,
-         body, subject, delivery_status, external_message_id, error_message, metadata_json
-       ) VALUES (?, ?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?)`
+         body, subject, delivery_status, external_message_id, error_message, metadata_json, attachment_media_id
+       ) VALUES (?, ?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       msgId,
       tenantId,
@@ -601,9 +685,18 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
       deliveryStatus,
       externalMessageId,
       errorMessage,
-      JSON.stringify(messageMeta)
+      JSON.stringify(messageMeta),
+      attachmentMediaId
     ),
   ];
+
+  if (attachmentMediaId) {
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE media_files SET entity_type = 'message', entity_id = ? WHERE id = ? AND tenant_id = ?`
+      ).bind(msgId, attachmentMediaId, tenantId)
+    );
+  }
 
   if (d.direction === 'outbound') {
     stmts.push(
@@ -643,7 +736,13 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     .bind(msgId)
     .first();
 
-  return c.json({ message: created, mode: dispatchMode }, 201);
+  return c.json(
+    {
+      message: created ? { ...created, attachment: hydratedAttachment } : created,
+      mode: dispatchMode,
+    },
+    201
+  );
 });
 
 // Actualizar estado, asesor asignado o negocio vinculado

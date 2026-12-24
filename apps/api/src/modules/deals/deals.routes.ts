@@ -7,6 +7,7 @@ import {
   signHmacSha256Hex,
 } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
+import { hydrateMediaSummary, MediaCategory } from '../../lib/media-storage';
 import {
   requireAuth,
   requireTenantContext,
@@ -400,18 +401,63 @@ dealsRoutes.get('/:id', async (c) => {
       .bind(tenantId, dealId)
       .all(),
     c.env.DB.prepare(
-      `SELECT dp.*, u.name AS recorded_by_name
+      `SELECT dp.*, u.name AS recorded_by_name,
+              mf.id AS mf_id, mf.category AS mf_category, mf.filename AS mf_filename,
+              mf.content_type AS mf_content_type, mf.size_bytes AS mf_size_bytes,
+              mf.storage_backend AS mf_storage_backend, mf.is_public AS mf_is_public,
+              mf.created_at AS mf_created_at
        FROM deal_payments dp
        LEFT JOIN users u ON u.id = dp.recorded_by_user_id
+       LEFT JOIN media_files mf ON mf.id = dp.voucher_media_id AND mf.tenant_id = dp.tenant_id
        WHERE dp.tenant_id = ? AND dp.deal_id = ?
        ORDER BY dp.paid_at DESC, dp.created_at DESC`
     )
       .bind(tenantId, dealId)
-      .all(),
+      .all<Record<string, unknown>>(),
   ]);
 
-  const paidCents = (paymentsRes.results as Array<Record<string, unknown>>).reduce(
-    (sum, p) => sum + Number(p.amount_cents ?? 0),
+  const origin = new URL(c.req.url).origin;
+  const hydratedPayments = await Promise.all(
+    paymentsRes.results.map(async (row) => {
+      const {
+        mf_id,
+        mf_category,
+        mf_filename,
+        mf_content_type,
+        mf_size_bytes,
+        mf_storage_backend,
+        mf_is_public,
+        mf_created_at,
+        ...paymentFields
+      } = row;
+      const voucher = mf_id
+        ? await hydrateMediaSummary(
+            {
+              id: String(mf_id),
+              tenant_id: tenantId,
+              category: String(mf_category) as MediaCategory,
+              filename: String(mf_filename),
+              content_type: String(mf_content_type),
+              size_bytes: Number(mf_size_bytes ?? 0),
+              storage_backend: (mf_storage_backend === 'r2' ? 'r2' : 'd1') as
+                | 'r2'
+                | 'd1',
+              is_public: Number(mf_is_public ?? 0),
+              created_at: String(mf_created_at),
+            },
+            origin,
+            c.env.JWT_SECRET
+          )
+        : null;
+      return {
+        ...(paymentFields as Record<string, unknown>),
+        voucher,
+      };
+    })
+  );
+
+  const paidCents = hydratedPayments.reduce(
+    (sum, p) => sum + Number((p as Record<string, unknown>).amount_cents ?? 0),
     0
   );
 
@@ -424,7 +470,7 @@ dealsRoutes.get('/:id', async (c) => {
     tags: tagsRes.results,
     timeline: timelineRes.results,
     items: itemsRes.results,
-    payments: paymentsRes.results,
+    payments: hydratedPayments,
   });
 });
 

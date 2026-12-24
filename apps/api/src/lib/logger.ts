@@ -12,6 +12,7 @@ export type ApiLogDomain =
   | 'SEARCH'
   | 'DASHBOARD'
   | 'INBOX'
+  | 'MEDIA'
   | 'WEBHOOKS'
   | 'SETTINGS'
   | 'BRIDGE'
