@@ -715,7 +715,8 @@ dealsRoutes.patch('/:id/move', async (c) => {
 
         const dealInfo = await c.env.DB.prepare(
           `SELECT d.id, d.title, d.amount_cents, d.currency, d.source,
-                  ct.email, ct.phone, ct.utm_campaign, ct.external_lead_id
+                  ct.email, ct.phone, ct.utm_campaign, ct.external_lead_id,
+                  ct.ctwa_clid, ct.ctwa_ad_id, ct.ctwa_headline, ct.ctwa_captured_at
            FROM deals d
            LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
            WHERE d.id = ? AND d.tenant_id = ?`
@@ -731,6 +732,10 @@ dealsRoutes.patch('/:id/move', async (c) => {
             phone: string | null;
             utm_campaign: string | null;
             external_lead_id: string | null;
+            ctwa_clid: string | null;
+            ctwa_ad_id: string | null;
+            ctwa_headline: string | null;
+            ctwa_captured_at: string | null;
           }>();
 
         if (!dealInfo) return;
@@ -741,21 +746,37 @@ dealsRoutes.patch('/:id/move', async (c) => {
         const phoneDigits = normalizePhoneDigits(dealInfo.phone);
         const phoneHash = phoneDigits ? await sha256Hex(phoneDigits) : null;
 
+        const ctwaClid = dealInfo.ctwa_clid?.trim() || null;
+        const ctwaAdId = dealInfo.ctwa_ad_id?.trim() || null;
+        const isCtwaWhatsapp = Boolean(ctwaClid);
+        const actionSource = isCtwaWhatsapp
+          ? 'business_messaging'
+          : 'system_generated';
+        const messagingChannel = isCtwaWhatsapp ? 'whatsapp' : null;
+
         const mappedChannel =
-          dealInfo.source === 'META' ||
-          dealInfo.source === 'GOOGLE' ||
-          dealInfo.source === 'TIKTOK'
-            ? dealInfo.source
-            : 'WEB';
+          isCtwaWhatsapp || dealInfo.source === 'META'
+            ? 'META'
+            : dealInfo.source === 'GOOGLE' || dealInfo.source === 'TIKTOK'
+              ? dealInfo.source
+              : 'WEB';
 
         const payloadObj = {
           event_id: `crm_deal_${dealInfo.id}`,
           event_name: 'Purchase' as const,
           channel: mappedChannel as 'META' | 'GOOGLE' | 'TIKTOK' | 'WEB',
           source: 'CAPI_ONLY' as const,
-          emq_score: emailHash && phoneHash ? 9.1 : emailHash || phoneHash ? 8.3 : 7.2,
+          action_source: actionSource,
+          messaging_channel: messagingChannel,
+          emq_score: isCtwaWhatsapp
+            ? 9.0
+            : emailHash && phoneHash
+              ? 8.5
+              : emailHash || phoneHash
+                ? 7.8
+                : 7.0,
           value: Math.round((dealInfo.amount_cents / 100) * 100) / 100,
-          currency: dealInfo.currency,
+          currency: dealInfo.currency || 'PEN',
           event_time: nextClosedAt ?? new Date().toISOString(),
           tenant_id: tenantId,
           raw_payload: {
@@ -764,6 +785,8 @@ dealsRoutes.patch('/:id/move', async (c) => {
             crm_source: dealInfo.source,
             utm_campaign: dealInfo.utm_campaign,
             external_lead_id: dealInfo.external_lead_id,
+            ctwa_ad_id: ctwaAdId,
+            ctwa_headline: dealInfo.ctwa_headline,
             email_hash: emailHash,
             phone_hash: phoneHash,
           },
@@ -775,8 +798,9 @@ dealsRoutes.patch('/:id/move', async (c) => {
           await c.env.DB.prepare(
             `INSERT OR IGNORE INTO growth_capi_events (
                id, tenant_id, event_id, event_name, channel, source,
-               deduplicated, emq_score, value, event_time, deal_id, raw_payload_json, meta_delivery_status
-             ) VALUES (?, ?, ?, 'Purchase', ?, 'CAPI_ONLY', 1, ?, ?, ?, ?, ?, 'local_only')`
+               deduplicated, emq_score, value, event_time, deal_id, raw_payload_json,
+               meta_delivery_status, action_source, messaging_channel, ctwa_clid, ctwa_ad_id
+             ) VALUES (?, ?, ?, 'Purchase', ?, 'CAPI_ONLY', 1, ?, ?, ?, ?, ?, 'local_only', ?, ?, ?, ?)`
           )
             .bind(
               capiRowId,
@@ -787,7 +811,11 @@ dealsRoutes.patch('/:id/move', async (c) => {
               payloadObj.value,
               payloadObj.event_time,
               dealInfo.id,
-              JSON.stringify(payloadObj.raw_payload)
+              JSON.stringify(payloadObj.raw_payload),
+              actionSource,
+              messagingChannel,
+              ctwaClid,
+              ctwaAdId
             )
             .run();
 
@@ -795,13 +823,34 @@ dealsRoutes.patch('/:id/move', async (c) => {
             tenant_id: tenantId,
             deal_id: dealId,
             value: payloadObj.value,
+            action_source: actionSource,
+            has_ctwa_clid: isCtwaWhatsapp,
           });
 
-          const metaCfg = await c.env.DB.prepare(
-            `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
-          )
-            .bind(tenantId)
-            .first<GrowthMetaIntegrationRow>();
+          const [metaCfg, waChannelRow] = await Promise.all([
+            c.env.DB.prepare(
+              `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+            )
+              .bind(tenantId)
+              .first<GrowthMetaIntegrationRow>(),
+            c.env.DB.prepare(
+              `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+            )
+              .bind(tenantId)
+              .first<{ config_json: string }>(),
+          ]);
+
+          let wabaId: string | null = null;
+          if (waChannelRow?.config_json) {
+            try {
+              const parsedWa = JSON.parse(waChannelRow.config_json) as {
+                waba_id?: string;
+              };
+              wabaId = parsedWa.waba_id?.trim() || null;
+            } catch {
+              wabaId = null;
+            }
+          }
 
           if (
             metaCfg &&
@@ -828,6 +877,8 @@ dealsRoutes.patch('/:id/move', async (c) => {
                 eventTimeIso: payloadObj.event_time,
                 value: payloadObj.value,
                 currency: payloadObj.currency,
+                ctwaClid,
+                whatsappBusinessAccountId: wabaId,
                 emailHash,
                 phoneHash,
                 externalIdHash: extIdHash,
@@ -863,6 +914,7 @@ dealsRoutes.patch('/:id/move', async (c) => {
               apiLogger.info('GROWTH', 'META_CAPI_LIVE_DISPATCHED', {
                 tenant_id: tenantId,
                 deal_id: dealId,
+                action_source: metaRes.action_source ?? actionSource,
                 ok: metaRes.ok,
                 fbtrace_id: metaRes.fbtrace_id ?? null,
               });

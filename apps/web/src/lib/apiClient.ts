@@ -968,10 +968,34 @@ export const apiClient = {
       display_phone_number: string | null;
       verified_name: string | null;
       quality_rating: string | null;
+      code_verification_status?: string | null;
+      waba_subscribed?: boolean;
+      meta_api_version?: string;
       verified_at: string;
     }>('/api/v1/settings/channels/whatsapp/verify', {
       method: 'POST',
       body: payload,
+    }),
+
+  subscribeWhatsAppMetaApp: () =>
+    request<{
+      ok: boolean;
+      waba_id: string;
+      waba_subscribed: boolean;
+      error?: string;
+    }>('/api/v1/settings/channels/whatsapp/subscribe-app', {
+      method: 'POST',
+    }),
+
+  registerWhatsAppMetaPhone: (pin: string) =>
+    request<{
+      ok: boolean;
+      phone_number_id: string;
+      phone_registered: boolean;
+      error?: string;
+    }>('/api/v1/settings/channels/whatsapp/register-phone', {
+      method: 'POST',
+      body: { pin },
     }),
 
   testSendWhatsAppMeta: (payload: {

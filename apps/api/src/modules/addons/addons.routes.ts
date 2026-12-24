@@ -9,6 +9,7 @@ import {
   resolveSecretKeyMaterial,
 } from '../../lib/crypto';
 import { createId, sha256Hex } from '../../lib/ids';
+import { META_API_VERSION } from '../../lib/meta-constants';
 import {
   dispatchMetaCapiEvent,
   GrowthMetaIntegrationRow,
@@ -45,6 +46,7 @@ const patchMetaConfigSchema = z.object({
 const testCapiSchema = z.object({
   value: z.number().nonnegative().default(99),
   test_event_code: z.string().max(60).nullable().optional(),
+  ctwa_clid: z.string().max(400).nullable().optional(),
 });
 
 const syncAdsSchema = z.object({
@@ -597,9 +599,16 @@ addonsRoutes.get(
 
     const [eventsRes, byChannelRes, metaRow] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT * FROM growth_capi_events
-         WHERE tenant_id = ?
-         ORDER BY event_time DESC
+        `SELECT gce.*,
+                gac.ad_name AS ctwa_ad_name,
+                gac.campaign_name AS ctwa_campaign_name
+         FROM growth_capi_events gce
+         LEFT JOIN growth_ad_creatives gac
+           ON gac.tenant_id = gce.tenant_id
+          AND gac.external_ad_id = gce.ctwa_ad_id
+          AND gce.ctwa_ad_id IS NOT NULL
+         WHERE gce.tenant_id = ?
+         ORDER BY gce.event_time DESC
          LIMIT 30`
       )
         .bind(tenantId)
@@ -649,6 +658,19 @@ addonsRoutes.get(
     const failedMetaCount = events.filter(
       (e) => e.meta_delivery_status === 'failed'
     ).length;
+    const ctwaAttributedCount = events.filter(
+      (e) => e.action_source === 'business_messaging'
+    ).length;
+    const ctwaPurchaseValue =
+      Math.round(
+        events
+          .filter(
+            (e) =>
+              e.action_source === 'business_messaging' &&
+              e.event_name === 'Purchase'
+          )
+          .reduce((s, e) => s + Number(e.value ?? 0), 0) * 100
+      ) / 100;
     const purchaseValue =
       Math.round(
         events
@@ -661,6 +683,7 @@ addonsRoutes.get(
       meta_capi: {
         connected: Boolean(metaRow?.capi_enabled === 1 && metaRow?.pixel_id),
         pixel_id: metaRow?.pixel_id ?? null,
+        meta_api_version: META_API_VERSION,
         last_sent_at: metaRow?.last_capi_sent_at ?? null,
         last_error: metaRow?.last_capi_error ?? null,
       },
@@ -670,6 +693,8 @@ addonsRoutes.get(
         deduplicated_count: deduplicatedCount,
         sent_to_meta_count: sentToMetaCount,
         failed_meta_count: failedMetaCount,
+        ctwa_attributed_count: ctwaAttributedCount,
+        ctwa_purchase_value: ctwaPurchaseValue,
         purchase_value: purchaseValue,
       },
       by_channel: byChannelRes.results,
@@ -687,7 +712,7 @@ addonsRoutes.post(
     const tenantId = c.get('tenantId');
     const id = c.req.param('id');
 
-    const [ev, metaCfg, tenantRow] = await Promise.all([
+    const [ev, metaCfg, tenantRow, waChannelRow] = await Promise.all([
       c.env.DB.prepare(
         `SELECT * FROM growth_capi_events WHERE id = ? AND tenant_id = ?`
       )
@@ -701,6 +726,11 @@ addonsRoutes.post(
       c.env.DB.prepare(`SELECT currency FROM tenants WHERE id = ?`)
         .bind(tenantId)
         .first<{ currency: string }>(),
+      c.env.DB.prepare(
+        `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+      )
+        .bind(tenantId)
+        .first<{ config_json: string }>(),
     ]);
 
     if (!ev) {
@@ -732,6 +762,17 @@ addonsRoutes.post(
       rawPayload = {};
     }
 
+    let wabaId: string | null = null;
+    if (waChannelRow?.config_json) {
+      try {
+        wabaId =
+          (JSON.parse(waChannelRow.config_json) as { waba_id?: string }).waba_id?.trim() ||
+          null;
+      } catch {
+        wabaId = null;
+      }
+    }
+
     const metaRes = await dispatchMetaCapiEvent({
       pixelId: metaCfg.pixel_id,
       accessToken: token,
@@ -744,7 +785,9 @@ addonsRoutes.post(
       eventId: String(ev.event_id),
       eventTimeIso: String(ev.event_time),
       value: Number(ev.value ?? 0),
-      currency: tenantRow?.currency || 'USD',
+      currency: tenantRow?.currency || 'PEN',
+      ctwaClid: typeof ev.ctwa_clid === 'string' ? ev.ctwa_clid : null,
+      whatsappBusinessAccountId: wabaId,
       emailHash:
         typeof rawPayload.email_hash === 'string' ? rawPayload.email_hash : null,
       phoneHash:
@@ -803,14 +846,34 @@ addonsRoutes.get(
   requireGrowthAccess(),
   async (c) => {
     const tenantId = c.get('tenantId');
-    const row = await c.env.DB.prepare(
-      `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
-    )
-      .bind(tenantId)
-      .first<GrowthMetaIntegrationRow>();
+    const [row, waChannelRow] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .first<GrowthMetaIntegrationRow>(),
+      c.env.DB.prepare(
+        `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+      )
+        .bind(tenantId)
+        .first<{ config_json: string }>(),
+    ]);
+
+    let wabaId: string | null = null;
+    if (waChannelRow?.config_json) {
+      try {
+        wabaId =
+          (JSON.parse(waChannelRow.config_json) as { waba_id?: string }).waba_id?.trim() ||
+          null;
+      } catch {
+        wabaId = null;
+      }
+    }
 
     return c.json({
       config: {
+        meta_api_version: META_API_VERSION,
+        whatsapp_waba_id: wabaId,
         pixel_id: row?.pixel_id ?? '',
         has_capi_token: Boolean(row?.capi_access_token_enc),
         capi_test_event_code: row?.capi_test_event_code ?? '',
@@ -1000,9 +1063,14 @@ addonsRoutes.post(
     const body = await c.req.json().catch(() => ({}));
     const parsed = testCapiSchema.safeParse(body ?? {});
     const val = parsed.success ? parsed.data.value : 99;
-    const overrideTestCode = parsed.success ? parsed.data.test_event_code : undefined;
+    const overrideTestCode = parsed.success
+      ? parsed.data.test_event_code
+      : undefined;
+    const testCtwaClid = parsed.success
+      ? parsed.data.ctwa_clid?.trim() || null
+      : null;
 
-    const [cfg, tenantRow] = await Promise.all([
+    const [cfg, tenantRow, waChannelRow] = await Promise.all([
       c.env.DB.prepare(
         `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
       )
@@ -1011,11 +1079,32 @@ addonsRoutes.post(
       c.env.DB.prepare(`SELECT currency FROM tenants WHERE id = ?`)
         .bind(tenantId)
         .first<{ currency: string }>(),
+      c.env.DB.prepare(
+        `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+      )
+        .bind(tenantId)
+        .first<{ config_json: string }>(),
     ]);
 
     if (!cfg?.pixel_id || !cfg.capi_access_token_enc) {
       return c.json(
         { error: 'Primero verifica y guarda tu Pixel ID y Token de Meta CAPI.' },
+        400
+      );
+    }
+
+    // Seguridad de píxel: nunca permitir compra de prueba sin Test Event Code para no ensuciar campañas reales
+    const effectiveTestCode =
+      (overrideTestCode !== undefined
+        ? overrideTestCode
+        : cfg.capi_test_event_code
+      )?.trim() || '';
+    if (!effectiveTestCode) {
+      return c.json(
+        {
+          error:
+            'Ingresa un Test Event Code de Meta Events Manager antes de enviar una compra de prueba para no ensuciar tu píxel real.',
+        },
         400
       );
     }
@@ -1029,21 +1118,31 @@ addonsRoutes.post(
       return c.json({ error: 'Token CAPI no descifrable.' }, 400);
     }
 
+    let wabaId: string | null = null;
+    if (waChannelRow?.config_json) {
+      try {
+        wabaId =
+          (JSON.parse(waChannelRow.config_json) as { waba_id?: string }).waba_id?.trim() ||
+          null;
+      } catch {
+        wabaId = null;
+      }
+    }
+
     const eventId = `test_capi_${createId('gce')}`;
     const eventTime = new Date().toISOString();
     const emailHash = await sha256Hex(user.email.trim().toLowerCase());
     const metaRes = await dispatchMetaCapiEvent({
       pixelId: cfg.pixel_id,
       accessToken: token,
-      testEventCode:
-        overrideTestCode !== undefined
-          ? overrideTestCode
-          : cfg.capi_test_event_code,
+      testEventCode: effectiveTestCode,
       eventName: 'Purchase',
       eventId,
       eventTimeIso: eventTime,
       value: val,
-      currency: tenantRow?.currency || 'USD',
+      currency: tenantRow?.currency || 'PEN',
+      ctwaClid: testCtwaClid,
+      whatsappBusinessAccountId: wabaId,
       emailHash,
       orderId: eventId,
       contentName: 'Prueba EntonGrowth Meta CAPI',
@@ -1054,8 +1153,8 @@ addonsRoutes.post(
         `INSERT INTO growth_capi_events (
            id, tenant_id, event_id, event_name, channel, source, deduplicated,
            emq_score, value, event_time, raw_payload_json, meta_delivery_status,
-           meta_fbtrace_id, meta_error, dispatched_at
-         ) VALUES (?, ?, ?, 'Purchase', 'META', 'CAPI_ONLY', 1, 8.6, ?, ?, ?, ?, ?, ?, datetime('now'))`
+           meta_fbtrace_id, meta_error, dispatched_at, action_source, messaging_channel, ctwa_clid
+         ) VALUES (?, ?, ?, 'Purchase', 'META', 'CAPI_ONLY', 1, 8.5, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)`
       ).bind(
         createId('gce'),
         tenantId,
@@ -1065,7 +1164,10 @@ addonsRoutes.post(
         JSON.stringify({ test: true, email_hash: emailHash }),
         metaRes.ok ? 'sent' : 'failed',
         metaRes.fbtrace_id ?? null,
-        metaRes.error ?? null
+        metaRes.error ?? null,
+        metaRes.action_source ?? (testCtwaClid ? 'business_messaging' : 'system_generated'),
+        metaRes.messaging_channel ?? (testCtwaClid ? 'whatsapp' : null),
+        testCtwaClid
       ),
       c.env.DB.prepare(
         `UPDATE growth_meta_integrations
@@ -1086,6 +1188,7 @@ addonsRoutes.post(
     return c.json({
       ok: true,
       event_id: eventId,
+      action_source: metaRes.action_source ?? 'system_generated',
       fbtrace_id: metaRes.fbtrace_id ?? null,
       events_received: metaRes.events_received ?? 1,
     });

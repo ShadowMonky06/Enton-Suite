@@ -1,13 +1,15 @@
 /**
- * Integración oficial Meta Conversions API (CAPI) + Meta Marketing API (Ads Insights)
- * Graph API v21.0 — 100% nativa en Cloudflare Workers + D1 con tokens cifrados AES-256-GCM.
+ * Integración oficial Meta Conversions API (CAPI Business Messaging + CRM) +
+ * Meta Marketing API (Ads Insights) — Graph API v27.0 — 100% nativa en
+ * Cloudflare Workers + D1 con tokens cifrados AES-256-GCM.
  */
 
 import { decryptSecret, resolveSecretKeyMaterial } from './crypto';
 import { createId } from './ids';
 import { apiLogger } from './logger';
+import { META_GRAPH_BASE } from './meta-constants';
 
-export const META_GROWTH_GRAPH_BASE = 'https://graph.facebook.com/v21.0';
+export const META_GROWTH_GRAPH_BASE = META_GRAPH_BASE;
 
 export interface GrowthMetaIntegrationRow {
   tenant_id: string;
@@ -29,6 +31,8 @@ export interface GrowthMetaIntegrationRow {
 
 export interface MetaCapiDispatchResult {
   ok: boolean;
+  action_source?: 'business_messaging' | 'system_generated';
+  messaging_channel?: 'whatsapp' | null;
   events_received?: number;
   fbtrace_id?: string | null;
   error?: string | null;
@@ -108,6 +112,11 @@ export async function verifyMetaPixelConnection(params: {
 
 /**
  * Envía un evento real a Meta Conversions API (`POST /{pixel_id}/events`).
+ * - Cuando existe `ctwaClid` (lead de anuncio Click-to-WhatsApp), envía con
+ *   `action_source: "business_messaging"` y `messaging_channel: "whatsapp"`
+ *   pasando `ctwa_clid` y `whatsapp_business_account_id` SIN hashear, para que
+ *   Meta atribuya la venta al anuncio exacto y optimice el costo por compra.
+ * - Cuando no existe `ctwaClid`, usa `action_source: "system_generated"` con PII hasheada.
  */
 export async function dispatchMetaCapiEvent(params: {
   pixelId: string;
@@ -118,6 +127,8 @@ export async function dispatchMetaCapiEvent(params: {
   eventTimeIso?: string | null;
   value: number;
   currency: string;
+  ctwaClid?: string | null;
+  whatsappBusinessAccountId?: string | null;
   emailHash?: string | null;
   phoneHash?: string | null;
   externalIdHash?: string | null;
@@ -134,30 +145,50 @@ export async function dispatchMetaCapiEvent(params: {
     };
   }
 
+  const rawCtwaClid = params.ctwaClid?.trim() || null;
+  const rawWabaId = params.whatsappBusinessAccountId?.trim() || null;
+  const isBusinessMessaging = Boolean(rawCtwaClid);
+  const actionSource: 'business_messaging' | 'system_generated' = isBusinessMessaging
+    ? 'business_messaging'
+    : 'system_generated';
+  const messagingChannel: 'whatsapp' | null = isBusinessMessaging
+    ? 'whatsapp'
+    : null;
+
   const userData: Record<string, unknown> = {};
+  if (rawCtwaClid) {
+    // Regla oficial Meta Business Messaging: ctwa_clid y WABA ID van en texto plano (SIN SHA-256)
+    userData.ctwa_clid = rawCtwaClid;
+    if (rawWabaId) {
+      userData.whatsapp_business_account_id = rawWabaId;
+    }
+  }
   if (params.emailHash) userData.em = [params.emailHash];
   if (params.phoneHash) userData.ph = [params.phoneHash];
   if (params.externalIdHash) userData.external_id = [params.externalIdHash];
 
   const customData: Record<string, unknown> = {
-    currency: (params.currency || 'USD').toUpperCase(),
+    currency: (params.currency || 'PEN').toUpperCase(),
     value: Math.round((Number(params.value) || 0) * 100) / 100,
   };
   if (params.orderId) customData.order_id = params.orderId;
   if (params.contentName) customData.content_name = params.contentName;
   if (params.utmCampaign) customData.utm_campaign = params.utmCampaign;
 
+  const eventObj: Record<string, unknown> = {
+    event_name: params.eventName,
+    event_time: parseIsoToUnixSeconds(params.eventTimeIso),
+    event_id: params.eventId,
+    action_source: actionSource,
+    user_data: userData,
+    custom_data: customData,
+  };
+  if (messagingChannel) {
+    eventObj.messaging_channel = messagingChannel;
+  }
+
   const bodyObj: Record<string, unknown> = {
-    data: [
-      {
-        event_name: params.eventName,
-        event_time: parseIsoToUnixSeconds(params.eventTimeIso),
-        event_id: params.eventId,
-        action_source: 'system_generated',
-        user_data: userData,
-        custom_data: customData,
-      },
-    ],
+    data: [eventObj],
   };
 
   if (params.testEventCode?.trim()) {
@@ -185,6 +216,8 @@ export async function dispatchMetaCapiEvent(params: {
     if (!res.ok) {
       return {
         ok: false,
+        action_source: actionSource,
+        messaging_channel: messagingChannel,
         fbtrace_id: json.fbtrace_id ?? null,
         error:
           json.error?.error_user_msg ||
@@ -195,6 +228,8 @@ export async function dispatchMetaCapiEvent(params: {
 
     return {
       ok: true,
+      action_source: actionSource,
+      messaging_channel: messagingChannel,
       events_received: Number(json.events_received ?? 1),
       fbtrace_id: json.fbtrace_id ?? null,
       error: null,
@@ -202,6 +237,8 @@ export async function dispatchMetaCapiEvent(params: {
   } catch {
     return {
       ok: false,
+      action_source: actionSource,
+      messaging_channel: messagingChannel,
       error: 'Error de red enviando evento a Meta Conversions API.',
     };
   }

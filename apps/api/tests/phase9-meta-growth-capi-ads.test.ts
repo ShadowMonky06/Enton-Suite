@@ -50,7 +50,7 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
             ? input.toString()
             : input.url;
 
-      if (url.includes('graph.facebook.com/v21.0/998877665544332?fields=id,name')) {
+      if (url.includes('graph.facebook.com/v27.0/998877665544332?fields=id,name')) {
         return new Response(
           JSON.stringify({
             id: '998877665544332',
@@ -60,7 +60,7 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
         );
       }
 
-      if (url.includes('graph.facebook.com/v21.0/998877665544332/events')) {
+      if (url.includes('graph.facebook.com/v27.0/998877665544332/events')) {
         const headers = new Headers(init?.headers);
         const body = JSON.parse(String(init?.body || '{}')) as Record<
           string,
@@ -295,6 +295,44 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
     expect(testCapiJson.ok).toBe(true);
     expect(testCapiJson.fbtrace_id).toBe('FbTrace_2');
 
+    // 3B. Si no hay Test Event Code (ni guardado ni enviado), test-capi debe bloquearse (400) para no ensuciar el píxel real
+    await app.fetch(
+      new Request('http://localhost/api/v1/addons/growth/meta-config', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ capi_test_event_code: '' }),
+      }),
+      env
+    );
+    const blockedTestCapi = await app.fetch(
+      new Request('http://localhost/api/v1/addons/growth/meta-config/test-capi', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ value: 150 }),
+      }),
+      env
+    );
+    expect(blockedTestCapi.status).toBe(400);
+
+    // Restaurar test code para el resto de la prueba
+    await app.fetch(
+      new Request('http://localhost/api/v1/addons/growth/meta-config', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ capi_test_event_code: 'TEST55110' }),
+      }),
+      env
+    );
+
     // 4. Simular error de Meta al ganar un segundo negocio y recuperar con POST /capi/:id/retry
     failNextCapi = true;
     const deal2Res = await app.fetch(
@@ -385,7 +423,7 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
             : input.url;
 
       if (
-        url.includes('graph.facebook.com/v21.0/act_7700112233?fields=id,name,currency')
+        url.includes('graph.facebook.com/v27.0/act_7700112233?fields=id,name,currency')
       ) {
         return new Response(
           JSON.stringify({
@@ -398,7 +436,7 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
         );
       }
 
-      if (url.includes('graph.facebook.com/v21.0/act_7700112233/insights')) {
+      if (url.includes('graph.facebook.com/v27.0/act_7700112233/insights')) {
         return new Response(
           JSON.stringify({
             data: [
@@ -580,5 +618,232 @@ describe('Fase 9: EntonGrowth Meta Conversions API (CAPI) + Meta Ads Insights + 
       )
       .first<{ cnt: number }>();
     expect(recCounts?.cnt).toBe(2);
+  });
+
+  it('captura ctwa_clid y source_id en el primer mensaje de WhatsApp y envía Purchase como business_messaging (canal whatsapp) en PEN atribuido al anuncio', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+    const token = await loginAs(db, 'daniela@lumiaskincare.com');
+
+    // Configurar WABA ID en el canal de WhatsApp del tenant
+    await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/WHATSAPP', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          config: { waba_id: '109482710055210' },
+        }),
+      }),
+      env
+    );
+
+    // Insertar un creativo sincronizado con external_ad_id = 'ad_ctwa_verano_01' para validar el cruce con la venta
+    await db
+      .prepare(
+        `INSERT INTO growth_ad_creatives (
+           id, tenant_id, external_ad_id, ad_name, campaign_name, channel,
+           creative_format, angle, tag, spend, impressions, clicks, hook_rate_pct,
+           purchases, attributed_revenue, notes
+         ) VALUES ('gad_ctwa_1', 'ten_lumia_b2c', 'ad_ctwa_verano_01', 'Reel Serum Verano · S/ 149', 'CTWA Ventas Lima', 'META', 'Video Meta Ads', 'Meta Ads Sync', 'scale', 180, 12000, 400, 35, 6, 894, '')`
+      )
+      .run();
+
+    const capiBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes('graph.facebook.com/v27.0/554433221100998?fields=id,name')) {
+        return new Response(
+          JSON.stringify({ id: '554433221100998', name: 'Dataset WhatsApp Lumia' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('graph.facebook.com/v27.0/554433221100998/events')) {
+        capiBodies.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(
+          JSON.stringify({ events_received: 1, fbtrace_id: 'CtwaTrace_01' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    // 1. Activar Meta CAPI
+    const verifyRes = await app.fetch(
+      new Request('http://localhost/api/v1/addons/growth/meta-config/verify-capi', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          pixel_id: '554433221100998',
+          access_token: 'EAA_CTWA_TOKEN_SECRET',
+        }),
+      }),
+      env
+    );
+    expect(verifyRes.status).toBe(200);
+
+    // 2. Llega primer mensaje por WhatsApp desde anuncio Click-to-WhatsApp con referral.ctwa_clid + source_id
+    const ctwaClidRaw = 'ARAkLkA8_CTWA_RAW_UNHASHED_CLICK_ID_9911';
+    const webhookRes = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entry: [
+            {
+              changes: [
+                {
+                  value: {
+                    contacts: [{ profile: { name: 'Lucía Paredes' }, wa_id: '51944556677' }],
+                    messages: [
+                      {
+                        id: 'wamid.ctwa.first.001',
+                        from: '51944556677',
+                        type: 'text',
+                        text: { body: 'Hola! Vi el anuncio del Serum de Verano S/ 149' },
+                        referral: {
+                          source_url: 'https://fb.me/ad_verano',
+                          source_type: 'ad',
+                          source_id: 'ad_ctwa_verano_01',
+                          headline: 'Serum Verano · Envío gratis Lima',
+                          body: 'Escríbenos por WhatsApp',
+                          ctwa_clid: ctwaClidRaw,
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(webhookRes.status).toBe(200);
+
+    // Confirmar que el contacto guardó ctwa_clid SIN hashear, ctwa_ad_id y source = 'META'
+    const contactRow = await db
+      .prepare(
+        `SELECT id, source, ctwa_clid, ctwa_ad_id, ctwa_headline FROM contacts
+         WHERE tenant_id = 'ten_lumia_b2c' AND phone = '+51944556677'`
+      )
+      .first<{
+        id: string;
+        source: string;
+        ctwa_clid: string;
+        ctwa_ad_id: string;
+        ctwa_headline: string;
+      }>();
+    expect(contactRow?.source).toBe('META');
+    expect(contactRow?.ctwa_clid).toBe(ctwaClidRaw);
+    expect(contactRow?.ctwa_ad_id).toBe('ad_ctwa_verano_01');
+    expect(contactRow?.ctwa_headline).toBe('Serum Verano · Envío gratis Lima');
+
+    // 3. Crear negocio en PEN y moverlo a Ganado
+    const pipRes = await app.fetch(
+      new Request('http://localhost/api/v1/pipelines', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    const pipJson = (await pipRes.json()) as {
+      pipelines: Array<{
+        id: string;
+        stages: Array<{ id: string; stage_type: string }>;
+      }>;
+    };
+    const openStage = pipJson.pipelines[0].stages.find((s) => s.stage_type === 'open')!;
+    const wonStage = pipJson.pipelines[0].stages.find((s) => s.stage_type === 'won')!;
+
+    const dealRes = await app.fetch(
+      new Request('http://localhost/api/v1/deals', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Serum Verano CTWA',
+          pipeline_id: pipJson.pipelines[0].id,
+          stage_id: openStage.id,
+          primary_contact_id: contactRow!.id,
+          amount_cents: 14900,
+          currency: 'PEN',
+          source: 'META',
+        }),
+      }),
+      env
+    );
+    const { deal } = (await dealRes.json()) as { deal: { id: string } };
+
+    const moveRes = await app.fetch(
+      new Request(`http://localhost/api/v1/deals/${deal.id}/move`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ stage_id: wonStage.id, position: 0 }),
+      }),
+      env
+    );
+    expect(moveRes.status).toBe(200);
+    expect(capiBodies.length).toBe(1);
+
+    // Validar payload exacto Business Messaging WhatsApp enviado a Meta v27.0
+    const ev = (capiBodies[0].data as Array<Record<string, unknown>>)[0];
+    expect(ev.event_name).toBe('Purchase');
+    expect(ev.action_source).toBe('business_messaging');
+    expect(ev.messaging_channel).toBe('whatsapp');
+    const userData = ev.user_data as Record<string, unknown>;
+    expect(userData.ctwa_clid).toBe(ctwaClidRaw);
+    expect(userData.whatsapp_business_account_id).toBe('109482710055210');
+    const customData = ev.custom_data as Record<string, unknown>;
+    expect(customData.currency).toBe('PEN');
+    expect(customData.value).toBe(149);
+
+    // 4. Confirmar que GET /growth/capi cruza la venta con el nombre exacto del anuncio
+    const capiRes = await app.fetch(
+      new Request('http://localhost/api/v1/addons/growth/capi', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    const capiJson = (await capiRes.json()) as {
+      meta_capi: { meta_api_version: string };
+      summary: { ctwa_attributed_count: number; ctwa_purchase_value: number };
+      recent_events: Array<{
+        event_id: string;
+        action_source: string;
+        messaging_channel: string | null;
+        ctwa_ad_id: string | null;
+        ctwa_ad_name: string | null;
+        ctwa_campaign_name: string | null;
+      }>;
+    };
+    expect(capiJson.meta_capi.meta_api_version).toBe('v27.0');
+    expect(capiJson.summary.ctwa_attributed_count).toBe(1);
+    expect(capiJson.summary.ctwa_purchase_value).toBe(149);
+    const matched = capiJson.recent_events.find(
+      (e) => e.event_id === `crm_deal_${deal.id}`
+    );
+    expect(matched?.action_source).toBe('business_messaging');
+    expect(matched?.messaging_channel).toBe('whatsapp');
+    expect(matched?.ctwa_ad_id).toBe('ad_ctwa_verano_01');
+    expect(matched?.ctwa_ad_name).toBe('Reel Serum Verano · S/ 149');
+    expect(matched?.ctwa_campaign_name).toBe('CTWA Ventas Lima');
   });
 });

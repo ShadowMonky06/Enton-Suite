@@ -1,10 +1,12 @@
 /**
- * Cliente oficial Meta WhatsApp Cloud API (Graph API v21.0)
+ * Cliente oficial Meta WhatsApp Cloud API (Graph API v27.0)
  * - Verificación de firma de webhook X-Hub-Signature-256 (HMAC-SHA256 tiempo constante)
  * - Verificación en vivo de Phone Number ID + Access Token (nombre verificado, calidad)
+ * - Suscripción de la App al WABA (POST /{waba_id}/subscribed_apps)
+ * - Registro del número en Cloud API con PIN de 6 dígitos (POST /{phone_number_id}/register)
  * - Sincronización de plantillas aprobadas del WABA
- * - Despacho de mensajes de texto y plantillas aprobadas (con parámetros {{1}}, {{2}}...)
- * - Acuse de lectura automático (mark as read)
+ * - Despacho de mensajes de texto, adjuntos y plantillas aprobadas
+ * - Captura de atribución Click-to-WhatsApp (`referral.ctwa_clid`, `source_id`)
  * - Cálculo exacto de ventana de atención al cliente de 24 horas de Meta
  */
 
@@ -13,9 +15,10 @@ import {
   signHmacSha256Hex,
   timingSafeEqualStrings,
 } from './ids';
+import { META_API_VERSION, META_GRAPH_BASE } from './meta-constants';
 
-export const META_GRAPH_VERSION = 'v21.0';
-export const META_GRAPH_BASE = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
+export const META_GRAPH_VERSION = META_API_VERSION;
+export { META_GRAPH_BASE };
 export const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export interface WhatsAppWindowState {
@@ -188,6 +191,168 @@ export async function verifyMetaWhatsAppConnection(params: {
     return {
       ok: false,
       error: 'No se pudo conectar con graph.facebook.com. Revisa conectividad.',
+    };
+  }
+}
+
+/**
+ * Consulta si la App ya está suscrita al WABA (`GET /{waba_id}/subscribed_apps`).
+ */
+export async function checkMetaWabaSubscription(params: {
+  wabaId: string;
+  accessToken: string;
+}): Promise<{ ok: boolean; subscribed: boolean; apps_count: number; error?: string }> {
+  const wabaId = params.wabaId.trim();
+  const token = params.accessToken.trim();
+  if (!wabaId || !token) {
+    return {
+      ok: false,
+      subscribed: false,
+      apps_count: 0,
+      error: 'Falta WABA ID o Access Token para verificar suscripción.',
+    };
+  }
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(wabaId)}/subscribed_apps`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      data?: Array<Record<string, unknown>>;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      return {
+        ok: false,
+        subscribed: false,
+        apps_count: 0,
+        error: json.error?.message || `Error consultando subscribed_apps (HTTP ${res.status}).`,
+      };
+    }
+    const count = Array.isArray(json.data) ? json.data.length : 0;
+    return { ok: true, subscribed: count > 0, apps_count: count };
+  } catch {
+    return {
+      ok: false,
+      subscribed: false,
+      apps_count: 0,
+      error: 'Error de red consultando suscripción de la app al WABA.',
+    };
+  }
+}
+
+/**
+ * Suscribe la App al WABA (`POST /{waba_id}/subscribed_apps`).
+ * Paso obligatorio en Meta para que los webhooks de mensajes entrantes lleguen al CRM.
+ */
+export async function subscribeMetaWabaApp(params: {
+  wabaId: string;
+  accessToken: string;
+}): Promise<{ ok: boolean; error?: string; error_code?: number }> {
+  const wabaId = params.wabaId.trim();
+  const token = params.accessToken.trim();
+  if (!wabaId || !token) {
+    return {
+      ok: false,
+      error: 'Ingresa tu WABA ID y Access Token permanente para suscribir la app.',
+    };
+  }
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(wabaId)}/subscribed_apps`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string; code?: number };
+    };
+    if (!res.ok || json.success === false) {
+      return {
+        ok: false,
+        error:
+          json.error?.message ||
+          `Meta rechazó la suscripción al WABA (HTTP ${res.status}).`,
+        error_code: json.error?.code,
+      };
+    }
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: 'Error de red suscribiendo la App al WABA en Meta.',
+    };
+  }
+}
+
+/**
+ * Registra el número en WhatsApp Cloud API con su PIN de 6 dígitos (`POST /{phone_number_id}/register`).
+ * El PIN nunca se almacena ni registra en logs.
+ */
+export async function registerMetaPhoneNumber(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  pin: string;
+}): Promise<{ ok: boolean; error?: string; error_code?: number }> {
+  const phoneId = params.phoneNumberId.trim();
+  const token = params.accessToken.trim();
+  const pin = params.pin.trim();
+  if (!phoneId || !token) {
+    return {
+      ok: false,
+      error: 'Configura Phone Number ID y Access Token antes de registrar el número.',
+    };
+  }
+  if (!/^\d{6}$/.test(pin)) {
+    return {
+      ok: false,
+      error: 'El PIN de verificación en dos pasos debe tener exactamente 6 dígitos numéricos.',
+    };
+  }
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(phoneId)}/register`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          pin,
+        }),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string; code?: number; error_user_msg?: string };
+    };
+    if (!res.ok || json.success === false) {
+      const code = json.error?.code;
+      const friendly =
+        code === 133005
+          ? 'El PIN de 6 dígitos no coincide con el PIN de verificación en dos pasos ya configurado en Meta (código 133005).'
+          : code === 133016
+            ? 'Demasiados intentos recientes de registro en Meta (código 133016). Espera unos minutos e intenta otra vez.'
+            : json.error?.error_user_msg ||
+              json.error?.message ||
+              `Meta rechazó el registro del número (HTTP ${res.status}).`;
+      return { ok: false, error: friendly, error_code: code };
+    }
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: 'Error de red registrando el número en Meta Cloud API.',
     };
   }
 }
@@ -457,11 +622,22 @@ export async function markMetaWhatsAppMessageRead(params: {
   }
 }
 
+export interface MetaInboundReferral {
+  source_url?: string;
+  source_type?: string;
+  source_id?: string;
+  headline?: string;
+  body?: string;
+  ctwa_clid?: string;
+  media_type?: string;
+}
+
 export interface MetaRawInboundMessage {
   id?: string;
   from?: string;
   type?: string;
   timestamp?: string;
+  referral?: MetaInboundReferral;
   text?: { body?: string };
   button?: { text?: string; payload?: string };
   interactive?: {
@@ -491,6 +667,17 @@ export function parseMetaInboundMessage(msg: MetaRawInboundMessage): {
   const baseMeta: Record<string, unknown> = {
     provider: 'WHATSAPP_CLOUD',
     wa_type: type,
+    ...(msg.referral
+      ? {
+          referral: {
+            ctwa_clid: msg.referral.ctwa_clid ?? null,
+            source_id: msg.referral.source_id ?? null,
+            source_type: msg.referral.source_type ?? null,
+            headline: msg.referral.headline ?? null,
+            source_url: msg.referral.source_url ?? null,
+          },
+        }
+      : {}),
   };
 
   if (type === 'text' && msg.text?.body?.trim()) {

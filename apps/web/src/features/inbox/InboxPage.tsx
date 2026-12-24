@@ -1351,6 +1351,24 @@ export const InboxPage: React.FC = () => {
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       Origen: {SOURCE_LABELS[detail.crm_context.contact.source]}
                     </p>
+                    {(detail.crm_context.contact.ctwa_clid ||
+                      detail.crm_context.contact.ctwa_ad_id) && (
+                      <div className="mt-1.5 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-300 space-y-0.5">
+                        <p className="font-semibold">
+                          Anuncio Meta WhatsApp (CTWA)
+                        </p>
+                        {detail.crm_context.contact.ctwa_headline && (
+                          <p className="text-emerald-200/90 truncate">
+                            {detail.crm_context.contact.ctwa_headline}
+                          </p>
+                        )}
+                        {detail.crm_context.contact.ctwa_ad_id && (
+                          <p className="font-mono text-[9px] text-emerald-300/80">
+                            Ad ID: {detail.crm_context.contact.ctwa_ad_id}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <select
                     value={detail.crm_context.contact.lifecycle_stage}

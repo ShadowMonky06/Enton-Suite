@@ -218,6 +218,8 @@ export const MetaGrowthConfigPanel: React.FC<MetaGrowthConfigPanelProps> = ({
 
   const capiConnected = Boolean(cfg?.capi_enabled && cfg?.pixel_id && cfg?.has_capi_token);
   const adsConnected = Boolean(cfg?.ad_account_id && cfg?.has_ads_token);
+  const hasTestCode = Boolean(testEventCode.trim());
+  const apiVer = cfg?.meta_api_version || 'v27.0';
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -228,7 +230,7 @@ export const MetaGrowthConfigPanel: React.FC<MetaGrowthConfigPanelProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <Activity className="h-4 w-4 text-indigo-400" aria-hidden="true" />
               <h2 className="text-sm font-semibold text-slate-100">
-                Meta Conversions API (CAPI Server-Side)
+                Meta Conversions API · Business Messaging ({apiVer})
               </h2>
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
@@ -254,10 +256,22 @@ export const MetaGrowthConfigPanel: React.FC<MetaGrowthConfigPanelProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-400">
-              Cada negocio marcado como <strong>Ganado</strong> dispara un evento{' '}
-              <code className="text-indigo-300">Purchase</code> hacia Meta con email/teléfono hasheados en SHA-256 y deduplicación por{' '}
-              <code className="text-indigo-300">event_id</code>.
+              Al mover un negocio a <strong>Ganado</strong>, si el lead llegó por anuncio Click-to-WhatsApp enviamos el{' '}
+              <code className="text-emerald-300">Purchase</code> como{' '}
+              <code className="text-indigo-300">business_messaging</code> (canal{' '}
+              <code className="text-indigo-300">whatsapp</code>) con su{' '}
+              <code className="text-emerald-300">ctwa_clid</code> sin hashear para que Meta atribuya la venta al anuncio exacto y baje tu CPA.
             </p>
+            <div className="pt-1 flex items-center gap-2 flex-wrap">
+              <StatusBadge
+                label={
+                  cfg?.whatsapp_waba_id
+                    ? `WhatsApp CTWA listo · WABA ${cfg.whatsapp_waba_id}`
+                    : 'Falta WABA ID en Configuración → Canales'
+                }
+                variant={cfg?.whatsapp_waba_id ? 'emerald' : 'amber'}
+              />
+            </div>
           </div>
 
           {canManage && cfg?.pixel_id && cfg.has_capi_token && (
@@ -356,28 +370,42 @@ export const MetaGrowthConfigPanel: React.FC<MetaGrowthConfigPanelProps> = ({
             </button>
 
             {cfg?.pixel_id && cfg.has_capi_token && (
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  min={1}
-                  step="1"
-                  disabled={!canManage}
-                  value={testValue}
-                  onChange={(e) => setTestValue(e.target.value)}
-                  aria-label="Valor de prueba Purchase"
-                  className="w-20 px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
-                />
-                <button
-                  type="button"
-                  disabled={!canManage || testCapiMutation.isPending}
-                  onClick={() => testCapiMutation.mutate()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-indigo-500/40 hover:bg-indigo-500/10 disabled:opacity-50 text-xs font-medium text-indigo-300 transition-colors"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  {testCapiMutation.isPending
-                    ? 'Enviando...'
-                    : `Enviar Purchase (${currency})`}
-                </button>
+              <div className="flex flex-col items-end gap-1">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    step="1"
+                    disabled={!canManage || !hasTestCode}
+                    value={testValue}
+                    onChange={(e) => setTestValue(e.target.value)}
+                    aria-label="Valor de prueba Purchase"
+                    className="w-20 px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums disabled:opacity-40"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      !canManage || !hasTestCode || testCapiMutation.isPending
+                    }
+                    title={
+                      !hasTestCode
+                        ? 'Ingresa un Test Event Code de Events Manager para habilitar la compra de prueba sin ensuciar el píxel real.'
+                        : 'Enviar evento Purchase de prueba a Events Manager'
+                    }
+                    onClick={() => testCapiMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-indigo-500/40 hover:bg-indigo-500/10 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-indigo-300 transition-colors"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {testCapiMutation.isPending
+                      ? 'Enviando...'
+                      : `Enviar Purchase de prueba (${currency})`}
+                  </button>
+                </div>
+                {!hasTestCode && (
+                  <p className="text-[10px] text-amber-300/90">
+                    Bloqueado sin Test Event Code para no ensuciar tu píxel real.
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -403,7 +431,7 @@ export const MetaGrowthConfigPanel: React.FC<MetaGrowthConfigPanelProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <BarChart3 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
               <h2 className="text-sm font-semibold text-slate-100">
-                Meta Marketing API (Ads + Cron Diario)
+                Meta Marketing API · Ads + Cron Diario ({apiVer})
               </h2>
               <StatusBadge
                 label={adsConnected ? 'Cuenta conectada' : 'Sin conectar'}

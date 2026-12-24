@@ -11,8 +11,12 @@ import { DEFAULT_LOST_REASONS } from '../../lib/defaults';
 import { createId, generateSecretToken, slugify } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import {
+  checkMetaWabaSubscription,
   fetchMetaWhatsAppTemplates,
+  META_GRAPH_VERSION,
+  registerMetaPhoneNumber,
   sendMetaWhatsAppMessage,
+  subscribeMetaWabaApp,
   verifyMetaWhatsAppConnection,
 } from '../../lib/whatsapp-meta';
 import {
@@ -58,6 +62,12 @@ const verifyWhatsAppSchema = z.object({
   access_token: z.string().optional(),
   app_secret: z.string().optional(),
   display_name: z.string().max(100).optional(),
+});
+
+const registerWhatsAppPhoneSchema = z.object({
+  pin: z
+    .string()
+    .regex(/^\d{6}$/, 'El PIN debe contener exactamente 6 dígitos numéricos.'),
 });
 
 const testWhatsAppSendSchema = z.object({
@@ -368,6 +378,10 @@ settingsRoutes.get('/channels', async (c) => {
       verified_name: parsedCfg.verified_name || null,
       display_phone_number: parsedCfg.display_phone_number || null,
       quality_rating: parsedCfg.quality_rating || null,
+      code_verification_status: parsedCfg.code_verification_status || null,
+      waba_subscribed: parsedCfg.waba_subscribed === 'true',
+      phone_registered: parsedCfg.phone_registered === 'true',
+      meta_api_version: META_GRAPH_VERSION,
       verified_at: parsedCfg.verified_at || null,
       last_webhook_at: parsedCfg.last_webhook_at || null,
       has_credentials: Boolean(
@@ -580,6 +594,8 @@ settingsRoutes.post(
       display_phone_number:
         check.display_phone_number || prevCfg.display_phone_number || '',
       quality_rating: check.quality_rating || prevCfg.quality_rating || '',
+      code_verification_status:
+        check.code_verification_status || prevCfg.code_verification_status || '',
       verified_at: new Date().toISOString(),
     };
 
@@ -590,6 +606,17 @@ settingsRoutes.post(
       nextCfg.app_secret = keyMaterial
         ? await encryptSecret(d.app_secret.trim(), keyMaterial)
         : d.app_secret.trim();
+    }
+
+    // Consultar automáticamente si la App ya está suscrita al WABA (subscribed_apps)
+    if (nextCfg.waba_id) {
+      const subCheck = await checkMetaWabaSubscription({
+        wabaId: nextCfg.waba_id,
+        accessToken: rawToken,
+      });
+      if (subCheck.ok) {
+        nextCfg.waba_subscribed = subCheck.subscribed ? 'true' : 'false';
+      }
     }
 
     const displayName =
@@ -643,7 +670,172 @@ settingsRoutes.post(
       display_phone_number: check.display_phone_number ?? null,
       verified_name: check.verified_name ?? null,
       quality_rating: check.quality_rating ?? null,
+      code_verification_status: check.code_verification_status ?? null,
+      waba_subscribed: nextCfg.waba_subscribed === 'true',
+      meta_api_version: META_GRAPH_VERSION,
       verified_at: nextCfg.verified_at,
+    });
+  }
+);
+
+// Suscribe la App al WABA (`POST /{waba_id}/subscribed_apps`) para que Meta entregue los webhooks entrantes
+settingsRoutes.post(
+  '/channels/whatsapp/subscribe-app',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+
+    const waChannel = await c.env.DB.prepare(
+      `SELECT id, config_json FROM tenant_channels
+       WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
+      .bind(tenantId)
+      .first<{ id: string; config_json: string }>();
+
+    let cfg: Record<string, string> = {};
+    if (waChannel?.config_json) {
+      try {
+        cfg = JSON.parse(waChannel.config_json) as Record<string, string>;
+      } catch {
+        cfg = {};
+      }
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const accessToken = await decryptSecret(cfg.access_token, keyMaterial).catch(
+      () => null
+    );
+    if (!waChannel || !cfg.waba_id || !accessToken) {
+      return c.json(
+        {
+          error:
+            'Guarda primero tu WABA ID y Access Token permanente antes de suscribir la app.',
+        },
+        400
+      );
+    }
+
+    const res = await subscribeMetaWabaApp({
+      wabaId: cfg.waba_id,
+      accessToken,
+    });
+    if (!res.ok) {
+      return c.json(
+        { ok: false, error: res.error, error_code: res.error_code },
+        400
+      );
+    }
+
+    const nextCfg = {
+      ...cfg,
+      waba_subscribed: 'true',
+      waba_subscribed_at: new Date().toISOString(),
+    };
+    await c.env.DB.prepare(
+      `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
+    )
+      .bind(JSON.stringify(nextCfg), waChannel.id, tenantId)
+      .run();
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_WABA_SUBSCRIBED',
+      message: `App suscrita oficialmente al WABA ${cfg.waba_id} (subscribed_apps).`,
+    });
+
+    return c.json({ ok: true, waba_id: cfg.waba_id, waba_subscribed: true });
+  }
+);
+
+// Registra el número en Cloud API con su PIN de 6 dígitos (`POST /{phone_number_id}/register`)
+settingsRoutes.post(
+  '/channels/whatsapp/register-phone',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = registerWhatsAppPhoneSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error:
+            parsed.error.issues[0]?.message ||
+            'El PIN debe tener exactamente 6 dígitos numéricos.',
+        },
+        400
+      );
+    }
+
+    const waChannel = await c.env.DB.prepare(
+      `SELECT id, external_id, config_json FROM tenant_channels
+       WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
+      .bind(tenantId)
+      .first<{ id: string; external_id: string | null; config_json: string }>();
+
+    let cfg: Record<string, string> = {};
+    if (waChannel?.config_json) {
+      try {
+        cfg = JSON.parse(waChannel.config_json) as Record<string, string>;
+      } catch {
+        cfg = {};
+      }
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const accessToken = await decryptSecret(cfg.access_token, keyMaterial).catch(
+      () => null
+    );
+    if (!waChannel?.external_id || !accessToken) {
+      return c.json(
+        {
+          error:
+            'Primero guarda y verifica tu Phone Number ID y Access Token permanente.',
+        },
+        400
+      );
+    }
+
+    const regRes = await registerMetaPhoneNumber({
+      phoneNumberId: waChannel.external_id,
+      accessToken,
+      pin: parsed.data.pin,
+    });
+    if (!regRes.ok) {
+      return c.json(
+        { ok: false, error: regRes.error, error_code: regRes.error_code },
+        400
+      );
+    }
+
+    // Nunca persistimos el PIN; únicamente marcamos el número como registrado
+    const nextCfg = {
+      ...cfg,
+      phone_registered: 'true',
+      phone_registered_at: new Date().toISOString(),
+    };
+    await c.env.DB.prepare(
+      `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
+    )
+      .bind(JSON.stringify(nextCfg), waChannel.id, tenantId)
+      .run();
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_PHONE_REGISTERED',
+      message: `Número WhatsApp Cloud API (${waChannel.external_id}) registrado con PIN 2FA.`,
+    });
+
+    return c.json({
+      ok: true,
+      phone_number_id: waChannel.external_id,
+      phone_registered: true,
     });
   }
 );

@@ -78,7 +78,7 @@ export const GrowthAddonPage: React.FC = () => {
   const qc = useQueryClient();
   const { user, activeTenant } = useAuth();
   const { toast } = useToast();
-  const currency = activeTenant?.currency || 'USD';
+  const currency = activeTenant?.currency || 'PEN';
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
 
@@ -557,7 +557,7 @@ export const GrowthAddonPage: React.FC = () => {
               Enton<span className="text-indigo-400">Growth</span> · Visitas y Medición CAPI
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              Salud de atribución server-side (EMQ), deduplicación y compras enviadas en vivo a Meta Conversions API desde tu Embudo.
+              Atribución Click-to-WhatsApp (<code className="text-emerald-300">ctwa_clid</code> · Business Messaging) y compras enviadas en vivo a Meta Conversions API ({capiData?.meta_capi?.meta_api_version || 'v27.0'}).
             </p>
           </div>
 
@@ -592,15 +592,15 @@ export const GrowthAddonPage: React.FC = () => {
           <>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <KpiCard
-                label="Calidad EMQ Promedio"
-                value={
-                  capiData.summary.avg_emq > 0
-                    ? `${capiData.summary.avg_emq} / 10`
-                    : '—'
-                }
+                label="Ventas Atribuidas WhatsApp"
+                value={capiData.summary.ctwa_attributed_count ?? 0}
                 valueClassName="text-emerald-400"
                 accent="emerald"
-                sublabel="Mínimo ideal: 7.5 / 10"
+                sublabel={
+                  (capiData.summary.ctwa_purchase_value ?? 0) > 0
+                    ? `${fmtCurrency(capiData.summary.ctwa_purchase_value ?? 0, currency)} vía Business Messaging`
+                    : 'Con ctwa_clid capturado en 1er chat'
+                }
               />
               <KpiCard
                 label="Eventos CAPI"
@@ -614,10 +614,10 @@ export const GrowthAddonPage: React.FC = () => {
                 value={capiData.summary.deduplicated_count}
                 valueClassName="text-sky-300"
                 accent="sky"
-                sublabel="Pixel + CAPI sin duplicar"
+                sublabel="Con event_id único"
               />
               <KpiCard
-                label="Valor Purchase Atribuido"
+                label="Valor Purchase Total"
                 value={fmtCurrency(capiData.summary.purchase_value, currency)}
                 valueClassName="text-emerald-300"
                 accent="emerald"
@@ -635,9 +635,8 @@ export const GrowthAddonPage: React.FC = () => {
                   <thead className="bg-slate-950/70 text-slate-400 uppercase text-[10px]">
                     <tr>
                       <th className="px-4 py-2.5">Evento</th>
+                      <th className="px-3 py-2.5">Atribución / Anuncio</th>
                       <th className="px-3 py-2.5">Canal</th>
-                      <th className="px-3 py-2.5">Origen</th>
-                      <th className="px-3 py-2.5 text-center">EMQ</th>
                       <th className="px-3 py-2.5">Entrega Meta</th>
                       <th className="px-3 py-2.5 text-right">Valor</th>
                       <th className="px-4 py-2.5 text-right">Fecha</th>
@@ -646,6 +645,7 @@ export const GrowthAddonPage: React.FC = () => {
                   <tbody className="divide-y divide-slate-800/70">
                     {capiData.recent_events.map((ev) => {
                       const delivery = ev.meta_delivery_status ?? 'local_only';
+                      const isCtwa = ev.action_source === 'business_messaging';
                       return (
                         <tr key={ev.id} className="hover:bg-slate-800/30">
                           <td className="px-4 py-3 font-semibold text-slate-100">
@@ -655,14 +655,24 @@ export const GrowthAddonPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="px-3 py-3">
-                            <StatusBadge label={ev.channel} variant="slate" />
+                            <div className="space-y-1">
+                              <StatusBadge
+                                label={
+                                  isCtwa
+                                    ? 'WhatsApp Business Messaging'
+                                    : 'CRM Server-Side'
+                                }
+                                variant={isCtwa ? 'emerald' : 'slate'}
+                              />
+                              {(ev.ctwa_ad_name || ev.ctwa_ad_id) && (
+                                <p className="text-[11px] text-indigo-300 truncate max-w-[240px]">
+                                  Anuncio: {ev.ctwa_ad_name || ev.ctwa_ad_id}
+                                </p>
+                              )}
+                            </div>
                           </td>
-                          <td className="px-3 py-3 text-slate-300">{ev.source}</td>
-                          <td className="px-3 py-3 text-center">
-                            <StatusBadge
-                              label={`${ev.emq_score} / 10`}
-                              variant={ev.emq_score >= 7.5 ? 'emerald' : 'rose'}
-                            />
+                          <td className="px-3 py-3">
+                            <StatusBadge label={ev.channel} variant="slate" />
                           </td>
                           <td className="px-3 py-3">
                             <div className="flex items-center gap-2 flex-wrap">

@@ -603,11 +603,17 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
       const fallbackProfileName =
         val.contacts?.[0]?.profile?.name?.trim() || 'Contacto WhatsApp';
 
-      // Procesar mensajes entrantes con soporte multimedia/interactivo e idempotencia
+      // Procesar mensajes entrantes con soporte multimedia/interactivo, referral CTWA e idempotencia
       for (const msg of val.messages ?? []) {
         const from = msg.from?.trim();
         const parsedMsg = parseMetaInboundMessage(msg);
         if (!from || !parsedMsg) continue;
+
+        const ctwaClid = msg.referral?.ctwa_clid?.trim() || null;
+        const ctwaAdId = msg.referral?.source_id?.trim() || null;
+        const ctwaHeadline = msg.referral?.headline?.trim() || null;
+        const ctwaSourceUrl = msg.referral?.source_url?.trim() || null;
+        const hasReferral = Boolean(ctwaClid || ctwaAdId);
 
         const profileName = profileByWaId.get(from) || fallbackProfileName;
         const formattedPhone = from.startsWith('+') ? from : `+${from}`;
@@ -623,14 +629,43 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
 
         if (existing) {
           contactId = existing.id;
+          // Capturar ctwa_clid fresco del anuncio Click-to-WhatsApp (Meta solo lo envía en el 1er mensaje)
+          if (hasReferral) {
+            await c.env.DB.prepare(
+              `UPDATE contacts
+               SET ctwa_clid = COALESCE(?, ctwa_clid),
+                   ctwa_ad_id = COALESCE(?, ctwa_ad_id),
+                   ctwa_headline = COALESCE(?, ctwa_headline),
+                   ctwa_source_url = COALESCE(?, ctwa_source_url),
+                   ctwa_captured_at = datetime('now'),
+                   source = CASE WHEN source IN ('WHATSAPP', 'MANUAL') THEN 'META' ELSE source END,
+                   utm_campaign = COALESCE(?, utm_campaign),
+                   external_lead_id = COALESCE(?, external_lead_id),
+                   updated_at = datetime('now')
+               WHERE id = ? AND tenant_id = ?`
+            )
+              .bind(
+                ctwaClid,
+                ctwaAdId,
+                ctwaHeadline,
+                ctwaSourceUrl,
+                ctwaHeadline,
+                ctwaAdId,
+                contactId,
+                tenant.id
+              )
+              .run();
+          }
         } else {
           ownerId = await pickNextRoundRobinOwner(c.env.DB, tenant.id);
           contactId = createId('con');
           const [firstName, ...rest] = profileName.split(/\s+/);
           await c.env.DB.prepare(
             `INSERT INTO contacts (
-               id, tenant_id, first_name, last_name, phone, lifecycle_stage, source, owner_id
-             ) VALUES (?, ?, ?, ?, ?, 'lead', 'WHATSAPP', ?)`
+               id, tenant_id, first_name, last_name, phone, lifecycle_stage, source,
+               utm_campaign, external_lead_id, ctwa_clid, ctwa_ad_id, ctwa_headline,
+               ctwa_source_url, ctwa_captured_at, owner_id
+             ) VALUES (?, ?, ?, ?, ?, 'lead', ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, ?)`
           )
             .bind(
               contactId,
@@ -638,6 +673,14 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
               firstName || 'WhatsApp',
               rest.join(' '),
               formattedPhone,
+              hasReferral ? 'META' : 'WHATSAPP',
+              ctwaHeadline,
+              ctwaAdId,
+              ctwaClid,
+              ctwaAdId,
+              ctwaHeadline,
+              ctwaSourceUrl,
+              hasReferral ? 1 : 0,
               ownerId
             )
             .run();

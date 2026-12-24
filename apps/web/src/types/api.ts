@@ -248,6 +248,11 @@ export interface Contact {
   source: LeadSource;
   utm_campaign: string | null;
   external_lead_id: string | null;
+  ctwa_clid?: string | null;
+  ctwa_ad_id?: string | null;
+  ctwa_headline?: string | null;
+  ctwa_source_url?: string | null;
+  ctwa_captured_at?: string | null;
   owner_id: string | null;
   owner_name?: string | null;
   open_deals_count?: number;
@@ -637,6 +642,10 @@ export interface TenantChannelConfig {
   verified_name?: string | null;
   display_phone_number?: string | null;
   quality_rating?: string | null;
+  code_verification_status?: string | null;
+  waba_subscribed?: boolean;
+  phone_registered?: boolean;
+  meta_api_version?: string;
   verified_at?: string | null;
   last_webhook_at?: string | null;
   has_credentials: boolean;
@@ -777,6 +786,8 @@ export interface GrowthCreativeItem {
 }
 
 export interface GrowthMetaConfig {
+  meta_api_version?: string;
+  whatsapp_waba_id?: string | null;
   pixel_id: string;
   has_capi_token: boolean;
   capi_test_event_code: string;
@@ -852,6 +863,7 @@ export interface GrowthCapiResponse {
   meta_capi?: {
     connected: boolean;
     pixel_id: string | null;
+    meta_api_version?: string;
     last_sent_at: string | null;
     last_error: string | null;
   };
@@ -861,6 +873,8 @@ export interface GrowthCapiResponse {
     deduplicated_count: number;
     sent_to_meta_count?: number;
     failed_meta_count?: number;
+    ctwa_attributed_count?: number;
+    ctwa_purchase_value?: number;
     purchase_value: number;
   };
   by_channel: Array<{
@@ -880,6 +894,11 @@ export interface GrowthCapiResponse {
     emq_score: number;
     value: number;
     event_time: string;
+    action_source?: 'business_messaging' | 'system_generated';
+    messaging_channel?: 'whatsapp' | null;
+    ctwa_ad_id?: string | null;
+    ctwa_ad_name?: string | null;
+    ctwa_campaign_name?: string | null;
     meta_delivery_status?: 'local_only' | 'sent' | 'failed';
     meta_fbtrace_id?: string | null;
     meta_error?: string | null;

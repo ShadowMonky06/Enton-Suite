@@ -121,6 +121,10 @@ export function createTestD1(withSeed = true): {
     resolve(API_ROOT, 'migrations/0010_meta_capi_and_ads.sql'),
     'utf8'
   );
+  const m11 = readFileSync(
+    resolve(API_ROOT, 'migrations/0011_ctwa_business_messaging_capi.sql'),
+    'utf8'
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
@@ -131,6 +135,7 @@ export function createTestD1(withSeed = true): {
   sqlite.exec(m8);
   sqlite.exec(m9);
   sqlite.exec(m10);
+  sqlite.exec(m11);
 
   if (withSeed) {
     const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');

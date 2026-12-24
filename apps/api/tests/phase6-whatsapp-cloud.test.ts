@@ -240,7 +240,7 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     const sentGraphPayloads: Array<{ url: string; body?: unknown }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('graph.facebook.com/v21.0/384910293847102?fields=')) {
+      if (url.includes('graph.facebook.com/v27.0/384910293847102?fields=')) {
         return new Response(
           JSON.stringify({
             id: '384910293847102',
@@ -251,7 +251,27 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('graph.facebook.com/v21.0/109482710055210/message_templates')) {
+      if (url.includes('graph.facebook.com/v27.0/109482710055210/subscribed_apps')) {
+        if ((init?.method || 'GET').toUpperCase() === 'POST') {
+          return new Response(JSON.stringify({ success: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('graph.facebook.com/v27.0/384910293847102/register')) {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : undefined;
+        sentGraphPayloads.push({ url, body: parsed });
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('graph.facebook.com/v27.0/109482710055210/message_templates')) {
         return new Response(
           JSON.stringify({
             data: [
@@ -278,7 +298,7 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('graph.facebook.com/v21.0/384910293847102/messages')) {
+      if (url.includes('graph.facebook.com/v27.0/384910293847102/messages')) {
         const parsed = init?.body ? JSON.parse(String(init.body)) : undefined;
         sentGraphPayloads.push({ url, body: parsed });
         return new Response(
@@ -315,6 +335,59 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     expect(verified.ok).toBe(true);
     expect(verified.verified_name).toBe('Lumia Skincare Oficial');
     expect(verified.quality_rating).toBe('GREEN');
+
+    // 1B. Suscribir la App al WABA (`POST /{waba_id}/subscribed_apps`) y registrar número con PIN
+    const subRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/subscribe-app', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(subRes.status).toBe(200);
+    const subJson = (await subRes.json()) as { ok: boolean; waba_subscribed: boolean };
+    expect(subJson.ok).toBe(true);
+    expect(subJson.waba_subscribed).toBe(true);
+
+    // PIN inválido (menos de 6 dígitos) -> 400
+    const badPinRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/register-phone', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ pin: '123' }),
+      }),
+      env
+    );
+    expect(badPinRes.status).toBe(400);
+
+    // PIN válido de 6 dígitos -> 200 y el PIN NUNCA se guarda en D1
+    const regRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/register-phone', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ pin: '482910' }),
+      }),
+      env
+    );
+    expect(regRes.status).toBe(200);
+    const regJson = (await regRes.json()) as { ok: boolean; phone_registered: boolean };
+    expect(regJson.ok).toBe(true);
+    expect(regJson.phone_registered).toBe(true);
+
+    const waRow = await db
+      .prepare(
+        `SELECT config_json FROM tenant_channels WHERE tenant_id = 'ten_lumia_b2c' AND channel = 'WHATSAPP'`
+      )
+      .first<{ config_json: string }>();
+    expect(waRow?.config_json).not.toContain('482910');
+    expect(waRow?.config_json).toContain('"waba_subscribed":"true"');
+    expect(waRow?.config_json).toContain('"phone_registered":"true"');
 
     // 2. Sincronizar plantillas aprobadas (filtra solo APPROVED)
     const tplRes = await app.fetch(

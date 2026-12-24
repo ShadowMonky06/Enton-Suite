@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   CheckCircle2,
   Copy,
   FileText,
+  KeyRound,
+  Link2,
   Lock,
   MessageSquare,
   RefreshCw,
@@ -53,6 +56,8 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
   const [testBody, setTestBody] = useState(
     'Hola, esta es una prueba real desde Enton Suite · WhatsApp Cloud API.'
   );
+  const [registerPin, setRegisterPin] = useState('');
+  const [activationError, setActivationError] = useState<string | null>(null);
 
   useEffect(() => {
     setPhoneNumberId(channel?.external_id || '');
@@ -185,6 +190,49 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
     },
   });
 
+  const subscribeAppMutation = useMutation({
+    mutationFn: () => apiClient.subscribeWhatsAppMetaApp(),
+    onSuccess: (res) => {
+      setActivationError(null);
+      qc.invalidateQueries({ queryKey: ['settings-channels'] });
+      toast({
+        title: 'App suscrita oficialmente al WABA',
+        description: `WABA ${res.waba_id} ahora enviará mensajes entrantes a tu Bandeja.`,
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      setActivationError(err.message);
+      toast({
+        title: 'No se pudo suscribir la App al WABA',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const registerPhoneMutation = useMutation({
+    mutationFn: () => apiClient.registerWhatsAppMetaPhone(registerPin.trim()),
+    onSuccess: () => {
+      setActivationError(null);
+      setRegisterPin('');
+      qc.invalidateQueries({ queryKey: ['settings-channels'] });
+      toast({
+        title: 'Número registrado en WhatsApp Cloud API',
+        description: 'El número quedó activo con verificación en dos pasos (PIN).',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      setActivationError(err.message);
+      toast({
+        title: 'Meta rechazó el registro del número',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
   const testSendMutation = useMutation({
     mutationFn: () =>
       apiClient.testSendWhatsAppMeta({
@@ -230,7 +278,7 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <MessageSquare className="h-4 w-4 text-emerald-400" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-slate-100">
-              Conexión Oficial · Meta WhatsApp Cloud API (v21.0)
+              Conexión Oficial · Meta WhatsApp Cloud API ({channel?.meta_api_version || 'v27.0'})
             </h2>
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
@@ -261,7 +309,7 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
             )}
           </div>
           <p className="text-xs text-slate-400 leading-relaxed max-w-3xl">
-            Conecta el número oficial de WhatsApp Business de esta empresa directamente con Meta Graph API. Recibe mensajes y estados de lectura por webhook firmado, respeta la ventana de 24 h y reactiva clientes con plantillas aprobadas.
+            Conecta el número oficial de WhatsApp Business de esta empresa directamente con Meta Graph API ({channel?.meta_api_version || 'v27.0'}). Captura automáticamente <code className="text-emerald-300">ctwa_clid</code> y el ID del anuncio en el primer mensaje, valida firma HMAC y respeta la ventana de 24 h.
           </p>
         </div>
 
@@ -310,6 +358,14 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Advertencia operativa antes de migrar un número activo */}
+      <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-200">
+        <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+        <p className="leading-relaxed">
+          <strong>Aviso importante de coexistencia:</strong> si este número hoy atiende clientes en otra plataforma (por ejemplo, <strong>Leadsales</strong>, Kommo, Respond.io) o en la app tradicional de WhatsApp Business, al registrarlo en Cloud API para Enton Suite <strong>esa otra bandeja dejará de recibir mensajes</strong>. Coordina el horario de corte con el cliente antes de registrar el número.
+        </p>
+      </div>
 
       {/* PASO 1: Webhook en Meta Developers */}
       <div className="p-4 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
@@ -545,6 +601,114 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
                 </div>
               ))}
             </div>
+          )}
+        </div>
+      )}
+
+      {/* PASO 2B: Activar recepción real (subscribed_apps + registro con PIN) */}
+      {canManage && channel?.has_access_token && (
+        <div className="p-4 rounded-xl bg-slate-950/80 border border-emerald-500/25 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-slate-100">
+                Paso 2B · Activar recepción de mensajes (obligatorio en Meta)
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Sin suscribir la App al WABA (<code className="text-emerald-300">subscribed_apps</code>) y registrar el número con su PIN de 6 dígitos, el webhook aparece en verde en Meta pero no entra ningún mensaje.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  channel.waba_subscribed
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                {channel.waba_subscribed
+                  ? '✓ App suscrita al WABA'
+                  : 'Pendiente: subscribed_apps'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  channel.phone_registered
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {channel.phone_registered
+                  ? '✓ Número registrado'
+                  : 'PIN pendiente (si es número nuevo)'}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5">
+              <div className="text-[11px] text-slate-300">
+                <strong className="text-slate-100">1. Suscribir App al WABA</strong>
+                <p className="text-slate-400 mt-0.5">
+                  Ejecuta <code className="text-indigo-300">POST /{'{waba_id}'}/subscribed_apps</code> para habilitar la entrega de mensajes entrantes hacia Enton Suite.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={subscribeAppMutation.isPending || !channel.waba_id}
+                onClick={() => subscribeAppMutation.mutate()}
+                className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {subscribeAppMutation.isPending
+                  ? 'Suscribiendo...'
+                  : channel.waba_subscribed
+                    ? 'Re-suscribir App al WABA'
+                    : 'Suscribir App al WABA'}
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+              <div className="text-[11px] text-slate-300">
+                <strong className="text-slate-100">2. Registrar número con PIN (6 dígitos)</strong>
+                <p className="text-slate-400 mt-0.5">
+                  Ejecuta <code className="text-indigo-300">POST /{'{phone_id}'}/register</code>. El PIN se envía directo a Meta y <strong>nunca</strong> se guarda en Enton Suite.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={registerPin}
+                  onChange={(e) =>
+                    setRegisterPin(e.target.value.replace(/\D/g, '').slice(0, 6))
+                  }
+                  placeholder="PIN 6 dígitos (ej. 482910)"
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    registerPhoneMutation.isPending || registerPin.length !== 6
+                  }
+                  onClick={() => registerPhoneMutation.mutate()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white shrink-0 transition-colors"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  {registerPhoneMutation.isPending
+                    ? 'Registrando...'
+                    : 'Registrar número'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {activationError && (
+            <p
+              role="alert"
+              className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2"
+            >
+              {activationError}
+            </p>
           )}
         </div>
       )}
