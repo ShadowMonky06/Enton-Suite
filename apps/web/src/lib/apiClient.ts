@@ -6,6 +6,8 @@ import {
   AgencyUser,
   Appointment,
   AppointmentStatus,
+  AssistantAskResponse,
+  AssistantContextResponse,
   AuditActivity,
   AuthUser,
   BusinessModel,
@@ -2003,5 +2005,23 @@ export const apiClient = {
     }>('/api/v1/profitability/expenses/duplicate-previous', {
       method: 'POST',
       body: { target_month },
+    }),
+
+  // --- FASE 13: ASISTENTE COPILOTO ENTON (SIMULADOR + CONSULTAS EN VIVO) ---
+  getAssistantContext: (repurchaseDays = 30) =>
+    request<AssistantContextResponse>(
+      `/api/v1/assistant/context${buildQuery({
+        repurchase_days: repurchaseDays,
+      })}`
+    ),
+
+  askAssistant: (payload: {
+    question: string;
+    intent?: string;
+    repurchase_days?: number;
+  }) =>
+    request<AssistantAskResponse>('/api/v1/assistant/ask', {
+      method: 'POST',
+      body: payload,
     }),
 };

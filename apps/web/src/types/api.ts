@@ -1699,3 +1699,95 @@ export interface FixedExpensesResponse {
     breakeven_progress_pct: number | null;
   };
 }
+
+// --- FASE 13: MASCOTA COPILOTO «ENTON» (SIMULADOR + ASISTENTE DE CUENTA) ---
+export interface AssistantQuickPrompt {
+  label: string;
+  intent: string;
+  question: string;
+}
+
+export interface AssistantSimulatorOffer {
+  id: string;
+  code: string;
+  name: string;
+  offer_type: OfferType;
+  has_real_sales: boolean;
+  delivered_orders_30d: number;
+  returned_orders_30d: number;
+  return_rate_pct: number;
+  avg_gross_price_cents: number;
+  avg_cogs_gross_cents: number;
+  avg_shipping_cents: number;
+  avg_commission_cents: number;
+  avg_max_cpa_cents: number;
+  payment_fee_pct: number;
+  sales_commission_pct: number;
+}
+
+export interface AssistantContextResponse {
+  assistant_name: string;
+  ai_engine_mode: string;
+  can_see_financials: boolean;
+  profitability_enabled: boolean;
+  growth_active: boolean;
+  currency: string;
+  tenant_name: string;
+  badges: {
+    low_stock_count: number;
+    delivered_unpaid_count: number;
+    pending_recommendations_count: number;
+    unread_chats_count: number;
+    repurchase_candidates_count: number;
+    total_attention_count: number;
+  };
+  quick_prompts: AssistantQuickPrompt[];
+  simulator: {
+    tax_config: {
+      tax_regime: TaxRegime;
+      igv_rate_pct: number;
+      prices_include_igv: boolean;
+      costs_include_igv: boolean;
+    };
+    period_days: number;
+    current_month: string;
+    fixed_expenses_month_cents: number;
+    business_baseline: {
+      has_real_sales: boolean;
+      delivered_orders_30d: number;
+      returned_orders_30d: number;
+      return_rate_pct: number;
+      avg_return_shipping_loss_cents: number;
+      avg_gross_price_cents: number;
+      avg_cogs_gross_cents: number;
+      avg_shipping_cents: number;
+      avg_commission_cents: number;
+      marketing_spend_30d_cents: number;
+      avg_real_cpa_cents: number;
+      avg_max_cpa_cents: number;
+    };
+    offers: AssistantSimulatorOffer[];
+  } | null;
+}
+
+export interface AssistantAskResponse {
+  reply: string;
+  intent: string;
+  metrics: Array<{
+    label: string;
+    value: string;
+    tone?: 'emerald' | 'amber' | 'rose' | 'indigo' | 'slate';
+  }>;
+  items: Array<{
+    title: string;
+    subtitle?: string;
+    badge?: string;
+    badge_tone?: 'emerald' | 'amber' | 'rose' | 'indigo' | 'sky' | 'slate';
+    route?: string;
+    whatsapp_phone?: string | null;
+    whatsapp_text?: string | null;
+  }>;
+  actions: Array<{ label: string; route: string }>;
+  follow_up_prompts: AssistantQuickPrompt[];
+  ai_ready: boolean;
+}

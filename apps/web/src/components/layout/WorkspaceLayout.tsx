@@ -47,6 +47,7 @@ import {
   DEFAULT_ENTON_CRM_BRAND,
   tenantToActiveBrand,
 } from '../auth/DynamicBrandBackdrop';
+import { EntonAssistantDrawer } from '../assistant/EntonAssistantDrawer';
 import { EntonLogo } from '../common/EntonLogo';
 import { ChangePasswordForm } from '../security/ChangePasswordForm';
 import { Modal } from '../ui/Modal';
@@ -313,6 +314,7 @@ export const WorkspaceLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [modulesModalOpen, setModulesModalOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
@@ -400,6 +402,15 @@ export const WorkspaceLayout: React.FC = () => {
         (r) => r.status === 'pending'
       ).length
     : 0;
+
+  const { data: assistantCtx } = useQuery({
+    queryKey: ['assistant-context', activeTenant?.id],
+    queryFn: () => apiClient.getAssistantContext(30),
+    enabled: Boolean(activeTenant?.id),
+    staleTime: 45_000,
+  });
+  const assistantAttentionCount =
+    assistantCtx?.badges.total_attention_count ?? 0;
 
   const visibleNav = NAV_ITEMS.filter((item) => {
     if (!tenantModules.has(item.id)) return false;
@@ -1245,6 +1256,33 @@ export const WorkspaceLayout: React.FC = () => {
                 <Moon className="h-4 w-4 text-indigo-500" />
               )}
             </button>
+
+            {activeTenant && (
+              <button
+                type="button"
+                onClick={() => setAssistantOpen(true)}
+                aria-label="Abrir Enton, asistente y simulador de cuenta"
+                title="Abrir Enton · Simulador y Asistente de Cuenta"
+                className="group relative h-9 pl-1 pr-1 sm:pr-2.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500/15 via-indigo-500/15 to-sky-500/10 border border-sky-400/40 hover:border-sky-400/80 text-xs font-semibold text-slate-100 shadow-sm transition-all active:scale-95"
+              >
+                <span className="h-7 w-7 rounded-lg bg-slate-950/70 p-0.5 flex items-center justify-center overflow-hidden shrink-0">
+                  <img
+                    src="/enton-mascot.png"
+                    alt="Enton"
+                    className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-3"
+                  />
+                </span>
+                <span className="hidden sm:inline tracking-tight">Enton</span>
+                {assistantAttentionCount > 0 && (
+                  <span
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold flex items-center justify-center shadow"
+                    title={`${assistantAttentionCount} aviso(s) por revisar`}
+                  >
+                    {assistantAttentionCount > 9 ? '9+' : assistantAttentionCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </header>
 
@@ -1433,6 +1471,15 @@ export const WorkspaceLayout: React.FC = () => {
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
       />
+
+      {activeTenant && (
+        <EntonAssistantDrawer
+          key={activeTenant.id}
+          open={assistantOpen}
+          onClose={() => setAssistantOpen(false)}
+          contextData={assistantCtx}
+        />
+      )}
 
       {isAgency && (
         <TenantModulesModal

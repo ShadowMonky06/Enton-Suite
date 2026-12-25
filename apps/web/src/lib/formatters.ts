@@ -55,11 +55,16 @@ export function getInitials(name: string): string {
   return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
 }
 
-export function buildWhatsAppHref(phone?: string | null): string | null {
+export function buildWhatsAppHref(
+  phone?: string | null,
+  text?: string | null
+): string | null {
   if (!phone) return null;
   const digits = phone.replace(/[^\d]/g, '');
   if (digits.length < 7) return null;
-  return `https://wa.me/${digits}`;
+  return text?.trim()
+    ? `https://wa.me/${digits}?text=${encodeURIComponent(text.trim())}`
+    : `https://wa.me/${digits}`;
 }
 
 export const ACCOUNT_STATUS_META: Record<
