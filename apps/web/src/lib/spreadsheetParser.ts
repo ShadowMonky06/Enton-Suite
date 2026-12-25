@@ -590,11 +590,39 @@ export function buildXlsxWorkbookBytes(params: {
 }
 
 /**
+ * Helper genérico para descargar un libro Excel nativo (.xlsx) con encabezados estilizados,
+ * fila 1 congelada y columnas numéricas con formato decimal.
+ */
+export function downloadXlsxWorkbook(
+  filename: string,
+  params: {
+    sheetName: string;
+    headers: string[];
+    rows: Array<Array<string | number>>;
+    colWidths?: number[];
+    decimalCols?: number[];
+  }
+) {
+  const bytes = buildXlsxWorkbookBytes(params);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/**
  * Descarga plantilla Excel nativa (.xlsx) con cada columna en su propia celda,
  * fila de títulos congelada y formato numérico listo para llenar y volver a subir.
  */
 export function downloadProductsTemplateXlsx(currency = 'PEN') {
-  const bytes = buildXlsxWorkbookBytes({
+  downloadXlsxWorkbook('plantilla-productos-variantes-enton.xlsx', {
     sheetName: 'Productos y Variantes',
     headers: [
       'Producto',
@@ -617,16 +645,4 @@ export function downloadProductsTemplateXlsx(currency = 'PEN') {
     colWidths: [24, 15, 14, 13, 10, 18, 19, 15, 10, 14],
     decimalCols: [5, 6, 7],
   });
-
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'plantilla-productos-variantes-enton.xlsx';
-  a.click();
-  URL.revokeObjectURL(url);
 }

@@ -17,6 +17,7 @@ import {
   Target,
   TrendingUp,
   UserX,
+  Wallet,
 } from 'lucide-react';
 import {
   Bar,
@@ -29,11 +30,13 @@ import {
 } from 'recharts';
 import { KpiCard } from '../../components/ui/KpiCard';
 import { KpiGridSkeleton, PanelSkeleton } from '../../components/ui/Skeleton';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { formatMoneyFromCents } from '../../lib/formatters';
+import { CommissionsPanel } from '../profitability/CommissionsPanel';
 
-type ReportTab = 'daily' | 'operational' | 'commercial';
+type ReportTab = 'daily' | 'operational' | 'commercial' | 'commissions';
 type CommercialRange = '7d' | '30d' | '90d' | 'month' | 'all' | 'custom';
 
 function todayIso(): string {
@@ -75,7 +78,9 @@ function formatWaitMinutes(min: number | null | undefined): string {
 }
 
 export const ReportsPage: React.FC = () => {
+  const { user } = useAuth();
   const { toast } = useToast();
+  const isMember = user?.role === 'CLIENT_MEMBER';
   const [tab, setTab] = useState<ReportTab>('daily');
   const [dailyDate, setDailyDate] = useState(todayIso());
   const [copiedWa, setCopiedWa] = useState(false);
@@ -222,18 +227,20 @@ export const ReportsPage: React.FC = () => {
             <Printer className="h-3.5 w-3.5" />
             Imprimir / PDF
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (tab === 'daily') handleExportDailyCsv();
-              else if (tab === 'operational') handleExportOperationalCsv();
-              else handleExportCommercialCsv();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Exportar CSV
-          </button>
+          {tab !== 'commissions' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (tab === 'daily') handleExportDailyCsv();
+                else if (tab === 'operational') handleExportOperationalCsv();
+                else handleExportCommercialCsv();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Exportar CSV
+            </button>
+          )}
         </div>
       </div>
 
@@ -259,6 +266,11 @@ export const ReportsPage: React.FC = () => {
               id: 'commercial',
               label: 'Reporte Comercial y Atribución UTM',
               icon: BarChart3,
+            },
+            {
+              id: 'commissions',
+              label: isMember ? 'Mis Comisiones' : 'Comisiones de Asesores',
+              icon: Wallet,
             },
           ] as const
         ).map((item) => {
@@ -1282,6 +1294,9 @@ export const ReportsPage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* ==================== PESTAÑA 4: COMISIONES DE ASESORES ==================== */}
+      {tab === 'commissions' && <CommissionsPanel />}
     </div>
   );
 };

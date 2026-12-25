@@ -16,6 +16,11 @@ import {
   BusinessModel,
   CatalogExtensionItem,
   CommercialReportResponse,
+  CommissionEligibilityRule,
+  CommissionMode,
+  CommissionRepDetailResponse,
+  CommissionSettlementDetailResponse,
+  CommissionsSummaryResponse,
   Company,
   CompanyDetail360,
   Contact,
@@ -70,6 +75,7 @@ import {
   ProfitabilityTaxConfig,
   PublicOrderTrackingResponse,
   QuickReply,
+  RepCommissionRule,
   ReplenishmentResponse,
   SalesOffer,
   StockKardexResponse,
@@ -195,7 +201,7 @@ async function tryRefreshSession(): Promise<boolean> {
 async function request<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     tenantId?: string | null;
     skipAuth?: boolean;
@@ -2176,5 +2182,81 @@ export const apiClient = {
         skipAuth: true,
         skipTenantHeader: true,
       }
+    ),
+
+  // --- FASE 16: LIQUIDACIÓN AUTOMÁTICA DE COMISIONES DE ASESORES ---
+  getCommissionsSummary: (month?: string) =>
+    request<CommissionsSummaryResponse>(
+      `/api/v1/commissions/summary${buildQuery({ month })}`
+    ),
+
+  getRepCommissionsDetail: (userId: string, month?: string) =>
+    request<CommissionRepDetailResponse>(
+      `/api/v1/commissions/rep/${encodeURIComponent(userId)}${buildQuery({ month })}`
+    ),
+
+  upsertRepCommissionRule: (
+    userId: string,
+    payload: {
+      commission_mode: CommissionMode;
+      rate_pct: number;
+      fixed_per_order_cents: number;
+      eligibility_rule: CommissionEligibilityRule;
+      monthly_goal_cents: number;
+      goal_bonus_cents: number;
+      return_penalty_cents: number;
+      active?: boolean;
+      notes?: string;
+    }
+  ) =>
+    request<{ ok: boolean; rule: RepCommissionRule }>(
+      `/api/v1/commissions/rules/${encodeURIComponent(userId)}`,
+      { method: 'PUT', body: payload }
+    ),
+
+  createCommissionSettlement: (payload: {
+    period_month: string;
+    user_id?: string;
+    settle_all?: boolean;
+    manual_adjustment_cents?: number;
+    notes?: string;
+    mark_as_paid?: boolean;
+    payment_method?: 'TRANSFER' | 'YAPE_PLIN' | 'CASH' | 'OTHER' | null;
+    payment_reference?: string | null;
+  }) =>
+    request<{
+      ok: boolean;
+      created_count: number;
+      total_payout_cents: number;
+      settlements: Array<{
+        id: string;
+        user_id: string;
+        rep_name: string;
+        eligible_orders_count: number;
+        total_payout_cents: number;
+        status: string;
+      }>;
+    }>('/api/v1/commissions/settlements', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getCommissionSettlementDetail: (settlementId: string) =>
+    request<CommissionSettlementDetailResponse>(
+      `/api/v1/commissions/settlements/${encodeURIComponent(settlementId)}`
+    ),
+
+  patchCommissionSettlement: (
+    settlementId: string,
+    payload: {
+      status: 'paid' | 'voided';
+      payment_method?: 'TRANSFER' | 'YAPE_PLIN' | 'CASH' | 'OTHER' | null;
+      payment_reference?: string | null;
+      notes?: string;
+    }
+  ) =>
+    request<{ ok: boolean; id: string; status: string }>(
+      `/api/v1/commissions/settlements/${encodeURIComponent(settlementId)}`,
+      { method: 'PATCH', body: payload }
     ),
 };

@@ -11,6 +11,7 @@ import { publicBookingRoutes } from './modules/appointments/public-booking.route
 import { assistantRoutes } from './modules/assistant/assistant.routes';
 import { authRoutes } from './modules/auth/auth.routes';
 import { catalogRoutes } from './modules/catalog/catalog.routes';
+import { commissionsRoutes } from './modules/commissions/commissions.routes';
 import { companiesRoutes } from './modules/companies/companies.routes';
 import { contactsRoutes } from './modules/contacts/contacts.routes';
 import { dashboardRoutes } from './modules/dashboard/dashboard.routes';
@@ -56,7 +57,7 @@ app.use('/api/*', async (c, next) => {
       if (isDev && LOCAL_DEV_ORIGIN_RE.test(origin)) return origin;
       return '';
     },
-    allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization', 'X-Tenant-Id'],
     maxAge: 600,
   });
@@ -97,6 +98,7 @@ app.route('/api/v1/media', mediaRoutes);
 app.route('/api/v1/reports', reportsRoutes);
 app.route('/api/v1/catalog', catalogRoutes);
 app.route('/api/v1/profitability', profitabilityRoutes);
+app.route('/api/v1/commissions', commissionsRoutes);
 app.route('/api/v1/appointments', appointmentsRoutes);
 app.route('/api/v1/assistant', assistantRoutes);
 app.route('/api/v1/addons', addonsRoutes);

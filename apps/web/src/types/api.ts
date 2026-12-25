@@ -2036,3 +2036,171 @@ export interface PublicOrderTrackingResponse {
     }>;
   };
 }
+
+// --- FASE 16: LIQUIDACIÓN AUTOMÁTICA DE COMISIONES DE ASESORES ---
+export type CommissionMode =
+  | 'offer_default'
+  | 'fixed_pct'
+  | 'per_order_fixed'
+  | 'hybrid';
+
+export type CommissionEligibilityRule =
+  | 'delivered_and_paid'
+  | 'delivered_only'
+  | 'won_any';
+
+export type CommissionOrderState =
+  | 'eligible'
+  | 'pending_delivery'
+  | 'pending_payment'
+  | 'returned'
+  | 'settled';
+
+export interface RepCommissionRule {
+  user_id: string;
+  commission_mode: CommissionMode;
+  rate_pct: number;
+  fixed_per_order_cents: number;
+  eligibility_rule: CommissionEligibilityRule;
+  monthly_goal_cents: number;
+  goal_bonus_cents: number;
+  return_penalty_cents: number;
+  active: boolean;
+  notes: string;
+  is_custom: boolean;
+}
+
+export interface CommissionOrderLine {
+  sale_id: string;
+  deal_id: string;
+  deal_title: string;
+  contact_name: string | null;
+  offer_code: string;
+  offer_name: string;
+  quantity_packs: number;
+  total_units: number;
+  gross_revenue_cents: number;
+  paid_cents: number;
+  balance_due_cents: number;
+  fulfillment_status: 'pending' | 'shipped' | 'delivered' | 'returned';
+  sold_at: string;
+  delivered_at: string | null;
+  state: CommissionOrderState;
+  state_reason: string;
+  rate_applied_label: string;
+  commission_cents: number;
+  potential_commission_cents: number;
+  penalty_cents: number;
+  settlement_id: string | null;
+  settlement_status: 'approved' | 'paid' | null;
+}
+
+export interface RepCommissionSummary {
+  user_id: string;
+  name: string;
+  email: string;
+  role: string;
+  role_label: string;
+  active: boolean;
+  rule: RepCommissionRule;
+  total_orders_count: number;
+  eligible_orders_count: number;
+  pending_delivery_count: number;
+  pending_payment_count: number;
+  returned_orders_count: number;
+  unsettled_returned_count: number;
+  settled_orders_count: number;
+  eligible_sales_cents: number;
+  settled_sales_cents: number;
+  qualifying_goal_sales_cents: number;
+  pending_sales_cents: number;
+  goal_progress_pct: number | null;
+  goal_reached: boolean;
+  goal_bonus_already_paid: boolean;
+  eligible_base_commission_cents: number;
+  pending_bonus_cents: number;
+  unsettled_penalties_cents: number;
+  net_payable_now_cents: number;
+  blocked_commission_cents: number;
+  already_settled_payout_cents: number;
+  already_paid_payout_cents: number;
+  orders?: CommissionOrderLine[];
+}
+
+export interface CommissionSettlement {
+  id: string;
+  user_id: string;
+  rep_name: string;
+  rep_email: string;
+  period_month: string;
+  period_from: string;
+  period_to: string;
+  currency: string;
+  eligibility_rule: CommissionEligibilityRule;
+  eligible_orders_count: number;
+  returned_orders_count: number;
+  gross_sales_cents: number;
+  base_commission_cents: number;
+  bonus_cents: number;
+  penalties_cents: number;
+  manual_adjustment_cents: number;
+  total_payout_cents: number;
+  status: 'approved' | 'paid' | 'voided';
+  payment_method: string | null;
+  payment_reference: string | null;
+  paid_at: string | null;
+  notes: string;
+  created_at: string;
+}
+
+export interface CommissionsSummaryResponse {
+  scope: 'team' | 'self';
+  currency: string;
+  period_month: string;
+  period_from: string;
+  period_to: string;
+  totals: {
+    eligible_orders_count: number;
+    pending_delivery_count: number;
+    pending_payment_count: number;
+    returned_orders_count: number;
+    settled_orders_count: number;
+    qualifying_sales_cents: number;
+    net_payable_now_cents: number;
+    blocked_commission_cents: number;
+    already_settled_payout_cents: number;
+    already_paid_payout_cents: number;
+    reps_ready_to_settle: number;
+  };
+  unassigned_orders_count: number;
+  unassigned_sales_cents: number;
+  reps: RepCommissionSummary[];
+  settlements: CommissionSettlement[];
+}
+
+export interface CommissionRepDetailResponse {
+  currency: string;
+  period_month: string;
+  period_from: string;
+  period_to: string;
+  rep: RepCommissionSummary;
+  settlements: CommissionSettlement[];
+}
+
+export interface CommissionSettlementDetailResponse {
+  tenant_name: string;
+  settlement: CommissionSettlement;
+  items: Array<{
+    id: string;
+    deal_offer_sale_id: string;
+    deal_id: string;
+    deal_title: string;
+    contact_name: string | null;
+    offer_name: string;
+    gross_revenue_cents: number;
+    commission_cents: number;
+    item_kind: 'earned' | 'return_penalty';
+    sold_at: string | null;
+    delivered_at: string | null;
+  }>;
+}
