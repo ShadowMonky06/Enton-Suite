@@ -1,9 +1,10 @@
 /**
- * Motor nativo de Flujos de Trabajo (Workflows) de Enton Suite:
+ * Motor nativo de Flujos de Trabajo Multi-Paso (estilo GHL) de Enton Suite:
+ * - Ejecuta cadenas secuenciales de nodos:
+ *     whatsapp_message | create_task | condition_check | wait_delay | add_note | webhook
  * - Renderiza variables dinámicas ({{cliente}}, {{oferta}}, {{variantes}}, {{total}}, {{saldo_cod}}, {{link_seguimiento}}...)
  * - Despacha WhatsApp en modo texto libre o Plantilla Oficial de Meta (listo para Meta Tech Provider)
- * - Crea tareas automáticas en el CRM o dispara webhooks salientes
- * - Registra bitácora completa en `workflow_executions` y soporta recompra deduplicada
+ * - Guarda traza paso a paso (`steps_trace_json`) en `workflow_executions` y soporta recompra deduplicada
  */
 
 import { decryptSecret, resolveSecretKeyMaterial } from './crypto';
@@ -21,6 +22,63 @@ export type WorkflowTriggerEvent =
 
 export type WorkflowActionType = 'whatsapp_message' | 'create_task' | 'webhook';
 
+export type WorkflowStepType =
+  | 'whatsapp_message'
+  | 'create_task'
+  | 'wait_delay'
+  | 'condition_check'
+  | 'add_note'
+  | 'webhook';
+
+export type WorkflowConditionRule =
+  | 'has_cod_balance'
+  | 'is_fully_paid'
+  | 'has_phone'
+  | 'min_amount_cents'
+  | 'city_contains';
+
+export interface WorkflowStepNode {
+  id: string;
+  type: WorkflowStepType;
+  label: string;
+  // WhatsApp
+  whatsapp_mode?: 'text' | 'meta_template';
+  message_template?: string;
+  meta_template_name?: string | null;
+  meta_template_language?: string;
+  meta_template_params?: string[];
+  auto_send_whatsapp?: boolean;
+  // Tarea / Nota
+  task_title_template?: string;
+  task_due_hours?: number;
+  note_template?: string;
+  // Espera
+  wait_value?: number;
+  wait_unit?: 'minutes' | 'hours' | 'days';
+  // Condición
+  condition_rule?: WorkflowConditionRule;
+  condition_value?: string;
+  // Webhook
+  webhook_url?: string | null;
+}
+
+export interface WorkflowStepTraceEntry {
+  step_id: string;
+  step_type: WorkflowStepType;
+  label: string;
+  status:
+    | 'sent'
+    | 'ready_manual'
+    | 'task_created'
+    | 'note_added'
+    | 'waited'
+    | 'condition_passed'
+    | 'condition_stopped'
+    | 'failed'
+    | 'skipped';
+  detail: string;
+}
+
 export interface WorkflowVariables {
   cliente?: string;
   nombre?: string;
@@ -32,6 +90,9 @@ export interface WorkflowVariables {
   estado?: string;
   link_seguimiento?: string;
   ciudad?: string;
+  // Datos numéricos opcionales para evaluar condiciones en vivo
+  gross_amount_cents?: number;
+  balance_cod_cents?: number;
 }
 
 export interface WorkflowRow {
@@ -50,6 +111,7 @@ export interface WorkflowRow {
   task_title_template: string;
   task_due_hours: number;
   webhook_url: string | null;
+  steps_json?: string | null;
   active: number;
   auto_send_whatsapp: number;
   executions_count: number;
@@ -101,6 +163,145 @@ export function renderWorkflowTemplate(
     const k = String(key).toLowerCase();
     return dict[k] !== undefined ? dict[k] : '';
   });
+}
+
+/**
+ * Hidrata los pasos del flujo desde `steps_json` o construye el paso equivalente
+ * desde los campos legacy para retrocompatibilidad 100%.
+ */
+export function resolveWorkflowSteps(wf: WorkflowRow): WorkflowStepNode[] {
+  if (wf.steps_json) {
+    try {
+      const parsed = JSON.parse(wf.steps_json) as WorkflowStepNode[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch {
+      // fallback a campos legacy
+    }
+  }
+
+  let metaParams: string[] = [];
+  try {
+    metaParams = JSON.parse(wf.meta_template_params_json || '[]');
+  } catch {
+    metaParams = [];
+  }
+
+  if (wf.action_type === 'create_task') {
+    return [
+      {
+        id: 'step_legacy_1',
+        type: 'create_task',
+        label: 'Crear tarea al asesor',
+        task_title_template: wf.task_title_template || wf.name,
+        message_template: wf.message_template || '',
+        task_due_hours: Number(wf.task_due_hours || 24),
+      },
+    ];
+  }
+  if (wf.action_type === 'webhook') {
+    return [
+      {
+        id: 'step_legacy_1',
+        type: 'webhook',
+        label: 'Enviar Webhook saliente',
+        webhook_url: wf.webhook_url,
+        message_template: wf.message_template || '',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'step_legacy_1',
+      type: 'whatsapp_message',
+      label:
+        wf.whatsapp_mode === 'meta_template'
+          ? 'Enviar Plantilla Meta'
+          : 'Enviar mensaje WhatsApp',
+      whatsapp_mode: wf.whatsapp_mode,
+      message_template: wf.message_template || '',
+      meta_template_name: wf.meta_template_name,
+      meta_template_language: wf.meta_template_language || 'es',
+      meta_template_params: metaParams,
+      auto_send_whatsapp: Number(wf.auto_send_whatsapp ?? 1) === 1,
+    },
+  ];
+}
+
+function parseCentsFromText(str?: string): number {
+  if (!str) return 0;
+  const cleaned = str.replace(/[^0-9.,]/g, '').replace(/,/g, '');
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.round(num * 100) : 0;
+}
+
+function evaluateConditionStep(
+  step: WorkflowStepNode,
+  vars: WorkflowVariables,
+  contactPhone?: string | null
+): { passed: boolean; reason: string } {
+  const rule = step.condition_rule ?? 'has_cod_balance';
+  const codCents =
+    vars.balance_cod_cents !== undefined
+      ? vars.balance_cod_cents
+      : parseCentsFromText(vars.saldo_cod);
+  const grossCents =
+    vars.gross_amount_cents !== undefined
+      ? vars.gross_amount_cents
+      : parseCentsFromText(vars.total);
+
+  if (rule === 'has_cod_balance') {
+    const passed = codCents > 0;
+    return {
+      passed,
+      reason: passed
+        ? `Cumple: saldo COD pendiente (${vars.saldo_cod || (codCents / 100).toFixed(2)})`
+        : 'Detenido: pedido ya pagado (saldo COD = 0)',
+    };
+  }
+  if (rule === 'is_fully_paid') {
+    const passed = codCents === 0;
+    return {
+      passed,
+      reason: passed
+        ? 'Cumple: pedido pagado al 100%'
+        : `Detenido: aún tiene saldo COD pendiente (${vars.saldo_cod})`,
+    };
+  }
+  if (rule === 'has_phone') {
+    const passed = Boolean(contactPhone && contactPhone.replace(/\D/g, '').length >= 7);
+    return {
+      passed,
+      reason: passed
+        ? 'Cumple: contacto tiene teléfono válido'
+        : 'Detenido: contacto sin número de teléfono',
+    };
+  }
+  if (rule === 'min_amount_cents') {
+    const thresholdVal = Number(step.condition_value || 0);
+    const thresholdCents = Math.round(thresholdVal * 100);
+    const passed = grossCents >= thresholdCents;
+    return {
+      passed,
+      reason: passed
+        ? `Cumple: monto (${(grossCents / 100).toFixed(2)}) ≥ ${thresholdVal.toFixed(2)}`
+        : `Detenido: monto (${(grossCents / 100).toFixed(2)}) < ${thresholdVal.toFixed(2)}`,
+    };
+  }
+  if (rule === 'city_contains') {
+    const needle = (step.condition_value || '').trim().toLowerCase();
+    const hay = (vars.ciudad || '').trim().toLowerCase();
+    const passed = Boolean(needle) && hay.includes(needle);
+    return {
+      passed,
+      reason: passed
+        ? `Cumple: ciudad "${vars.ciudad}" contiene "${step.condition_value}"`
+        : `Detenido: ciudad "${vars.ciudad || 'sin ciudad'}" no contiene "${step.condition_value}"`,
+    };
+  }
+
+  return { passed: true, reason: 'Condición cumplida' };
 }
 
 async function loadLiveWhatsAppChannel(
@@ -173,6 +374,7 @@ export async function triggerTenantWorkflows(
   ready_manual: number;
   tasks_created: number;
   failed: number;
+  skipped: number;
 }> {
   const { env, tenantId, triggerEvent } = params;
 
@@ -192,7 +394,14 @@ export async function triggerTenantWorkflows(
     .all<WorkflowRow>();
 
   if (workflows.length === 0) {
-    return { executed: 0, sent: 0, ready_manual: 0, tasks_created: 0, failed: 0 };
+    return {
+      executed: 0,
+      sent: 0,
+      ready_manual: 0,
+      tasks_created: 0,
+      failed: 0,
+      skipped: 0,
+    };
   }
 
   const keyMaterial = resolveSecretKeyMaterial(env);
@@ -209,6 +418,7 @@ export async function triggerTenantWorkflows(
   let readyManual = 0;
   let tasksCreated = 0;
   let failed = 0;
+  let skipped = 0;
 
   for (const wf of workflows) {
     if (params.skipIfAlreadyExecuted) {
@@ -221,155 +431,324 @@ export async function triggerTenantWorkflows(
       if (prevExec) continue;
     }
 
-    const execId = createId('wex');
-    let status: 'sent' | 'ready_manual' | 'task_created' | 'failed' | 'skipped' =
-      'ready_manual';
-    let deliveryChannel = 'whatsapp';
-    let renderedMessage = renderWorkflowTemplate(
-      wf.message_template || '',
-      params.variables
-    );
-    let externalMsgId: string | null = null;
-    let errorMsg: string | null = null;
+    const steps = resolveWorkflowSteps(wf);
+    const trace: WorkflowStepTraceEntry[] = [];
+    let primaryStatus:
+      | 'sent'
+      | 'ready_manual'
+      | 'task_created'
+      | 'failed'
+      | 'skipped' = 'skipped';
+    let primaryChannel = 'whatsapp';
+    let primaryMessage = '';
+    let primaryExtMsgId: string | null = null;
+    let lastError: string | null = null;
+    let accumulatedWaitHours = 0;
+    let stoppedByCondition = false;
 
-    if (wf.action_type === 'create_task') {
-      deliveryChannel = 'task';
-      const title =
-        renderWorkflowTemplate(
-          wf.task_title_template || wf.name,
+    for (const step of steps) {
+      if (step.type === 'condition_check') {
+        const evalRes = evaluateConditionStep(
+          step,
+          params.variables,
+          params.contactPhone
+        );
+        trace.push({
+          step_id: step.id,
+          step_type: step.type,
+          label: step.label || 'Condición',
+          status: evalRes.passed ? 'condition_passed' : 'condition_stopped',
+          detail: evalRes.reason,
+        });
+        if (!evalRes.passed) {
+          stoppedByCondition = true;
+          if (!primaryMessage) primaryMessage = evalRes.reason;
+          break;
+        }
+        continue;
+      }
+
+      if (step.type === 'wait_delay') {
+        const val = Math.max(1, Number(step.wait_value ?? 1));
+        const unit = step.wait_unit ?? 'hours';
+        const hours =
+          unit === 'days' ? val * 24 : unit === 'minutes' ? val / 60 : val;
+        accumulatedWaitHours += hours;
+        const unitLabel =
+          unit === 'days'
+            ? val === 1
+              ? 'día'
+              : 'días'
+            : unit === 'minutes'
+              ? 'min'
+              : val === 1
+                ? 'hora'
+                : 'horas';
+        trace.push({
+          step_id: step.id,
+          step_type: step.type,
+          label: step.label || 'Esperar tiempo',
+          status: 'waited',
+          detail: `Espera configurada: ${val} ${unitLabel}`,
+        });
+        continue;
+      }
+
+      if (step.type === 'whatsapp_message') {
+        const isTemplate =
+          step.whatsapp_mode === 'meta_template' &&
+          Boolean(step.meta_template_name);
+        primaryChannel = isTemplate ? 'meta_template' : 'whatsapp';
+
+        let rendered = renderWorkflowTemplate(
+          step.message_template || '',
           params.variables
-        ).trim() || wf.name;
-      const body = renderedMessage || title;
-      const dueIso = new Date(
-        Date.now() + Math.max(1, Number(wf.task_due_hours || 24)) * 3600 * 1000
-      )
-        .toISOString()
-        .replace('T', ' ')
-        .slice(0, 19);
-
-      await env.DB.prepare(
-        `INSERT INTO activities (
-           id, tenant_id, type, title, body, due_at, priority,
-           assigned_to_user_id, contact_id, deal_id
-         ) VALUES (?, ?, 'task', ?, ?, ?, 'high', ?, ?, ?)`
-      )
-        .bind(
-          createId('act'),
-          tenantId,
-          title,
-          body,
-          dueIso,
-          params.assignedUserId ?? null,
-          params.contactId ?? null,
-          params.dealId ?? null
-        )
-        .run();
-
-      renderedMessage = title;
-      status = 'task_created';
-      tasksCreated++;
-    } else if (wf.action_type === 'whatsapp_message') {
-      const isTemplate =
-        wf.whatsapp_mode === 'meta_template' && Boolean(wf.meta_template_name);
-      deliveryChannel = isTemplate ? 'meta_template' : 'whatsapp';
-
-      let templateParams: string[] = [];
-      if (isTemplate) {
-        try {
-          const rawParams = JSON.parse(
-            wf.meta_template_params_json || '[]'
-          ) as string[];
-          templateParams = rawParams.map((p) =>
+        );
+        let templateParams: string[] = [];
+        if (isTemplate) {
+          templateParams = (step.meta_template_params ?? []).map((p) =>
             renderWorkflowTemplate(String(p), params.variables)
           );
-        } catch {
-          templateParams = [];
+          if (!rendered) {
+            rendered =
+              `[Plantilla Meta: ${step.meta_template_name}] ${templateParams.join(' · ')}`.trim();
+          }
         }
-        if (!renderedMessage) {
-          renderedMessage = `[Plantilla Meta: ${wf.meta_template_name}] ${templateParams.join(' · ')}`.trim();
+        if (!primaryMessage) primaryMessage = rendered;
+
+        const shouldAutoSend = step.auto_send_whatsapp ?? true;
+        if (shouldAutoSend && params.contactPhone?.trim()) {
+          const wa = await getWa();
+          if (wa) {
+            const metaRes = await sendMetaWhatsAppMessage({
+              phoneNumberId: wa.phoneNumberId,
+              accessToken: wa.accessToken,
+              recipientPhone: params.contactPhone,
+              body: isTemplate ? undefined : rendered,
+              template: isTemplate
+                ? {
+                    name: step.meta_template_name!,
+                    language: step.meta_template_language || 'es',
+                    params: templateParams,
+                  }
+                : undefined,
+            });
+            if (metaRes.ok) {
+              primaryStatus = 'sent';
+              primaryExtMsgId = metaRes.externalMessageId;
+              trace.push({
+                step_id: step.id,
+                step_type: step.type,
+                label: step.label || 'Enviar WhatsApp',
+                status: 'sent',
+                detail: rendered.slice(0, 140),
+              });
+            } else {
+              if (primaryStatus === 'skipped') primaryStatus = 'ready_manual';
+              lastError = metaRes.errorMessage;
+              trace.push({
+                step_id: step.id,
+                step_type: step.type,
+                label: step.label || 'Enviar WhatsApp',
+                status: 'ready_manual',
+                detail: metaRes.errorMessage || 'Listo para envío manual (wa.me)',
+              });
+            }
+            continue;
+          }
         }
+
+        if (primaryStatus === 'skipped' || primaryStatus === 'task_created') {
+          primaryStatus = 'ready_manual';
+        }
+        trace.push({
+          step_id: step.id,
+          step_type: step.type,
+          label: step.label || 'Enviar WhatsApp',
+          status: 'ready_manual',
+          detail: rendered.slice(0, 140),
+        });
+        continue;
       }
 
-      if (Number(wf.auto_send_whatsapp) === 1 && params.contactPhone?.trim()) {
-        const wa = await getWa();
-        if (wa) {
-          const metaRes = await sendMetaWhatsAppMessage({
-            phoneNumberId: wa.phoneNumberId,
-            accessToken: wa.accessToken,
-            recipientPhone: params.contactPhone,
-            body: isTemplate ? undefined : renderedMessage,
-            template: isTemplate
-              ? {
-                  name: wf.meta_template_name!,
-                  language: wf.meta_template_language || 'es',
-                  params: templateParams,
-                }
-              : undefined,
-          });
-          if (metaRes.ok) {
-            status = 'sent';
-            externalMsgId = metaRes.externalMessageId;
-            sent++;
-          } else {
-            // Si Meta rechaza (ej. fuera de ventana 24h), queda listo para envío manual 1 clic
-            status = 'ready_manual';
-            errorMsg = metaRes.errorMessage;
-            readyManual++;
-          }
-        } else {
-          status = 'ready_manual';
-          readyManual++;
+      if (step.type === 'create_task') {
+        const title =
+          renderWorkflowTemplate(
+            step.task_title_template || step.label || wf.name,
+            params.variables
+          ).trim() || wf.name;
+        const body =
+          renderWorkflowTemplate(
+            step.message_template || title,
+            params.variables
+          ).trim() || title;
+        const totalHours =
+          Math.max(1, Number(step.task_due_hours || 24)) + accumulatedWaitHours;
+        const dueIso = new Date(Date.now() + totalHours * 3600 * 1000)
+          .toISOString()
+          .replace('T', ' ')
+          .slice(0, 19);
+
+        await env.DB.prepare(
+          `INSERT INTO activities (
+             id, tenant_id, type, title, body, due_at, priority,
+             assigned_to_user_id, contact_id, deal_id
+           ) VALUES (?, ?, 'task', ?, ?, ?, 'high', ?, ?, ?)`
+        )
+          .bind(
+            createId('act'),
+            tenantId,
+            title,
+            body,
+            dueIso,
+            params.assignedUserId ?? null,
+            params.contactId ?? null,
+            params.dealId ?? null
+          )
+          .run();
+
+        if (!primaryMessage) primaryMessage = title;
+        if (primaryStatus === 'skipped') {
+          primaryStatus = 'task_created';
+          primaryChannel = 'task';
         }
-      } else {
-        status = 'ready_manual';
-        readyManual++;
+        trace.push({
+          step_id: step.id,
+          step_type: step.type,
+          label: step.label || 'Crear tarea',
+          status: 'task_created',
+          detail: title,
+        });
+        continue;
       }
-    } else if (wf.action_type === 'webhook') {
-      deliveryChannel = 'webhook';
-      if (wf.webhook_url?.trim()) {
+
+      if (step.type === 'add_note') {
+        const noteText =
+          renderWorkflowTemplate(
+            step.note_template || step.message_template || wf.name,
+            params.variables
+          ).trim() || wf.name;
+
+        await env.DB.prepare(
+          `INSERT INTO activities (
+             id, tenant_id, type, title, body, completed_at,
+             contact_id, deal_id
+           ) VALUES (?, ?, 'note', ?, ?, datetime('now'), ?, ?)`
+        )
+          .bind(
+            createId('act'),
+            tenantId,
+            `Nota automática · ${wf.name}`,
+            noteText,
+            params.contactId ?? null,
+            params.dealId ?? null
+          )
+          .run();
+
+        if (!primaryMessage) primaryMessage = noteText;
+        if (primaryStatus === 'skipped') {
+          primaryStatus = 'task_created';
+          primaryChannel = 'task';
+        }
+        trace.push({
+          step_id: step.id,
+          step_type: step.type,
+          label: step.label || 'Agregar nota',
+          status: 'note_added',
+          detail: noteText.slice(0, 140),
+        });
+        continue;
+      }
+
+      if (step.type === 'webhook') {
+        const url = step.webhook_url?.trim();
+        if (!url) {
+          trace.push({
+            step_id: step.id,
+            step_type: step.type,
+            label: step.label || 'Webhook',
+            status: 'skipped',
+            detail: 'Sin URL configurada',
+          });
+          continue;
+        }
         try {
-          const resp = await fetch(wf.webhook_url.trim(), {
+          const resp = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               event: triggerEvent,
               workflow_id: wf.id,
               workflow_name: wf.name,
+              step_id: step.id,
               tenant_id: tenantId,
               entity_type: params.entityType,
               entity_id: params.entityId,
               contact_name: params.contactName ?? null,
               contact_phone: params.contactPhone ?? null,
               variables: params.variables,
-              rendered_message: renderedMessage,
             }),
           });
           if (resp.ok) {
-            status = 'sent';
-            sent++;
+            if (primaryStatus === 'skipped') {
+              primaryStatus = 'sent';
+              primaryChannel = 'webhook';
+            }
+            trace.push({
+              step_id: step.id,
+              step_type: step.type,
+              label: step.label || 'Webhook',
+              status: 'sent',
+              detail: `HTTP ${resp.status}`,
+            });
           } else {
-            status = 'failed';
-            errorMsg = `Webhook HTTP ${resp.status}`;
-            failed++;
+            lastError = `Webhook HTTP ${resp.status}`;
+            if (primaryStatus === 'skipped') primaryStatus = 'failed';
+            trace.push({
+              step_id: step.id,
+              step_type: step.type,
+              label: step.label || 'Webhook',
+              status: 'failed',
+              detail: lastError,
+            });
           }
         } catch {
-          status = 'failed';
-          errorMsg = 'Error de red enviando webhook saliente.';
-          failed++;
+          lastError = 'Error de red enviando webhook saliente.';
+          if (primaryStatus === 'skipped') primaryStatus = 'failed';
+          trace.push({
+            step_id: step.id,
+            step_type: step.type,
+            label: step.label || 'Webhook',
+            status: 'failed',
+            detail: lastError,
+          });
         }
-      } else {
-        status = 'skipped';
-        errorMsg = 'Sin URL de webhook configurada.';
       }
     }
 
+    if (stoppedByCondition && primaryStatus === 'skipped') {
+      skipped++;
+    } else if (primaryStatus === 'sent') {
+      sent++;
+    } else if (primaryStatus === 'ready_manual') {
+      readyManual++;
+    } else if (primaryStatus === 'task_created') {
+      tasksCreated++;
+    } else if (primaryStatus === 'failed') {
+      failed++;
+    } else {
+      skipped++;
+    }
+
+    const execId = createId('wex');
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO workflow_executions (
            id, tenant_id, workflow_id, workflow_name_snapshot, trigger_event,
            entity_type, entity_id, contact_id, contact_name, contact_phone,
-           rendered_message, delivery_channel, status, external_message_id, error_message
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           rendered_message, delivery_channel, status, external_message_id,
+           error_message, steps_trace_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         execId,
         tenantId,
@@ -381,11 +760,12 @@ export async function triggerTenantWorkflows(
         params.contactId ?? null,
         params.contactName ?? null,
         params.contactPhone ?? null,
-        renderedMessage,
-        deliveryChannel,
-        status,
-        externalMsgId,
-        errorMsg
+        primaryMessage,
+        primaryChannel,
+        primaryStatus,
+        primaryExtMsgId,
+        lastError,
+        JSON.stringify(trace)
       ),
       env.DB.prepare(
         `UPDATE automation_workflows
@@ -404,6 +784,7 @@ export async function triggerTenantWorkflows(
     ready_manual: readyManual,
     tasks_created: tasksCreated,
     failed,
+    skipped,
   };
 }
 
@@ -492,6 +873,7 @@ export async function runRepurchaseWorkflow(params: {
   const currency = tenantRow?.currency ?? 'PEN';
 
   for (const c of candidates) {
+    const grossCents = Number(c.gross_revenue_cents ?? 0);
     const res = await triggerTenantWorkflows({
       env,
       tenantId,
@@ -509,7 +891,9 @@ export async function runRepurchaseWorkflow(params: {
         cliente: c.contact_name.trim() || 'Cliente',
         empresa: tenantRow?.name ?? '',
         oferta: c.offer_name_snapshot,
-        total: formatMoneySimple(Number(c.gross_revenue_cents ?? 0), currency),
+        total: formatMoneySimple(grossCents, currency),
+        gross_amount_cents: grossCents,
+        balance_cod_cents: 0,
         ciudad: c.contact_city ?? '',
         link_seguimiento: buildPublicTrackingUrl(
           c.tracking_token,

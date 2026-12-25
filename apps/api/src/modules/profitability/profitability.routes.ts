@@ -2976,6 +2976,8 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
         variantes: variantsText,
         total: formatMoneySimple(grossCents, wfCurrency),
         saldo_cod: formatMoneySimple(balanceCents, wfCurrency),
+        gross_amount_cents: grossCents,
+        balance_cod_cents: balanceCents,
         estado: estadoLabel,
         ciudad: dealContact?.contact_city ?? '',
         link_seguimiento: buildPublicTrackingUrl(trackingToken),

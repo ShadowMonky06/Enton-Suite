@@ -889,6 +889,8 @@ dealsRoutes.patch('/:id/move', async (c) => {
         variantes: preparedWonSale?.summaryLines.join(' | ') || '',
         total: formatMoneySimple(nextAmountCents, wfCurrency),
         saldo_cod: formatMoneySimple(balanceCents, wfCurrency),
+        gross_amount_cents: nextAmountCents,
+        balance_cod_cents: balanceCents,
         estado: 'Confirmado',
         ciudad: contactInfo?.city ?? '',
         link_seguimiento: buildPublicTrackingUrl(trackingToken),

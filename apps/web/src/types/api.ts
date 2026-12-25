@@ -1906,6 +1906,58 @@ export type WorkflowTriggerEvent =
 
 export type WorkflowActionType = 'whatsapp_message' | 'create_task' | 'webhook';
 
+export type WorkflowStepType =
+  | 'whatsapp_message'
+  | 'create_task'
+  | 'wait_delay'
+  | 'condition_check'
+  | 'add_note'
+  | 'webhook';
+
+export type WorkflowConditionRule =
+  | 'has_cod_balance'
+  | 'is_fully_paid'
+  | 'has_phone'
+  | 'min_amount_cents'
+  | 'city_contains';
+
+export interface WorkflowStepNode {
+  id: string;
+  type: WorkflowStepType;
+  label: string;
+  whatsapp_mode?: 'text' | 'meta_template';
+  message_template?: string;
+  meta_template_name?: string | null;
+  meta_template_language?: string;
+  meta_template_params?: string[];
+  auto_send_whatsapp?: boolean;
+  task_title_template?: string;
+  task_due_hours?: number;
+  note_template?: string;
+  wait_value?: number;
+  wait_unit?: 'minutes' | 'hours' | 'days';
+  condition_rule?: WorkflowConditionRule;
+  condition_value?: string;
+  webhook_url?: string | null;
+}
+
+export interface WorkflowStepTraceEntry {
+  step_id: string;
+  step_type: WorkflowStepType;
+  label: string;
+  status:
+    | 'sent'
+    | 'ready_manual'
+    | 'task_created'
+    | 'note_added'
+    | 'waited'
+    | 'condition_passed'
+    | 'condition_stopped'
+    | 'failed'
+    | 'skipped';
+  detail: string;
+}
+
 export interface AutomationWorkflow {
   id: string;
   name: string;
@@ -1921,6 +1973,7 @@ export interface AutomationWorkflow {
   task_title_template: string;
   task_due_hours: number;
   webhook_url: string | null;
+  steps: WorkflowStepNode[];
   active: boolean;
   auto_send_whatsapp: boolean;
   executions_count: number;
@@ -1942,6 +1995,7 @@ export interface WorkflowExecution {
   status: 'sent' | 'ready_manual' | 'task_created' | 'failed' | 'skipped';
   external_message_id: string | null;
   error_message: string | null;
+  steps_trace?: WorkflowStepTraceEntry[];
   created_at: string;
 }
 

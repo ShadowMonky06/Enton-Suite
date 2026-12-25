@@ -145,6 +145,10 @@ export function createTestD1(withSeed = true): {
     resolve(API_ROOT, 'migrations/0016_workflows_and_order_tracking.sql'),
     'utf8'
   );
+  const m17 = readFileSync(
+    resolve(API_ROOT, 'migrations/0017_workflow_multi_step_canvas.sql'),
+    'utf8'
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
@@ -161,6 +165,7 @@ export function createTestD1(withSeed = true): {
   sqlite.exec(m14);
   sqlite.exec(m15);
   sqlite.exec(m16);
+  sqlite.exec(m17);
 
   if (withSeed) {
     const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');

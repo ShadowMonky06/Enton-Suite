@@ -88,6 +88,7 @@ import {
   WonSalePayload,
   WorkflowActionType,
   WorkflowsListResponse,
+  WorkflowStepNode,
   WorkflowTriggerEvent,
   WorkspaceConfig,
   WorkspaceMode,
@@ -2100,6 +2101,7 @@ export const apiClient = {
     task_title_template?: string;
     task_due_hours?: number;
     webhook_url?: string | null;
+    steps?: WorkflowStepNode[];
     active?: boolean;
     auto_send_whatsapp?: boolean;
   }) =>
@@ -2124,6 +2126,7 @@ export const apiClient = {
       task_title_template: string;
       task_due_hours: number;
       webhook_url: string | null;
+      steps: WorkflowStepNode[];
       active: boolean;
       auto_send_whatsapp: boolean;
     }>
