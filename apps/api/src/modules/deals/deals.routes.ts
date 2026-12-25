@@ -2,6 +2,13 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import {
+  buildRevertStockStatementsForDeal,
+  OfferSaleValidationError,
+  prepareWonSaleStatements,
+  shouldRequireOfferOnWon,
+  wonSalePayloadSchema,
+} from '../../lib/deal-offer-sales';
+import {
   createId,
   normalizePhoneDigits,
   sha256Hex,
@@ -52,6 +59,7 @@ const moveDealSchema = z.object({
   stage_id: z.string().min(1),
   position: z.number().int().nonnegative().default(0),
   lost_reason: z.string().nullable().optional(),
+  won_sale: wonSalePayloadSchema.optional(),
 });
 
 export const dealsRoutes = new Hono<AppEnv>();
@@ -118,7 +126,8 @@ dealsRoutes.get('/', async (c) => {
             ct.email AS primary_contact_email,
             ct.phone AS primary_contact_phone,
             u.name AS owner_name,
-            COALESCE((SELECT SUM(dp.amount_cents) FROM deal_payments dp WHERE dp.deal_id = d.id AND dp.tenant_id = d.tenant_id), 0) AS paid_cents
+            COALESCE((SELECT SUM(dp.amount_cents) FROM deal_payments dp WHERE dp.deal_id = d.id AND dp.tenant_id = d.tenant_id), 0) AS paid_cents,
+            (SELECT COUNT(*) FROM deal_offer_sales dos WHERE dos.deal_id = d.id AND dos.tenant_id = d.tenant_id AND dos.fulfillment_status != 'cancelled') AS offer_sales_count
      FROM deals d
      JOIN pipeline_stages ps ON ps.id = d.stage_id AND ps.tenant_id = d.tenant_id
      LEFT JOIN companies cp ON cp.id = d.company_id AND cp.tenant_id = d.tenant_id AND cp.deleted_at IS NULL
@@ -375,7 +384,8 @@ dealsRoutes.get('/:id', async (c) => {
     return c.json({ error: 'Solo puedes ver tus propios negocios asignados.' }, 403);
   }
 
-  const [tagsRes, timelineRes, itemsRes, paymentsRes] = await Promise.all([
+  const [tagsRes, timelineRes, itemsRes, paymentsRes, offerSalesRes, offerSaleVariantsRes] =
+    await Promise.all([
     c.env.DB.prepare(
       `SELECT t.id, t.name, t.color
        FROM entity_tags et
@@ -416,6 +426,20 @@ dealsRoutes.get('/:id', async (c) => {
        LEFT JOIN media_files mf ON mf.id = dp.voucher_media_id AND mf.tenant_id = dp.tenant_id
        WHERE dp.tenant_id = ? AND dp.deal_id = ?
        ORDER BY dp.paid_at DESC, dp.created_at DESC`
+    )
+      .bind(tenantId, dealId)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT * FROM deal_offer_sales
+       WHERE tenant_id = ? AND deal_id = ? AND fulfillment_status != 'cancelled'
+       ORDER BY sold_at DESC, created_at DESC`
+    )
+      .bind(tenantId, dealId)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT * FROM deal_offer_sale_variants
+       WHERE tenant_id = ? AND deal_id = ?
+       ORDER BY created_at ASC`
     )
       .bind(tenantId, dealId)
       .all<Record<string, unknown>>(),
@@ -466,6 +490,18 @@ dealsRoutes.get('/:id', async (c) => {
     0
   );
 
+  const offerSaleVarsById = new Map<string, Array<Record<string, unknown>>>();
+  for (const v of offerSaleVariantsRes.results) {
+    const sid = String(v.deal_offer_sale_id);
+    const list = offerSaleVarsById.get(sid) ?? [];
+    list.push(v);
+    offerSaleVarsById.set(sid, list);
+  }
+  const hydratedOfferSales = offerSalesRes.results.map((s) => ({
+    ...s,
+    variants: offerSaleVarsById.get(String(s.id)) ?? [],
+  }));
+
   return c.json({
     deal: {
       ...deal,
@@ -476,6 +512,7 @@ dealsRoutes.get('/:id', async (c) => {
     timeline: timelineRes.results,
     items: itemsRes.results,
     payments: hydratedPayments,
+    offer_sales: hydratedOfferSales,
   });
 });
 
@@ -570,6 +607,9 @@ dealsRoutes.patch('/:id/move', async (c) => {
       owner_id: string | null;
       pipeline_id: string;
       stage_id: string;
+      status: 'open' | 'won' | 'lost';
+      source: string;
+      amount_cents: number;
       current_stage_name: string;
       company_id: string | null;
       primary_contact_id: string | null;
@@ -607,11 +647,86 @@ dealsRoutes.patch('/:id/move', async (c) => {
       ? parsed.data.lost_reason?.trim() || existing.lost_reason || null
       : null;
 
+  // Candado obligatorio al pasar a Ganado (Ajuste 5): exige oferta + variantes
+  // cuando Rentabilidad está activo, require_offer_on_won=1 y la empresa tiene ofertas activas.
+  let preparedWonSale: Awaited<ReturnType<typeof prepareWonSaleStatements>> | null = null;
+  let revertStmts: D1PreparedStatement[] = [];
+
+  if (nextStatus === 'won') {
+    const existingOfferSalesRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM deal_offer_sales
+       WHERE tenant_id = ? AND deal_id = ? AND fulfillment_status != 'cancelled'`
+    )
+      .bind(tenantId, dealId)
+      .first<{ cnt: number }>();
+    const hasExistingOfferSale = Number(existingOfferSalesRow?.cnt ?? 0) > 0;
+
+    if (parsed.data.won_sale) {
+      try {
+        if (hasExistingOfferSale) {
+          revertStmts = await buildRevertStockStatementsForDeal(
+            c.env.DB,
+            tenantId,
+            dealId
+          );
+        }
+        preparedWonSale = await prepareWonSaleStatements({
+          db: c.env.DB,
+          tenantId,
+          dealId,
+          contactId: existing.primary_contact_id,
+          dealSource: existing.source,
+          payload: parsed.data.won_sale,
+          deductStock: true,
+          soldAtIso: nextClosedAt?.replace('T', ' ').slice(0, 19),
+        });
+      } catch (err) {
+        if (err instanceof OfferSaleValidationError) {
+          return c.json(
+            { error: err.message, code: err.code },
+            err.status as 400 | 404 | 422
+          );
+        }
+        throw err;
+      }
+    } else if (!hasExistingOfferSale) {
+      const requireOffer = await shouldRequireOfferOnWon(
+        c.env.DB,
+        tenantId,
+        c.get('tenantEnabledModules') ?? [],
+        c.get('tenantActiveAddons') ?? [],
+        c.get('tenantActiveExtensions') ?? []
+      );
+      if (requireOffer) {
+        return c.json(
+          {
+            error:
+              'Debes seleccionar la oferta y las variantes vendidas antes de pasar el negocio a Ganado.',
+            code: 'OFFER_REQUIRED_ON_WON',
+          },
+          422
+        );
+      }
+    }
+  } else if (existing.status === 'won') {
+    // Si el negocio sale de Ganado (vuelve a abierto o pasa a perdido), revertir stock descontado
+    revertStmts = await buildRevertStockStatementsForDeal(
+      c.env.DB,
+      tenantId,
+      dealId
+    );
+  }
+
+  const nextAmountCents = preparedWonSale
+    ? preparedWonSale.totalGrossRevenueCents
+    : existing.amount_cents;
+
   const stmts: D1PreparedStatement[] = [
+    ...revertStmts,
     c.env.DB.prepare(
       `UPDATE deals
        SET pipeline_id = ?, stage_id = ?, position = ?, status = ?,
-           closed_at = ?, lost_reason = ?,
+           amount_cents = ?, closed_at = ?, lost_reason = ?,
            stage_entered_at = CASE WHEN stage_id != ? THEN datetime('now') ELSE COALESCE(stage_entered_at, datetime('now')) END,
            updated_at = datetime('now')
        WHERE id = ? AND tenant_id = ?`
@@ -620,12 +735,14 @@ dealsRoutes.patch('/:id/move', async (c) => {
       targetStage.id,
       parsed.data.position,
       nextStatus,
+      nextAmountCents,
       nextClosedAt,
       nextLostReason,
       targetStage.id,
       dealId,
       tenantId
     ),
+    ...(preparedWonSale?.statements ?? []),
   ];
 
   // Si ganó la oportunidad, promover contacto B2C a 'customer' y (si existe) empresa B2B a 'active_client'
@@ -649,11 +766,14 @@ dealsRoutes.patch('/:id/move', async (c) => {
   }
 
   // Registrar evento inmutable de cambio de etapa si cambió de columna
-  if (existing.stage_id !== targetStage.id) {
+  if (existing.stage_id !== targetStage.id || preparedWonSale) {
     const reasonText =
       nextStatus === 'lost' && nextLostReason
         ? ` Motivo: ${nextLostReason}.`
         : '';
+    const offerText = preparedWonSale
+      ? ` Oferta cerrada: ${preparedWonSale.summaryLines.join(' | ')}.`
+      : '';
     stmts.push(
       c.env.DB.prepare(
         `INSERT INTO activities (
@@ -663,7 +783,7 @@ dealsRoutes.patch('/:id/move', async (c) => {
         createId('act'),
         tenantId,
         `Etapa cambiada: ${existing.current_stage_name} → ${targetStage.name}`,
-        `${user.name} movió "${existing.title}" de ${existing.current_stage_name} a ${targetStage.name}.${reasonText}`,
+        `${user.name} movió "${existing.title}" de ${existing.current_stage_name} a ${targetStage.name}.${reasonText}${offerText}`,
         user.userId,
         existing.company_id,
         existing.primary_contact_id,
@@ -674,6 +794,7 @@ dealsRoutes.patch('/:id/move', async (c) => {
           to_stage_id: targetStage.id,
           to_stage_name: targetStage.name,
           status: nextStatus,
+          offer_sale_ids: preparedWonSale?.saleIds ?? [],
         })
       )
     );
@@ -986,8 +1107,115 @@ dealsRoutes.patch('/:id/move', async (c) => {
     id: dealId,
     stage_id: targetStage.id,
     status: nextStatus,
+    amount_cents: nextAmountCents,
     closed_at: nextClosedAt,
+    offer_sale_ids: preparedWonSale?.saleIds ?? [],
   });
+});
+
+/**
+ * Registra o reemplaza las ofertas + variantes vendidas asociadas a un negocio
+ * (con snapshot congelado de precio, IGV y COGS exacto por variante).
+ */
+dealsRoutes.post('/:id/offer-sales', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const dealId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = wonSalePayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Datos de oferta vendida inválidos.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const deal = await c.env.DB.prepare(
+    `SELECT id, title, owner_id, company_id, primary_contact_id, status, source, closed_at
+     FROM deals
+     WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`
+  )
+    .bind(dealId, tenantId)
+    .first<{
+      id: string;
+      title: string;
+      owner_id: string | null;
+      company_id: string | null;
+      primary_contact_id: string | null;
+      status: 'open' | 'won' | 'lost';
+      source: string;
+      closed_at: string | null;
+    }>();
+
+  if (!deal) return c.json({ error: 'Negocio no encontrado.' }, 404);
+  if (repRestricted && deal.owner_id !== user.userId) {
+    return c.json({ error: 'Solo puedes modificar tus propios negocios.' }, 403);
+  }
+
+  try {
+    const revertStmts = await buildRevertStockStatementsForDeal(
+      c.env.DB,
+      tenantId,
+      dealId
+    );
+    const prepared = await prepareWonSaleStatements({
+      db: c.env.DB,
+      tenantId,
+      dealId,
+      contactId: deal.primary_contact_id,
+      dealSource: deal.source,
+      payload: parsed.data,
+      deductStock: deal.status === 'won',
+      soldAtIso: deal.closed_at
+        ? deal.closed_at.replace('T', ' ').slice(0, 19)
+        : undefined,
+    });
+
+    await c.env.DB.batch([
+      ...revertStmts,
+      ...prepared.statements,
+      c.env.DB.prepare(
+        `UPDATE deals SET amount_cents = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
+      ).bind(prepared.totalGrossRevenueCents, dealId, tenantId),
+      c.env.DB.prepare(
+        `INSERT INTO activities (
+           id, tenant_id, type, title, body, completed_at, actor_user_id, company_id, contact_id, deal_id
+         ) VALUES (?, ?, 'system_event', ?, ?, datetime('now'), ?, ?, ?, ?)`
+      ).bind(
+        createId('act'),
+        tenantId,
+        'Oferta y variantes registradas',
+        `${user.name} registró: ${prepared.summaryLines.join(' | ')}.`,
+        user.userId,
+        deal.company_id,
+        deal.primary_contact_id,
+        dealId
+      ),
+    ]);
+
+    return c.json(
+      {
+        ok: true,
+        deal_id: dealId,
+        amount_cents: prepared.totalGrossRevenueCents,
+        contribution_margin_cents: prepared.totalContributionMarginCents,
+        sale_ids: prepared.saleIds,
+      },
+      201
+    );
+  } catch (err) {
+    if (err instanceof OfferSaleValidationError) {
+      return c.json(
+        { error: err.message, code: err.code },
+        err.status as 400 | 404 | 422
+      );
+    }
+    throw err;
+  }
 });
 
 dealsRoutes.delete('/:id', async (c) => {

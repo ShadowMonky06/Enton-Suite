@@ -318,6 +318,7 @@ export interface Deal {
   stage_entered_at?: string | null;
   closed_at: string | null;
   paid_cents?: number;
+  offer_sales_count?: number;
   custom_fields?: Record<string, unknown>;
   source: LeadSource;
   created_at: string;
@@ -399,6 +400,7 @@ export interface DealDetail {
   timeline: Activity[];
   items?: DealItem[];
   payments?: DealPayment[];
+  offer_sales?: DealOfferSale[];
 }
 
 export interface DashboardSummary {
@@ -689,6 +691,9 @@ export interface WorkspaceConfig {
   rep_restricted: boolean;
   can_export_csv: boolean;
   lost_reasons: string[];
+  tax_config?: ProfitabilityTaxConfig;
+  active_offers_count?: number;
+  require_offer_on_won_active?: boolean;
   custom_fields: CustomFieldDefinition[];
 }
 
@@ -1218,5 +1223,331 @@ export interface CommercialReportResponse {
     deals_count: number;
     amount_cents: number;
     rotting_count: number;
+  }>;
+}
+
+// --- FASE 10: MÓDULO RENTABILIDAD (VARIANTES SKU, 5 MODALIDADES OFERTA, IGV PERÚ Y CRUCE CTWA) ---
+export type TaxRegime = 'NRUS' | 'RER' | 'MYPE' | 'GENERAL' | 'EXEMPT';
+export type OfferType =
+  | 'single'
+  | 'fixed_pack'
+  | 'combo'
+  | 'tiered_volume'
+  | 'free_pack';
+export type NichePreset =
+  | 'fashion'
+  | 'beauty'
+  | 'food'
+  | 'services'
+  | 'retail'
+  | 'custom';
+
+export interface ProfitabilityTaxConfig {
+  tax_regime: TaxRegime;
+  igv_rate_pct: number;
+  prices_include_igv: boolean;
+  costs_include_igv: boolean;
+  tax_configured: boolean;
+  require_offer_on_won: boolean;
+  niche_preset: NichePreset;
+  manual_ad_spend_cents: number;
+}
+
+export interface ProductVariant {
+  id: string;
+  product_id: string;
+  sku: string;
+  variant_label: string;
+  attributes: Record<string, string>;
+  unit_price_cents: number | null;
+  unit_cost_cents: number;
+  stock_qty: number;
+  low_stock_threshold: number;
+  is_default: boolean;
+  active: boolean;
+}
+
+export interface ProfitabilityProduct {
+  id: string;
+  sku: string | null;
+  name: string;
+  description: string;
+  category: string;
+  product_kind: 'physical' | 'service';
+  unit_price_cents: number;
+  unit_cost_cents: number;
+  packaging_cost_cents: number;
+  shipping_cost_cents: number;
+  has_variants: boolean;
+  track_inventory: boolean;
+  stock_qty: number;
+  low_stock_threshold: number;
+  variant_axes: string[];
+  currency: string;
+  active: boolean;
+  variants: ProductVariant[];
+  variants_count: number;
+  min_cost_cents: number;
+  max_cost_cents: number;
+  low_stock_variants_count: number;
+  unit_max_cpa_cents: number;
+  unit_margin_pct: number;
+}
+
+export interface OfferTierRule {
+  min_qty: number;
+  max_qty: number | null;
+  unit_price_cents: number;
+}
+
+export interface OfferComponent {
+  id?: string;
+  product_id: string;
+  variant_id?: string | null;
+  quantity: number;
+  product_name?: string;
+  product_category?: string;
+  variant_sku?: string | null;
+  variant_label?: string | null;
+}
+
+export interface SalesOffer {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  offer_type: OfferType;
+  sale_price_cents: number;
+  currency: string;
+  required_qty: number;
+  free_pack_scope: 'all' | 'categories' | 'products';
+  free_pack_categories: string[];
+  free_pack_product_ids: string[];
+  tiers: OfferTierRule[];
+  components: OfferComponent[];
+  allow_price_override: boolean;
+  min_margin_pct: number;
+  estimated_shipping_cents: number;
+  payment_fee_pct: number;
+  sales_commission_pct: number;
+  active: boolean;
+  economics_preview: {
+    reference_price_cents: number;
+    net_revenue_cents: number;
+    igv_net_min_cents: number;
+    igv_net_max_cents: number;
+    cogs_min_cents: number;
+    cogs_max_cents: number;
+    commission_cents: number;
+    max_cpa_min_cents: number;
+    max_cpa_max_cents: number;
+    breakeven_roas: number;
+    margin_pct_min: number;
+    margin_pct_max: number;
+  };
+}
+
+export interface WonSalePayload {
+  items: Array<{
+    offer_id: string;
+    quantity_packs: number;
+    override_gross_revenue_cents?: number | null;
+    shipping_cents?: number | null;
+    variants: Array<{ variant_id: string; quantity: number }>;
+  }>;
+}
+
+export interface DealOfferSaleVariant {
+  id: string;
+  deal_offer_sale_id: string;
+  product_id: string | null;
+  variant_id: string | null;
+  sku_snapshot: string;
+  product_name_snapshot: string;
+  variant_label_snapshot: string;
+  quantity: number;
+  unit_cost_cents_snapshot: number;
+  line_cost_cents_snapshot: number;
+  stock_deducted: number;
+}
+
+export interface DealOfferSale {
+  id: string;
+  deal_id: string;
+  offer_id: string | null;
+  offer_code_snapshot: string;
+  offer_name_snapshot: string;
+  offer_type_snapshot: OfferType;
+  quantity_packs: number;
+  total_units: number;
+  gross_revenue_cents: number;
+  net_revenue_cents: number;
+  igv_sales_cents: number;
+  igv_credit_cents: number;
+  igv_net_payable_cents: number;
+  cogs_gross_cents: number;
+  cogs_net_cents: number;
+  shipping_cents: number;
+  commission_cents: number;
+  contribution_margin_cents: number;
+  tax_regime_snapshot: TaxRegime;
+  igv_rate_snapshot: number;
+  costs_include_igv_snapshot: number;
+  fulfillment_status: string;
+  ctwa_ad_id_snapshot: string | null;
+  sold_at: string;
+  variants: DealOfferSaleVariant[];
+}
+
+export interface ProfitabilityOfferRow {
+  offer_id: string | null;
+  offer_code: string;
+  offer_name: string;
+  offer_type: OfferType;
+  deals_count: number;
+  packs_sold: number;
+  units_sold: number;
+  avg_sale_price_cents: number;
+  gross_revenue_cents: number;
+  net_revenue_cents: number;
+  igv_sales_cents: number;
+  igv_credit_cents: number;
+  igv_net_payable_cents: number;
+  cogs_gross_cents: number;
+  cogs_net_cents: number;
+  avg_unit_cogs_cents: number;
+  shipping_cents: number;
+  commission_cents: number;
+  contribution_margin_cents: number;
+  max_cpa_cents: number;
+  attributed_marketing_spend_cents: number;
+  real_cpa_cents: number;
+  net_profit_cents: number;
+  net_margin_pct: number;
+  status: 'star' | 'profitable' | 'tight' | 'loss';
+  top_variants: Array<{
+    sku: string;
+    product_name: string;
+    variant_label: string;
+    units_sold: number;
+    total_cost_cents: number;
+  }>;
+  source_ads: Array<{
+    ad_id: string;
+    ad_name: string;
+    deals_count: number;
+    attributed_spend_cents: number;
+  }>;
+}
+
+export interface AdToOfferRow {
+  ad_id: string;
+  ad_name: string;
+  campaign_name: string;
+  channel: string;
+  spend_cents: number;
+  leads_count: number;
+  cpl_cents: number;
+  won_deals_count: number;
+  cpa_cents: number;
+  conversion_rate_pct: number;
+  gross_revenue_cents: number;
+  contribution_margin_cents: number;
+  net_profit_cents: number;
+  roas: number;
+  poas: number;
+  offers_sold: Array<{
+    offer_id: string | null;
+    offer_code: string;
+    offer_name: string;
+    deals_count: number;
+    packs_sold: number;
+    gross_revenue_cents: number;
+    contribution_margin_cents: number;
+    attributed_spend_cents: number;
+    net_profit_cents: number;
+  }>;
+}
+
+export interface ProfitabilityOverviewResponse {
+  currency: string;
+  tenant_name: string;
+  period: { range: string; from: string | null; to: string | null };
+  tax_config: ProfitabilityTaxConfig;
+  catalog_counts: {
+    products_count: number;
+    active_offers_count: number;
+  };
+  growth_integration: {
+    state: 'active' | 'quoted' | 'requested' | 'inactive';
+    active: boolean;
+    latest_request: {
+      id: string;
+      status: ExtensionRequestStatus;
+      quoted_setup_cents: number | null;
+      quoted_monthly_cents: number | null;
+      currency: string;
+      agency_notes: string;
+      created_at: string;
+      updated_at: string;
+    } | null;
+    meta_ads_connected: boolean;
+    last_ads_sync_at: string | null;
+  };
+  summary: {
+    deals_won_count: number;
+    offers_sold_count: number;
+    units_sold_count: number;
+    gross_revenue_cents: number;
+    net_revenue_cents: number;
+    igv_sales_cents: number;
+    igv_credit_cents: number;
+    igv_net_payable_cents: number;
+    cogs_gross_cents: number;
+    cogs_net_cents: number;
+    shipping_cents: number;
+    commission_cents: number;
+    contribution_margin_cents: number;
+    marketing_spend_cents: number;
+    attributed_marketing_spend_cents: number;
+    unattributed_ad_spend_cents: number;
+    leads_count: number;
+    cpl_cents: number;
+    real_cpa_cents: number;
+    avg_max_cpa_cents: number;
+    net_profit_cents: number;
+    net_margin_pct: number;
+    roas: number;
+    poas: number;
+  };
+  by_offer: ProfitabilityOfferRow[];
+  ad_to_offers: AdToOfferRow[];
+  recent_sales: Array<{
+    id: string;
+    deal_id: string;
+    deal_title: string;
+    contact_name: string | null;
+    offer_code: string;
+    offer_name: string;
+    offer_type: OfferType;
+    quantity_packs: number;
+    total_units: number;
+    gross_revenue_cents: number;
+    net_revenue_cents: number;
+    igv_net_payable_cents: number;
+    cogs_gross_cents: number;
+    contribution_margin_cents: number;
+    attributed_marketing_spend_cents: number;
+    tax_regime: TaxRegime;
+    ctwa_ad_id: string | null;
+    ctwa_ad_name: string | null;
+    sold_at: string;
+    variants: Array<{
+      sku: string;
+      product_name: string;
+      variant_label: string;
+      quantity: number;
+      unit_cost_cents: number;
+    }>;
   }>;
 }

@@ -46,15 +46,24 @@ import {
   MediaStorageStatus,
   MessageDirection,
   MetaWhatsAppTemplate,
+  NichePreset,
+  OfferComponent,
+  OfferTierRule,
+  OfferType,
   OperationalReportResponse,
   PaymentMethod,
   Pipeline,
   PipelineStage,
   Product,
+  ProfitabilityOverviewResponse,
+  ProfitabilityProduct,
   ProfitabilityResponse,
+  ProfitabilityTaxConfig,
   QuickReply,
+  SalesOffer,
   Tag,
   TaskPriority,
+  TaxRegime,
   TeamMember,
   Tenant,
   TenantAddonRecord,
@@ -64,6 +73,7 @@ import {
   TenantExtensionRecord,
   TenantPlan,
   TenantStatus,
+  WonSalePayload,
   WorkspaceConfig,
   WorkspaceMode,
 } from '../types/api';
@@ -630,16 +640,35 @@ export const apiClient = {
 
   moveDeal: (
     id: string,
-    payload: { stage_id: string; position: number; lost_reason?: string | null }
+    payload: {
+      stage_id: string;
+      position: number;
+      lost_reason?: string | null;
+      won_sale?: WonSalePayload;
+    }
   ) =>
     request<{
       ok: boolean;
       id: string;
       stage_id: string;
       status: string;
+      amount_cents?: number;
       closed_at: string | null;
+      offer_sale_ids?: string[];
     }>(`/api/v1/deals/${id}/move`, {
       method: 'PATCH',
+      body: payload,
+    }),
+
+  saveDealOfferSales: (dealId: string, payload: WonSalePayload) =>
+    request<{
+      ok: boolean;
+      deal_id: string;
+      amount_cents: number;
+      contribution_margin_cents: number;
+      sale_ids: string[];
+    }>(`/api/v1/deals/${dealId}/offer-sales`, {
+      method: 'POST',
       body: payload,
     }),
 
@@ -1629,5 +1658,231 @@ export const apiClient = {
     request<{ ok: boolean; recommendation?: Record<string, unknown> }>(
       `/api/v1/addons/growth/recommendations/${id}`,
       { method: 'PATCH', body: { status } }
+    ),
+
+  // --- FASE 10: MÓDULO RENTABILIDAD (PRODUCTOS/VARIANTES, OFERTAS, IGV PERÚ Y CRUCE CTWA) ---
+  getProfitabilityConfig: () =>
+    request<{
+      currency: string;
+      industry: string;
+      active_offers_count: number;
+      config: ProfitabilityTaxConfig;
+    }>('/api/v1/profitability/config'),
+
+  patchProfitabilityConfig: (payload: {
+    tax_regime?: TaxRegime;
+    igv_rate_pct?: number;
+    prices_include_igv?: boolean;
+    costs_include_igv?: boolean;
+    require_offer_on_won?: boolean;
+    niche_preset?: NichePreset;
+    manual_ad_spend_cents?: number;
+  }) =>
+    request<{ ok: boolean; config: ProfitabilityTaxConfig }>(
+      '/api/v1/profitability/config',
+      { method: 'PATCH', body: payload }
+    ),
+
+  getProfitabilityProducts: (params?: {
+    q?: string;
+    category?: string;
+    include_inactive?: boolean;
+  }) =>
+    request<{
+      currency: string;
+      categories: string[];
+      products: ProfitabilityProduct[];
+    }>(
+      `/api/v1/profitability/products${buildQuery({
+        q: params?.q,
+        category: params?.category,
+        include_inactive: params?.include_inactive ? '1' : undefined,
+      })}`
+    ),
+
+  createProfitabilityProduct: (payload: {
+    sku?: string | null;
+    name: string;
+    description?: string;
+    category?: string;
+    product_kind?: 'physical' | 'service';
+    unit_price_cents: number;
+    unit_cost_cents: number;
+    packaging_cost_cents?: number;
+    shipping_cost_cents?: number;
+    has_variants?: boolean;
+    track_inventory?: boolean;
+    stock_qty?: number;
+    low_stock_threshold?: number;
+    variant_axes?: string[];
+    variants?: Array<{
+      sku: string;
+      variant_label: string;
+      attributes?: Record<string, string>;
+      unit_price_cents?: number | null;
+      unit_cost_cents: number;
+      stock_qty: number;
+      low_stock_threshold?: number;
+      active?: boolean;
+    }>;
+    currency?: string;
+    active?: boolean;
+  }) =>
+    request<{ id: string; variants_created: number; variant_ids: string[] }>(
+      '/api/v1/profitability/products',
+      { method: 'POST', body: payload }
+    ),
+
+  patchProfitabilityProduct: (
+    id: string,
+    payload: {
+      sku?: string | null;
+      name?: string;
+      description?: string;
+      category?: string;
+      product_kind?: 'physical' | 'service';
+      unit_price_cents?: number;
+      unit_cost_cents?: number;
+      packaging_cost_cents?: number;
+      shipping_cost_cents?: number;
+      has_variants?: boolean;
+      track_inventory?: boolean;
+      stock_qty?: number;
+      low_stock_threshold?: number;
+      variant_axes?: string[];
+      active?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/profitability/products/${id}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  deleteProfitabilityProduct: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/profitability/products/${id}`, {
+      method: 'DELETE',
+    }),
+
+  addProductVariants: (
+    productId: string,
+    variants: Array<{
+      sku: string;
+      variant_label: string;
+      attributes?: Record<string, string>;
+      unit_price_cents?: number | null;
+      unit_cost_cents: number;
+      stock_qty: number;
+      low_stock_threshold?: number;
+      active?: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean; created_count: number; variant_ids: string[] }>(
+      `/api/v1/profitability/products/${productId}/variants`,
+      { method: 'POST', body: { variants } }
+    ),
+
+  patchProductVariant: (
+    variantId: string,
+    payload: {
+      sku?: string;
+      variant_label?: string;
+      attributes?: Record<string, string>;
+      unit_price_cents?: number | null;
+      unit_cost_cents?: number;
+      stock_qty?: number;
+      low_stock_threshold?: number;
+      active?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/v1/profitability/variants/${variantId}`,
+      { method: 'PATCH', body: payload }
+    ),
+
+  deleteProductVariant: (variantId: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/v1/profitability/variants/${variantId}`,
+      { method: 'DELETE' }
+    ),
+
+  getProfitabilityOffers: (includeInactive = false) =>
+    request<{
+      currency: string;
+      tax_config: ProfitabilityTaxConfig;
+      offers: SalesOffer[];
+    }>(
+      `/api/v1/profitability/offers${buildQuery({
+        include_inactive: includeInactive ? '1' : undefined,
+      })}`
+    ),
+
+  createProfitabilityOffer: (payload: {
+    code?: string;
+    name: string;
+    description?: string;
+    offer_type: OfferType;
+    sale_price_cents: number;
+    required_qty: number;
+    free_pack_scope?: 'all' | 'categories' | 'products';
+    free_pack_categories?: string[];
+    free_pack_product_ids?: string[];
+    tiers?: OfferTierRule[];
+    components?: OfferComponent[];
+    allow_price_override?: boolean;
+    min_margin_pct?: number;
+    estimated_shipping_cents?: number;
+    payment_fee_pct?: number;
+    sales_commission_pct?: number;
+    active?: boolean;
+  }) =>
+    request<{ id: string; code: string }>('/api/v1/profitability/offers', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchProfitabilityOffer: (
+    offerId: string,
+    payload: Partial<{
+      code: string;
+      name: string;
+      description: string;
+      offer_type: OfferType;
+      sale_price_cents: number;
+      required_qty: number;
+      free_pack_scope: 'all' | 'categories' | 'products';
+      free_pack_categories: string[];
+      free_pack_product_ids: string[];
+      tiers: OfferTierRule[];
+      components: OfferComponent[];
+      allow_price_override: boolean;
+      min_margin_pct: number;
+      estimated_shipping_cents: number;
+      payment_fee_pct: number;
+      sales_commission_pct: number;
+      active: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/v1/profitability/offers/${offerId}`,
+      { method: 'PATCH', body: payload }
+    ),
+
+  deleteProfitabilityOffer: (offerId: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/v1/profitability/offers/${offerId}`,
+      { method: 'DELETE' }
+    ),
+
+  getProfitabilityOverview: (params?: {
+    range?: 'today' | '7d' | '30d' | 'this_month' | 'all' | 'custom';
+    from?: string;
+    to?: string;
+  }) =>
+    request<ProfitabilityOverviewResponse>(
+      `/api/v1/profitability/overview${buildQuery({
+        range: params?.range ?? '30d',
+        from: params?.from,
+        to: params?.to,
+      })}`
     ),
 };

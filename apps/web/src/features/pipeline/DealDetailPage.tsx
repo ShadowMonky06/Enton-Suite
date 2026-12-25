@@ -14,6 +14,7 @@ import {
   Paperclip,
   Plus,
   Printer,
+  Tag,
   Trash2,
   Upload,
   UserRound,
@@ -27,7 +28,7 @@ import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { apiClient } from '../../lib/apiClient';
+import { apiClient, ApiError } from '../../lib/apiClient';
 import {
   buildWhatsAppHref,
   formatDateShort,
@@ -35,8 +36,13 @@ import {
   SOURCE_LABELS,
 } from '../../lib/formatters';
 import { getTenantEnabledModules } from '../../lib/modules';
-import { MediaFileSummary, PaymentMethod } from '../../types/api';
+import {
+  MediaFileSummary,
+  PaymentMethod,
+  WonSalePayload,
+} from '../../types/api';
 import { ActivityTimeline } from '../activities/ActivityTimeline';
+import { WonOfferSaleModal } from '../profitability/WonOfferSaleModal';
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -80,6 +86,13 @@ export const DealDetailPage: React.FC = () => {
   const [uploadingDealFile, setUploadingDealFile] = useState(false);
 
   const [quoteModalOpen, setQuoteModalOpen] = useState(false);
+  const [pendingWonStageId, setPendingWonStageId] = useState<string | null>(null);
+  const [editOfferOpen, setEditOfferOpen] = useState(false);
+
+  const { data: workspaceConfig } = useQuery({
+    queryKey: ['workspace-config'],
+    queryFn: apiClient.getWorkspaceConfig,
+  });
 
   const { data, isLoading } = useQuery({
     queryKey: ['deal-detail', id],
@@ -182,19 +195,63 @@ export const DealDetailPage: React.FC = () => {
     mutationFn: ({
       stageId,
       lostReason,
+      wonSale,
     }: {
       stageId: string;
       lostReason?: string | null;
+      wonSale?: WonSalePayload;
     }) =>
       apiClient.moveDeal(id!, {
         stage_id: stageId,
         position: 0,
         lost_reason: lostReason ?? null,
+        won_sale: wonSale,
       }),
     onSuccess: () => {
+      setPendingWonStageId(null);
       qc.invalidateQueries({ queryKey: ['deal-detail', id] });
       qc.invalidateQueries({ queryKey: ['deals'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      qc.invalidateQueries({ queryKey: ['profitability-overview'] });
+      qc.invalidateQueries({ queryKey: ['profitability-products'] });
+    },
+    onError: (err, vars) => {
+      if (
+        err instanceof ApiError &&
+        (err.body as { code?: string } | undefined)?.code ===
+          'OFFER_REQUIRED_ON_WON'
+      ) {
+        setPendingWonStageId(vars.stageId);
+        return;
+      }
+      toast({
+        title: 'No se pudo cambiar de etapa',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
+    },
+  });
+
+  const saveOfferSaleMutation = useMutation({
+    mutationFn: (payload: WonSalePayload) =>
+      apiClient.saveDealOfferSales(id!, payload),
+    onSuccess: () => {
+      setEditOfferOpen(false);
+      qc.invalidateQueries({ queryKey: ['deal-detail', id] });
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      qc.invalidateQueries({ queryKey: ['profitability-overview'] });
+      qc.invalidateQueries({ queryKey: ['profitability-products'] });
+      toast({
+        title: 'Oferta y variantes actualizadas',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo guardar la oferta',
+        description: err.message,
+        variant: 'error',
+      });
     },
   });
 
@@ -278,6 +335,7 @@ export const DealDetailPage: React.FC = () => {
   const { deal, timeline } = data;
   const items = data.items ?? [];
   const payments = data.payments ?? [];
+  const offerSales = data.offer_sales ?? [];
   const paidCents = Number(deal.paid_cents ?? 0);
   const balanceCents = Math.max(0, Number(deal.amount_cents) - paidCents);
   const paidPct =
@@ -386,6 +444,13 @@ export const DealDetailPage: React.FC = () => {
                         stageId: stg.id,
                         lostReason: reason,
                       });
+                    } else if (
+                      stg.stage_type === 'won' &&
+                      !isCurrent &&
+                      workspaceConfig?.require_offer_on_won_active &&
+                      offerSales.length === 0
+                    ) {
+                      setPendingWonStageId(stg.id);
                     } else {
                       moveMutation.mutate({ stageId: stg.id });
                     }
@@ -419,6 +484,66 @@ export const DealDetailPage: React.FC = () => {
         {deal.status === 'lost' && deal.lost_reason && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
             <strong>Motivo de pérdida:</strong> {deal.lost_reason}
+          </div>
+        )}
+
+        {(offerSales.length > 0 ||
+          (workspaceConfig?.active_offers_count ?? 0) > 0) && (
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                <Tag className="h-3.5 w-3.5" />
+                Oferta y Variantes Vendidas ({offerSales.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditOfferOpen(true)}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-emerald-500/40 text-[11px] font-medium text-slate-200"
+              >
+                {offerSales.length > 0 ? 'Cambiar oferta / variantes' : 'Registrar oferta'}
+              </button>
+            </div>
+            {offerSales.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                Aún sin oferta seleccionada. Al mover el negocio a Ganado se solicitará elegir la oferta y variantes.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {offerSales.map((os) => (
+                  <div
+                    key={os.id}
+                    className="p-2.5 rounded-lg bg-slate-950/75 border border-slate-800 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-semibold text-slate-100">
+                        {os.quantity_packs}× {os.offer_name_snapshot}
+                      </span>
+                      <span className="tabular-nums text-[11px] text-emerald-400 font-semibold">
+                        PVP {formatMoneyFromCents(os.gross_revenue_cents, deal.currency)} · COGS{' '}
+                        {formatMoneyFromCents(os.cogs_gross_cents, deal.currency)} · Margen{' '}
+                        {formatMoneyFromCents(os.contribution_margin_cents, deal.currency)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {os.variants.map((v) => (
+                        <span
+                          key={v.id}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300"
+                        >
+                          {v.quantity}× {v.product_name_snapshot} ·{' '}
+                          <strong className="text-indigo-300">
+                            {v.variant_label_snapshot}
+                          </strong>{' '}
+                          <span className="font-mono text-slate-500">
+                            ({v.sku_snapshot})
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1146,6 +1271,24 @@ export const DealDetailPage: React.FC = () => {
           </button>
         </div>
       </Modal>
+
+      <WonOfferSaleModal
+        open={Boolean(pendingWonStageId) || editOfferOpen}
+        onClose={() => {
+          setPendingWonStageId(null);
+          setEditOfferOpen(false);
+        }}
+        dealTitle={deal.title}
+        currency={deal.currency}
+        submitting={moveMutation.isPending || saveOfferSaleMutation.isPending}
+        onConfirm={(wonSale) => {
+          if (pendingWonStageId) {
+            moveMutation.mutate({ stageId: pendingWonStageId, wonSale });
+          } else {
+            saveOfferSaleMutation.mutate(wonSale);
+          }
+        }}
+      />
     </div>
   );
 };

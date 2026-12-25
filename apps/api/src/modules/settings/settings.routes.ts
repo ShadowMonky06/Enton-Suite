@@ -10,6 +10,7 @@ import {
 import { DEFAULT_LOST_REASONS } from '../../lib/defaults';
 import { createId, generateSecretToken, slugify } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
+import { loadTenantTaxConfig } from '../../lib/profitability-engine';
 import {
   checkMetaWabaSubscription,
   fetchMetaWhatsAppTemplates,
@@ -124,7 +125,8 @@ settingsRoutes.use('*', requireAuth, requireTenantContext);
 // Configuración no sensible accesible para todo el equipo del tenant (privacidad, motivos, campos personalizados, módulos y Add-Ons)
 settingsRoutes.get('/workspace-config', async (c) => {
   const tenantId = c.get('tenantId');
-  const [settingsRow, customFieldsRes, addonsRes] = await Promise.all([
+  const [settingsRow, customFieldsRes, addonsRes, taxConfig, activeOffersRow] =
+    await Promise.all([
     c.env.DB.prepare(
       `SELECT restrict_reps_to_own_records, allow_member_csv_export, lost_reasons_json,
               workspace_mode, standalone_addon_id, growth_api_url, growth_tenant_id, growth_interop_secret
@@ -160,13 +162,26 @@ settingsRoutes.get('/workspace-config', async (c) => {
         billing_mode: string;
         trial_ends_at: string | null;
       }>(),
+    loadTenantTaxConfig(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM sales_offers WHERE tenant_id = ? AND active = 1`
+    )
+      .bind(tenantId)
+      .first<{ cnt: number }>(),
   ]);
 
   const activeExtensions = c.get('tenantActiveExtensions') ?? [];
+  const activeOffersCount = Number(activeOffersRow?.cnt ?? 0);
+  const enabledModules = c.get('tenantEnabledModules') ?? [];
+  const activeAddons = c.get('tenantActiveAddons') ?? [];
+  const hasProfitability =
+    enabledModules.includes('profitability') ||
+    activeAddons.includes('addon_profitability') ||
+    activeExtensions.includes('ext_entongrowth');
 
   return c.json({
-    enabled_modules: c.get('tenantEnabledModules'),
-    active_addons: c.get('tenantActiveAddons'),
+    enabled_modules: enabledModules,
+    active_addons: activeAddons,
     active_extensions: activeExtensions,
     addons: addonsRes.results,
     workspace_mode: (settingsRow?.workspace_mode || 'suite') as
@@ -181,6 +196,10 @@ settingsRoutes.get('/workspace-config', async (c) => {
     rep_restricted: c.get('repRestricted'),
     can_export_csv: c.get('allowMemberCsvExport'),
     lost_reasons: parseLostReasons(settingsRow?.lost_reasons_json),
+    tax_config: taxConfig,
+    active_offers_count: activeOffersCount,
+    require_offer_on_won_active:
+      hasProfitability && taxConfig.require_offer_on_won && activeOffersCount > 0,
     custom_fields: customFieldsRes.results.map((cf) => ({
       ...cf,
       required: Number(cf.required ?? 0) === 1,

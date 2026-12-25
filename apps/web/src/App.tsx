@@ -178,6 +178,19 @@ const RequireModule: React.FC<{
   return <>{children}</>;
 };
 
+const CatalogRedirectOrPage: React.FC = () => {
+  const { activeTenant } = useAuth();
+  const enabled = getTenantEnabledModules(activeTenant);
+  if (enabled.has('profitability')) {
+    return <Navigate to="/profitability/products" replace />;
+  }
+  return (
+    <RequireModule moduleId="catalog">
+      <CatalogPage />
+    </RequireModule>
+  );
+};
+
 const AppRoutes: React.FC = () => {
   const { splash } = useAuth();
 
@@ -297,9 +310,7 @@ const AppRoutes: React.FC = () => {
             <Route
               path="catalog"
               element={
-                <RequireModule moduleId="catalog">
-                  <CatalogPage />
-                </RequireModule>
+                <CatalogRedirectOrPage />
               }
             />
             <Route
@@ -312,6 +323,14 @@ const AppRoutes: React.FC = () => {
             />
             <Route
               path="profitability"
+              element={
+                <RequireModule moduleId="profitability">
+                  <ProfitabilityAddonPage />
+                </RequireModule>
+              }
+            />
+            <Route
+              path="profitability/:section"
               element={
                 <RequireModule moduleId="profitability">
                   <ProfitabilityAddonPage />

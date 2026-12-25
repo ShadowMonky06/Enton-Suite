@@ -1,0 +1,2106 @@
+import { Hono } from 'hono';
+import { createMiddleware } from 'hono/factory';
+import { z } from 'zod';
+import { recordAuditLog } from '../../lib/audit';
+import { createId, slugify } from '../../lib/ids';
+import {
+  computeSaleFinancials,
+  loadTenantTaxConfig,
+  OfferTierRule,
+  OfferType,
+  resolveTieredUnitPriceCents,
+} from '../../lib/profitability-engine';
+import {
+  requireAuth,
+  requireOwnerOrAgency,
+  requireTenantContext,
+} from '../../middleware/auth.middleware';
+import { AppEnv } from '../../types/env';
+
+const taxConfigPatchSchema = z.object({
+  tax_regime: z.enum(['NRUS', 'RER', 'MYPE', 'GENERAL', 'EXEMPT']).optional(),
+  igv_rate_pct: z.number().min(0).max(35).optional(),
+  prices_include_igv: z.boolean().optional(),
+  costs_include_igv: z.boolean().optional(),
+  require_offer_on_won: z.boolean().optional(),
+  niche_preset: z
+    .enum(['fashion', 'beauty', 'food', 'services', 'retail', 'custom'])
+    .optional(),
+  manual_ad_spend_cents: z.number().int().nonnegative().optional(),
+});
+
+const variantInputSchema = z.object({
+  sku: z.string().min(1, 'El SKU de variante es obligatorio.').max(64),
+  variant_label: z.string().min(1).max(120),
+  attributes: z.record(z.string()).default({}),
+  unit_price_cents: z.number().int().nonnegative().nullable().optional(),
+  unit_cost_cents: z.number().int().nonnegative().default(0),
+  stock_qty: z.number().int().default(0),
+  low_stock_threshold: z.number().int().nonnegative().default(5),
+  active: z.boolean().default(true),
+});
+
+const createProductSchema = z.object({
+  sku: z.string().max(48).nullable().optional(),
+  name: z.string().min(2, 'El nombre del producto es obligatorio.').max(140),
+  description: z.string().max(600).default(''),
+  category: z.string().max(60).default('General'),
+  product_kind: z.enum(['physical', 'service']).default('physical'),
+  unit_price_cents: z.number().int().nonnegative(),
+  unit_cost_cents: z.number().int().nonnegative().default(0),
+  packaging_cost_cents: z.number().int().nonnegative().default(0),
+  shipping_cost_cents: z.number().int().nonnegative().default(0),
+  has_variants: z.boolean().default(false),
+  track_inventory: z.boolean().default(true),
+  stock_qty: z.number().int().default(0),
+  low_stock_threshold: z.number().int().nonnegative().default(5),
+  variant_axes: z.array(z.string().min(1).max(40)).max(3).default([]),
+  variants: z.array(variantInputSchema).default([]),
+  currency: z.string().min(3).max(5).optional(),
+  active: z.boolean().default(true),
+});
+
+const patchProductSchema = z.object({
+  sku: z.string().max(48).nullable().optional(),
+  name: z.string().min(2).max(140).optional(),
+  description: z.string().max(600).optional(),
+  category: z.string().max(60).optional(),
+  product_kind: z.enum(['physical', 'service']).optional(),
+  unit_price_cents: z.number().int().nonnegative().optional(),
+  unit_cost_cents: z.number().int().nonnegative().optional(),
+  packaging_cost_cents: z.number().int().nonnegative().optional(),
+  shipping_cost_cents: z.number().int().nonnegative().optional(),
+  has_variants: z.boolean().optional(),
+  track_inventory: z.boolean().optional(),
+  stock_qty: z.number().int().optional(),
+  low_stock_threshold: z.number().int().nonnegative().optional(),
+  variant_axes: z.array(z.string().min(1).max(40)).max(3).optional(),
+  active: z.boolean().optional(),
+});
+
+const batchVariantsSchema = z.object({
+  variants: z.array(variantInputSchema).min(1).max(100),
+});
+
+const patchVariantSchema = z.object({
+  sku: z.string().min(1).max(64).optional(),
+  variant_label: z.string().min(1).max(120).optional(),
+  attributes: z.record(z.string()).optional(),
+  unit_price_cents: z.number().int().nonnegative().nullable().optional(),
+  unit_cost_cents: z.number().int().nonnegative().optional(),
+  stock_qty: z.number().int().optional(),
+  low_stock_threshold: z.number().int().nonnegative().optional(),
+  active: z.boolean().optional(),
+});
+
+const offerComponentSchema = z.object({
+  product_id: z.string().min(1),
+  variant_id: z.string().nullable().optional(),
+  quantity: z.number().int().positive().default(1),
+});
+
+const offerTierSchema = z.object({
+  min_qty: z.number().int().positive(),
+  max_qty: z.number().int().positive().nullable().optional(),
+  unit_price_cents: z.number().int().nonnegative(),
+});
+
+const createOfferSchema = z.object({
+  code: z.string().min(2).max(48).optional(),
+  name: z.string().min(2, 'El nombre de la oferta es obligatorio.').max(140),
+  description: z.string().max(500).default(''),
+  offer_type: z.enum([
+    'single',
+    'fixed_pack',
+    'combo',
+    'tiered_volume',
+    'free_pack',
+  ]),
+  sale_price_cents: z.number().int().nonnegative().default(0),
+  required_qty: z.number().int().positive().default(1),
+  free_pack_scope: z.enum(['all', 'categories', 'products']).default('all'),
+  free_pack_categories: z.array(z.string().min(1)).default([]),
+  free_pack_product_ids: z.array(z.string().min(1)).default([]),
+  tiers: z.array(offerTierSchema).default([]),
+  components: z.array(offerComponentSchema).default([]),
+  allow_price_override: z.boolean().default(false),
+  min_margin_pct: z.number().min(0).max(100).default(15),
+  estimated_shipping_cents: z.number().int().nonnegative().default(0),
+  payment_fee_pct: z.number().min(0).max(100).default(0),
+  sales_commission_pct: z.number().min(0).max(100).default(0),
+  active: z.boolean().default(true),
+});
+
+const patchOfferSchema = createOfferSchema.partial();
+
+/**
+ * Permite acceso si el tenant tiene activo el módulo Rentabilidad,
+ * el add-on addon_profitability, la extensión EntonGrowth, o el catálogo legado.
+ */
+const requireProfitabilityAccess = createMiddleware<AppEnv>(async (c, next) => {
+  const user = c.get('user');
+  if (user.role === 'AGENCY_ADMIN') {
+    await next();
+    return;
+  }
+  const enabledMods = c.get('tenantEnabledModules') ?? [];
+  const activeAddons = c.get('tenantActiveAddons') ?? [];
+  const activeExts = c.get('tenantActiveExtensions') ?? [];
+  const allowed =
+    enabledMods.includes('profitability') ||
+    enabledMods.includes('catalog') ||
+    activeAddons.includes('addon_profitability') ||
+    activeAddons.includes('addon_catalog') ||
+    activeExts.includes('ext_entongrowth');
+
+  if (!allowed) {
+    return c.json(
+      {
+        error: 'El módulo de Rentabilidad no está habilitado para esta empresa.',
+        code: 'MODULE_DISABLED',
+        module: 'profitability',
+      },
+      403
+    );
+  }
+  await next();
+});
+
+function buildDateWindow(
+  range: string,
+  fromParam?: string | null,
+  toParam?: string | null
+): { range: string; from: string | null; to: string | null } {
+  const now = new Date();
+  const toIsoDate = (d: Date) => d.toISOString().slice(0, 10);
+
+  if (range === 'all') {
+    return { range: 'all', from: null, to: null };
+  }
+  if (range === 'today') {
+    const today = toIsoDate(now);
+    return { range: 'today', from: `${today} 00:00:00`, to: `${today} 23:59:59` };
+  }
+  if (range === '7d') {
+    const start = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
+    return {
+      range: '7d',
+      from: `${toIsoDate(start)} 00:00:00`,
+      to: `${toIsoDate(now)} 23:59:59`,
+    };
+  }
+  if (range === 'this_month') {
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    return {
+      range: 'this_month',
+      from: `${toIsoDate(start)} 00:00:00`,
+      to: `${toIsoDate(now)} 23:59:59`,
+    };
+  }
+  if (range === 'custom' && fromParam && toParam) {
+    return {
+      range: 'custom',
+      from: `${fromParam.slice(0, 10)} 00:00:00`,
+      to: `${toParam.slice(0, 10)} 23:59:59`,
+    };
+  }
+  // default 30d
+  const start = new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000);
+  return {
+    range: '30d',
+    from: `${toIsoDate(start)} 00:00:00`,
+    to: `${toIsoDate(now)} 23:59:59`,
+  };
+}
+
+export const profitabilityRoutes = new Hono<AppEnv>();
+
+profitabilityRoutes.use('*', requireAuth, requireTenantContext, requireProfitabilityAccess);
+
+// ============================================================================
+// 1. CONFIGURACIÓN FISCAL (IGV PERÚ) Y REGLAS DEL MÓDULO
+// ============================================================================
+
+profitabilityRoutes.get('/config', async (c) => {
+  const tenantId = c.get('tenantId');
+  const [taxConfig, tenantRow, offersCountRow] = await Promise.all([
+    loadTenantTaxConfig(c.env.DB, tenantId),
+    c.env.DB.prepare('SELECT currency, industry FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string; industry: string }>(),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM sales_offers WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .first<{ cnt: number }>(),
+  ]);
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    industry: tenantRow?.industry ?? '',
+    active_offers_count: Number(offersCountRow?.cnt ?? 0),
+    config: taxConfig,
+  });
+});
+
+profitabilityRoutes.patch('/config', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => null);
+  const parsed = taxConfigPatchSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Configuración tributaria inválida.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const current = await loadTenantTaxConfig(c.env.DB, tenantId);
+  const d = parsed.data;
+  const nextRegime = d.tax_regime ?? current.tax_regime;
+  const nextIgvRate =
+    d.igv_rate_pct !== undefined
+      ? d.igv_rate_pct
+      : nextRegime === 'NRUS' || nextRegime === 'EXEMPT'
+        ? 0
+        : current.igv_rate_pct || 18;
+  const nextPricesIncl =
+    d.prices_include_igv !== undefined
+      ? d.prices_include_igv
+      : current.prices_include_igv;
+  const nextCostsIncl =
+    d.costs_include_igv !== undefined
+      ? d.costs_include_igv
+      : current.costs_include_igv;
+  const nextRequireOffer =
+    d.require_offer_on_won !== undefined
+      ? d.require_offer_on_won
+      : current.require_offer_on_won;
+  const nextNiche = d.niche_preset ?? current.niche_preset;
+  const nextManualSpend =
+    d.manual_ad_spend_cents !== undefined
+      ? d.manual_ad_spend_cents
+      : current.manual_ad_spend_cents;
+
+  await c.env.DB.prepare(
+    `UPDATE tenant_settings
+     SET tax_regime = ?, igv_rate_pct = ?, prices_include_igv = ?,
+         costs_include_igv = ?, tax_configured = 1,
+         require_offer_on_won = ?, niche_preset = ?,
+         manual_ad_spend_cents = ?, updated_at = datetime('now')
+     WHERE tenant_id = ?`
+  )
+    .bind(
+      nextRegime,
+      nextIgvRate,
+      nextPricesIncl ? 1 : 0,
+      nextCostsIncl ? 1 : 0,
+      nextRequireOffer ? 1 : 0,
+      nextNiche,
+      nextManualSpend,
+      tenantId
+    )
+    .run();
+
+  await recordAuditLog(c.env.DB, {
+    tenantId,
+    actorUserId: user.userId,
+    category: 'CRM',
+    event: 'PROFITABILITY_TAX_CONFIG_UPDATED',
+    message: `${user.name} actualizó configuración fiscal (${nextRegime} · IGV ${nextIgvRate}% · compras ${nextCostsIncl ? 'con factura' : 'sin factura'}).`,
+    payload: { tax_regime: nextRegime, igv_rate_pct: nextIgvRate },
+  });
+
+  const updated = await loadTenantTaxConfig(c.env.DB, tenantId);
+  return c.json({ ok: true, config: updated });
+});
+
+// ============================================================================
+// 2. PANTALLA 1: PRODUCTOS Y VARIANTES POR SKU (MULTI-NICHO)
+// ============================================================================
+
+profitabilityRoutes.get('/products', async (c) => {
+  const tenantId = c.get('tenantId');
+  const q = c.req.query('q')?.trim().toLowerCase();
+  const category = c.req.query('category')?.trim();
+  const includeInactive = c.req.query('include_inactive') === '1';
+
+  const [productsRes, variantsRes, taxConfig, tenantRow] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT * FROM products
+       WHERE tenant_id = ? ${includeInactive ? '' : 'AND active = 1'}
+       ORDER BY active DESC, category ASC, name ASC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT * FROM product_variants
+       WHERE tenant_id = ? ${includeInactive ? '' : 'AND active = 1'}
+       ORDER BY is_default DESC, variant_label ASC, sku ASC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+    loadTenantTaxConfig(c.env.DB, tenantId),
+    c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string }>(),
+  ]);
+
+  const variantsByProduct = new Map<string, Array<Record<string, unknown>>>();
+  for (const v of variantsRes.results) {
+    const pid = String(v.product_id);
+    const list = variantsByProduct.get(pid) ?? [];
+    list.push({
+      id: v.id,
+      product_id: pid,
+      sku: String(v.sku),
+      variant_label: String(v.variant_label),
+      attributes: JSON.parse(String(v.attributes_json || '{}')),
+      unit_price_cents:
+        v.unit_price_cents != null ? Number(v.unit_price_cents) : null,
+      unit_cost_cents: Number(v.unit_cost_cents ?? 0),
+      stock_qty: Number(v.stock_qty ?? 0),
+      low_stock_threshold: Number(v.low_stock_threshold ?? 5),
+      is_default: Number(v.is_default ?? 0) === 1,
+      active: Number(v.active ?? 1) === 1,
+    });
+    variantsByProduct.set(pid, list);
+  }
+
+  let items = productsRes.results.map((p) => {
+    const pid = String(p.id);
+    const variants = variantsByProduct.get(pid) ?? [];
+    const activeVariants = variants.filter((v) => v.active);
+    const costs = activeVariants.map((v) => Number(v.unit_cost_cents ?? 0));
+    const minCost =
+      costs.length > 0 ? Math.min(...costs) : Number(p.unit_cost_cents ?? 0);
+    const maxCost =
+      costs.length > 0 ? Math.max(...costs) : Number(p.unit_cost_cents ?? 0);
+    const totalStock = activeVariants.reduce(
+      (sum, v) => sum + Number(v.stock_qty ?? 0),
+      0
+    );
+    const lowStockCount =
+      Number(p.track_inventory ?? 1) === 1
+        ? activeVariants.filter(
+            (v) =>
+              Number(v.stock_qty ?? 0) <= Number(v.low_stock_threshold ?? 5)
+          ).length
+        : 0;
+
+    const unitPreview = computeSaleFinancials({
+      grossRevenueCents: Number(p.unit_price_cents ?? 0),
+      cogsGrossCents: minCost + Number(p.packaging_cost_cents ?? 0),
+      shippingCents: Number(p.shipping_cost_cents ?? 0),
+      paymentFeePct: 0,
+      salesCommissionPct: 0,
+      tax: taxConfig,
+    });
+
+    return {
+      id: pid,
+      sku: p.sku ? String(p.sku) : null,
+      name: String(p.name),
+      description: String(p.description ?? ''),
+      category: String(p.category ?? 'General'),
+      product_kind: (p.product_kind === 'service' ? 'service' : 'physical') as
+        | 'physical'
+        | 'service',
+      unit_price_cents: Number(p.unit_price_cents ?? 0),
+      unit_cost_cents: Number(p.unit_cost_cents ?? 0),
+      packaging_cost_cents: Number(p.packaging_cost_cents ?? 0),
+      shipping_cost_cents: Number(p.shipping_cost_cents ?? 0),
+      has_variants: Number(p.has_variants ?? 0) === 1 || variants.length > 1,
+      track_inventory: Number(p.track_inventory ?? 1) === 1,
+      stock_qty: totalStock,
+      low_stock_threshold: Number(p.low_stock_threshold ?? 5),
+      variant_axes: JSON.parse(String(p.variant_axes_json || '[]')) as string[],
+      currency: String(p.currency ?? tenantRow?.currency ?? 'PEN'),
+      active: Number(p.active ?? 1) === 1,
+      variants,
+      variants_count: activeVariants.length,
+      min_cost_cents: minCost,
+      max_cost_cents: maxCost,
+      low_stock_variants_count: lowStockCount,
+      unit_max_cpa_cents: unitPreview.max_cpa_cents,
+      unit_margin_pct: unitPreview.contribution_margin_pct,
+    };
+  });
+
+  if (category && category !== 'ALL') {
+    items = items.filter((p) => p.category === category);
+  }
+  if (q) {
+    items = items.filter((p) => {
+      const matchParent =
+        p.name.toLowerCase().includes(q) ||
+        (p.sku ?? '').toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q);
+      const matchVar = p.variants.some(
+        (v) =>
+          String(v.sku).toLowerCase().includes(q) ||
+          String(v.variant_label).toLowerCase().includes(q)
+      );
+      return matchParent || matchVar;
+    });
+  }
+
+  const categories = Array.from(
+    new Set(productsRes.results.map((p) => String(p.category ?? 'General')))
+  ).sort();
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    categories,
+    products: items,
+  });
+});
+
+profitabilityRoutes.post('/products', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = createProductSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Datos de producto inválidos.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const tenantRow = await c.env.DB.prepare(
+    'SELECT currency FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{ currency: string }>();
+
+  const d = parsed.data;
+  const productId = createId('prd');
+  const currency = (d.currency || tenantRow?.currency || 'PEN').toUpperCase();
+  const baseSku =
+    d.sku?.trim().toUpperCase() ||
+    slugify(d.name).replace(/-/g, '').toUpperCase().slice(0, 8) +
+      '-' +
+      productId.slice(-4).toUpperCase();
+
+  const effectiveTrackInv = d.product_kind === 'service' ? false : d.track_inventory;
+  const hasVariants = d.has_variants || d.variants.length > 0;
+
+  const variantsToCreate =
+    d.variants.length > 0
+      ? d.variants.map((v, idx) => ({
+          id: createId('var'),
+          sku: v.sku.trim().toUpperCase(),
+          variant_label: v.variant_label.trim(),
+          attributes_json: JSON.stringify(v.attributes ?? {}),
+          unit_price_cents:
+            v.unit_price_cents !== undefined ? v.unit_price_cents : d.unit_price_cents,
+          unit_cost_cents: v.unit_cost_cents ?? d.unit_cost_cents,
+          stock_qty: effectiveTrackInv ? v.stock_qty : 0,
+          low_stock_threshold: v.low_stock_threshold ?? d.low_stock_threshold,
+          is_default: idx === 0 && !hasVariants ? 1 : 0,
+          active: v.active ? 1 : 0,
+        }))
+      : [
+          {
+            id: createId('var'),
+            sku: baseSku,
+            variant_label: d.product_kind === 'service' ? 'Servicio estándar' : 'Estándar',
+            attributes_json: '{}',
+            unit_price_cents: d.unit_price_cents,
+            unit_cost_cents: d.unit_cost_cents,
+            stock_qty: effectiveTrackInv ? d.stock_qty : 0,
+            low_stock_threshold: d.low_stock_threshold,
+            is_default: 1,
+            active: d.active ? 1 : 0,
+          },
+        ];
+
+  // Validar SKUs únicos dentro del payload y contra la BD
+  const skus = variantsToCreate.map((v) => v.sku);
+  if (new Set(skus).size !== skus.length) {
+    return c.json(
+      { error: 'Hay SKUs duplicados dentro de las variantes del producto.' },
+      400
+    );
+  }
+  const ph = skus.map(() => '?').join(', ');
+  const { results: existingSkus } = await c.env.DB.prepare(
+    `SELECT sku FROM product_variants WHERE tenant_id = ? AND sku IN (${ph})`
+  )
+    .bind(tenantId, ...skus)
+    .all<{ sku: string }>();
+  if (existingSkus.length > 0) {
+    return c.json(
+      {
+        error: `El SKU "${existingSkus[0].sku}" ya existe en otro producto o variante.`,
+      },
+      409
+    );
+  }
+
+  const totalStock = variantsToCreate.reduce((s, v) => s + v.stock_qty, 0);
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO products (
+         id, tenant_id, sku, name, description, category, product_kind,
+         unit_price_cents, unit_cost_cents, packaging_cost_cents, shipping_cost_cents,
+         has_variants, track_inventory, stock_qty, low_stock_threshold,
+         variant_axes_json, currency, active
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      productId,
+      tenantId,
+      baseSku,
+      d.name.trim(),
+      d.description.trim(),
+      d.category.trim() || 'General',
+      d.product_kind,
+      d.unit_price_cents,
+      d.unit_cost_cents,
+      d.packaging_cost_cents,
+      d.shipping_cost_cents,
+      hasVariants ? 1 : 0,
+      effectiveTrackInv ? 1 : 0,
+      totalStock,
+      d.low_stock_threshold,
+      JSON.stringify(d.variant_axes),
+      currency,
+      d.active ? 1 : 0
+    ),
+    ...variantsToCreate.map((v) =>
+      c.env.DB.prepare(
+        `INSERT INTO product_variants (
+           id, tenant_id, product_id, sku, variant_label, attributes_json,
+           unit_price_cents, unit_cost_cents, stock_qty, low_stock_threshold,
+           is_default, active
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        v.id,
+        tenantId,
+        productId,
+        v.sku,
+        v.variant_label,
+        v.attributes_json,
+        v.unit_price_cents,
+        v.unit_cost_cents,
+        v.stock_qty,
+        v.low_stock_threshold,
+        v.is_default,
+        v.active
+      )
+    ),
+  ];
+
+  await c.env.DB.batch(stmts);
+
+  return c.json(
+    {
+      id: productId,
+      variants_created: variantsToCreate.length,
+      variant_ids: variantsToCreate.map((v) => v.id),
+    },
+    201
+  );
+});
+
+profitabilityRoutes.patch('/products/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const productId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchProductSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Datos de producto inválidos.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM products WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(productId, tenantId)
+    .first<Record<string, unknown>>();
+  if (!existing) {
+    return c.json({ error: 'Producto no encontrado.' }, 404);
+  }
+
+  const d = parsed.data;
+  const nextKind = d.product_kind ?? (existing.product_kind as string) ?? 'physical';
+  const nextTrackInv =
+    nextKind === 'service'
+      ? 0
+      : d.track_inventory !== undefined
+        ? d.track_inventory
+          ? 1
+          : 0
+        : Number(existing.track_inventory ?? 1);
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE products
+       SET sku = ?, name = ?, description = ?, category = ?, product_kind = ?,
+           unit_price_cents = ?, unit_cost_cents = ?, packaging_cost_cents = ?,
+           shipping_cost_cents = ?, has_variants = ?, track_inventory = ?,
+           low_stock_threshold = ?, variant_axes_json = ?, active = ?,
+           updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
+      d.sku !== undefined ? d.sku?.trim().toUpperCase() || null : existing.sku,
+      d.name?.trim() ?? existing.name,
+      d.description !== undefined ? d.description.trim() : existing.description,
+      d.category?.trim() ?? existing.category,
+      nextKind,
+      d.unit_price_cents ?? existing.unit_price_cents,
+      d.unit_cost_cents ?? existing.unit_cost_cents,
+      d.packaging_cost_cents ?? existing.packaging_cost_cents,
+      d.shipping_cost_cents ?? existing.shipping_cost_cents,
+      d.has_variants !== undefined ? (d.has_variants ? 1 : 0) : existing.has_variants,
+      nextTrackInv,
+      d.low_stock_threshold ?? existing.low_stock_threshold,
+      d.variant_axes !== undefined
+        ? JSON.stringify(d.variant_axes)
+        : existing.variant_axes_json,
+      d.active !== undefined ? (d.active ? 1 : 0) : existing.active,
+      productId,
+      tenantId
+    ),
+  ];
+
+  // Si es producto simple (1 sola variante por defecto), sincronizar su costo/precio/stock
+  if (Number(existing.has_variants ?? 0) === 0 && d.has_variants !== true) {
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE product_variants
+         SET unit_price_cents = COALESCE(?, unit_price_cents),
+             unit_cost_cents = COALESCE(?, unit_cost_cents),
+             stock_qty = COALESCE(?, stock_qty),
+             low_stock_threshold = COALESCE(?, low_stock_threshold),
+             updated_at = datetime('now')
+         WHERE product_id = ? AND tenant_id = ? AND is_default = 1`
+      ).bind(
+        d.unit_price_cents ?? null,
+        d.unit_cost_cents ?? null,
+        d.stock_qty ?? null,
+        d.low_stock_threshold ?? null,
+        productId,
+        tenantId
+      )
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true, id: productId });
+});
+
+profitabilityRoutes.delete('/products/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const productId = c.req.param('id');
+  const res = await c.env.DB.prepare(
+    'DELETE FROM products WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(productId, tenantId)
+    .run();
+  if ((res.meta.changes ?? 0) === 0) {
+    return c.json({ error: 'Producto no encontrado.' }, 404);
+  }
+  return c.json({ ok: true, id: productId });
+});
+
+profitabilityRoutes.post(
+  '/products/:id/variants',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const productId = c.req.param('id');
+    const body = await c.req.json().catch(() => null);
+    const parsed = batchVariantsSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message || 'Variantes inválidas.',
+          details: parsed.error.flatten(),
+        },
+        400
+      );
+    }
+
+    const product = await c.env.DB.prepare(
+      'SELECT id, unit_price_cents, unit_cost_cents, track_inventory FROM products WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(productId, tenantId)
+      .first<{
+        id: string;
+        unit_price_cents: number;
+        unit_cost_cents: number;
+        track_inventory: number;
+      }>();
+    if (!product) {
+      return c.json({ error: 'Producto padre no encontrado.' }, 404);
+    }
+
+    const normalized = parsed.data.variants.map((v) => ({
+      id: createId('var'),
+      sku: v.sku.trim().toUpperCase(),
+      variant_label: v.variant_label.trim(),
+      attributes_json: JSON.stringify(v.attributes ?? {}),
+      unit_price_cents:
+        v.unit_price_cents !== undefined
+          ? v.unit_price_cents
+          : product.unit_price_cents,
+      unit_cost_cents: v.unit_cost_cents ?? product.unit_cost_cents,
+      stock_qty: Number(product.track_inventory) === 1 ? v.stock_qty : 0,
+      low_stock_threshold: v.low_stock_threshold ?? 5,
+      active: v.active ? 1 : 0,
+    }));
+
+    const skus = normalized.map((v) => v.sku);
+    if (new Set(skus).size !== skus.length) {
+      return c.json({ error: 'Hay SKUs duplicados en la matriz de variantes.' }, 400);
+    }
+    const ph = skus.map(() => '?').join(', ');
+    const { results: dupes } = await c.env.DB.prepare(
+      `SELECT sku FROM product_variants WHERE tenant_id = ? AND sku IN (${ph})`
+    )
+      .bind(tenantId, ...skus)
+      .all<{ sku: string }>();
+    if (dupes.length > 0) {
+      return c.json(
+        { error: `El SKU "${dupes[0].sku}" ya está registrado en esta empresa.` },
+        409
+      );
+    }
+
+    const stmts: D1PreparedStatement[] = [
+      ...normalized.map((v) =>
+        c.env.DB.prepare(
+          `INSERT INTO product_variants (
+             id, tenant_id, product_id, sku, variant_label, attributes_json,
+             unit_price_cents, unit_cost_cents, stock_qty, low_stock_threshold,
+             is_default, active
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+        ).bind(
+          v.id,
+          tenantId,
+          productId,
+          v.sku,
+          v.variant_label,
+          v.attributes_json,
+          v.unit_price_cents,
+          v.unit_cost_cents,
+          v.stock_qty,
+          v.low_stock_threshold,
+          v.active
+        )
+      ),
+      c.env.DB.prepare(
+        `UPDATE products
+         SET has_variants = 1,
+             stock_qty = COALESCE((
+               SELECT SUM(stock_qty) FROM product_variants
+               WHERE product_id = ? AND tenant_id = ? AND active = 1
+             ), 0),
+             updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      ).bind(productId, tenantId, productId, tenantId),
+    ];
+
+    await c.env.DB.batch(stmts);
+    return c.json(
+      { ok: true, created_count: normalized.length, variant_ids: normalized.map((v) => v.id) },
+      201
+    );
+  }
+);
+
+profitabilityRoutes.patch('/variants/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const variantId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchVariantSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Datos de variante inválidos.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM product_variants WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(variantId, tenantId)
+    .first<Record<string, unknown>>();
+  if (!existing) {
+    return c.json({ error: 'Variante no encontrada.' }, 404);
+  }
+
+  const d = parsed.data;
+  const nextSku = d.sku ? d.sku.trim().toUpperCase() : String(existing.sku);
+  if (nextSku !== String(existing.sku)) {
+    const clash = await c.env.DB.prepare(
+      'SELECT id FROM product_variants WHERE tenant_id = ? AND sku = ? AND id != ?'
+    )
+      .bind(tenantId, nextSku, variantId)
+      .first();
+    if (clash) {
+      return c.json({ error: `El SKU "${nextSku}" ya está en uso.` }, 409);
+    }
+  }
+
+  const productId = String(existing.product_id);
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE product_variants
+       SET sku = ?, variant_label = ?, attributes_json = ?,
+           unit_price_cents = ?, unit_cost_cents = ?,
+           stock_qty = ?, low_stock_threshold = ?, active = ?,
+           updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
+      nextSku,
+      d.variant_label?.trim() ?? existing.variant_label,
+      d.attributes !== undefined
+        ? JSON.stringify(d.attributes)
+        : existing.attributes_json,
+      d.unit_price_cents !== undefined
+        ? d.unit_price_cents
+        : existing.unit_price_cents,
+      d.unit_cost_cents ?? existing.unit_cost_cents,
+      d.stock_qty ?? existing.stock_qty,
+      d.low_stock_threshold ?? existing.low_stock_threshold,
+      d.active !== undefined ? (d.active ? 1 : 0) : existing.active,
+      variantId,
+      tenantId
+    ),
+    c.env.DB.prepare(
+      `UPDATE products
+       SET stock_qty = COALESCE((
+             SELECT SUM(stock_qty) FROM product_variants
+             WHERE product_id = ? AND tenant_id = ? AND active = 1
+           ), 0),
+           updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(productId, tenantId, productId, tenantId),
+  ]);
+
+  return c.json({ ok: true, id: variantId });
+});
+
+profitabilityRoutes.delete('/variants/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const variantId = c.req.param('id');
+  const existing = await c.env.DB.prepare(
+    'SELECT id, product_id FROM product_variants WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(variantId, tenantId)
+    .first<{ id: string; product_id: string }>();
+  if (!existing) {
+    return c.json({ error: 'Variante no encontrada.' }, 404);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      'DELETE FROM product_variants WHERE id = ? AND tenant_id = ?'
+    ).bind(variantId, tenantId),
+    c.env.DB.prepare(
+      `UPDATE products
+       SET stock_qty = COALESCE((
+             SELECT SUM(stock_qty) FROM product_variants
+             WHERE product_id = ? AND tenant_id = ? AND active = 1
+           ), 0),
+           updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(existing.product_id, tenantId, existing.product_id, tenantId),
+  ]);
+
+  return c.json({ ok: true, id: variantId });
+});
+
+// ============================================================================
+// 3. PANTALLA 2: OFERTAS (5 MODALIDADES INCL. PACK LIBRE + CPA MÁXIMO)
+// ============================================================================
+
+profitabilityRoutes.get('/offers', async (c) => {
+  const tenantId = c.get('tenantId');
+  const includeInactive = c.req.query('include_inactive') === '1';
+
+  const [offersRes, compsRes, variantsRes, taxConfig, tenantRow] =
+    await Promise.all([
+      c.env.DB.prepare(
+        `SELECT * FROM sales_offers
+         WHERE tenant_id = ? ${includeInactive ? '' : 'AND active = 1'}
+         ORDER BY active DESC, created_at DESC`
+      )
+        .bind(tenantId)
+        .all<Record<string, unknown>>(),
+      c.env.DB.prepare(
+        `SELECT soc.*, p.name AS product_name, p.category AS product_category,
+                pv.sku AS variant_sku, pv.variant_label
+         FROM sales_offer_components soc
+         JOIN products p ON p.id = soc.product_id AND p.tenant_id = soc.tenant_id
+         LEFT JOIN product_variants pv ON pv.id = soc.variant_id AND pv.tenant_id = soc.tenant_id
+         WHERE soc.tenant_id = ?
+         ORDER BY soc.position ASC`
+      )
+        .bind(tenantId)
+        .all<Record<string, unknown>>(),
+      c.env.DB.prepare(
+        `SELECT pv.id, pv.product_id, pv.unit_cost_cents, pv.active,
+                p.category AS product_category, p.packaging_cost_cents
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+         WHERE pv.tenant_id = ? AND pv.active = 1 AND p.active = 1`
+      )
+        .bind(tenantId)
+        .all<{
+          id: string;
+          product_id: string;
+          unit_cost_cents: number;
+          active: number;
+          product_category: string;
+          packaging_cost_cents: number;
+        }>(),
+      loadTenantTaxConfig(c.env.DB, tenantId),
+      c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+        .bind(tenantId)
+        .first<{ currency: string }>(),
+    ]);
+
+  const compsByOffer = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of compsRes.results) {
+    const oid = String(row.offer_id);
+    const list = compsByOffer.get(oid) ?? [];
+    list.push({
+      id: row.id,
+      product_id: row.product_id,
+      variant_id: row.variant_id ?? null,
+      quantity: Number(row.quantity ?? 1),
+      product_name: row.product_name,
+      product_category: row.product_category,
+      variant_sku: row.variant_sku ?? null,
+      variant_label: row.variant_label ?? null,
+    });
+    compsByOffer.set(oid, list);
+  }
+
+  const variantsByProduct = new Map<
+    string,
+    Array<{ id: string; cost: number }>
+  >();
+  const allEligibleCosts: Array<{
+    product_id: string;
+    category: string;
+    cost: number;
+  }> = [];
+
+  for (const v of variantsRes.results) {
+    const effCost =
+      Number(v.unit_cost_cents ?? 0) + Number(v.packaging_cost_cents ?? 0);
+    const list = variantsByProduct.get(v.product_id) ?? [];
+    list.push({ id: v.id, cost: effCost });
+    variantsByProduct.set(v.product_id, list);
+    allEligibleCosts.push({
+      product_id: v.product_id,
+      category: v.product_category,
+      cost: effCost,
+    });
+  }
+
+  const offers = offersRes.results.map((o) => {
+    const oid = String(o.id);
+    const offerType = String(o.offer_type) as OfferType;
+    const components = compsByOffer.get(oid) ?? [];
+    const freePackCats = JSON.parse(
+      String(o.free_pack_categories_json || '[]')
+    ) as string[];
+    const freePackProdIds = JSON.parse(
+      String(o.free_pack_product_ids_json || '[]')
+    ) as string[];
+    const tiers = JSON.parse(String(o.tiers_json || '[]')) as OfferTierRule[];
+    const requiredQty = Number(o.required_qty ?? 1);
+
+    // Calcular rango de costo (mínimo y máximo) según variantes elegibles
+    let cogsMin = 0;
+    let cogsMax = 0;
+    let referencePriceCents = Number(o.sale_price_cents ?? 0);
+
+    if (offerType === 'free_pack') {
+      const scope = String(o.free_pack_scope || 'all');
+      const pool = allEligibleCosts.filter((item) => {
+        if (scope === 'categories' && freePackCats.length > 0) {
+          return freePackCats.includes(item.category);
+        }
+        if (scope === 'products' && freePackProdIds.length > 0) {
+          return freePackProdIds.includes(item.product_id);
+        }
+        return true;
+      });
+      if (pool.length > 0) {
+        const minUnit = Math.min(...pool.map((x) => x.cost));
+        const maxUnit = Math.max(...pool.map((x) => x.cost));
+        cogsMin = minUnit * requiredQty;
+        cogsMax = maxUnit * requiredQty;
+      }
+    } else if (offerType === 'tiered_volume') {
+      const sampleQty = tiers.length > 0 ? tiers[0].min_qty : requiredQty;
+      referencePriceCents =
+        resolveTieredUnitPriceCents(tiers, sampleQty, referencePriceCents) *
+        sampleQty;
+      const cmpProdId = components[0]?.product_id as string | undefined;
+      const pool = cmpProdId
+        ? variantsByProduct.get(cmpProdId) ?? []
+        : allEligibleCosts.map((x) => ({ id: x.product_id, cost: x.cost }));
+      if (pool.length > 0) {
+        cogsMin = Math.min(...pool.map((x) => x.cost)) * sampleQty;
+        cogsMax = Math.max(...pool.map((x) => x.cost)) * sampleQty;
+      }
+    } else if (components.length > 0) {
+      for (const cmp of components) {
+        const pid = String(cmp.product_id);
+        const qty =
+          offerType === 'fixed_pack' && components.length === 1
+            ? requiredQty
+            : Number(cmp.quantity ?? 1);
+        const list = variantsByProduct.get(pid) ?? [];
+        if (cmp.variant_id) {
+          const exact = list.find((x) => x.id === cmp.variant_id);
+          const cVal = exact ? exact.cost : list[0]?.cost ?? 0;
+          cogsMin += cVal * qty;
+          cogsMax += cVal * qty;
+        } else if (list.length > 0) {
+          cogsMin += Math.min(...list.map((x) => x.cost)) * qty;
+          cogsMax += Math.max(...list.map((x) => x.cost)) * qty;
+        }
+      }
+    }
+
+    // Finanzas con peor caso (cogsMax → CPA máximo conservador) y mejor caso (cogsMin)
+    const finBest = computeSaleFinancials({
+      grossRevenueCents: referencePriceCents,
+      cogsGrossCents: cogsMin,
+      shippingCents: Number(o.estimated_shipping_cents ?? 0),
+      paymentFeePct: Number(o.payment_fee_pct ?? 0),
+      salesCommissionPct: Number(o.sales_commission_pct ?? 0),
+      tax: taxConfig,
+    });
+    const finConservative = computeSaleFinancials({
+      grossRevenueCents: referencePriceCents,
+      cogsGrossCents: cogsMax,
+      shippingCents: Number(o.estimated_shipping_cents ?? 0),
+      paymentFeePct: Number(o.payment_fee_pct ?? 0),
+      salesCommissionPct: Number(o.sales_commission_pct ?? 0),
+      tax: taxConfig,
+    });
+
+    return {
+      id: oid,
+      code: String(o.code),
+      name: String(o.name),
+      description: String(o.description ?? ''),
+      offer_type: offerType,
+      sale_price_cents: Number(o.sale_price_cents ?? 0),
+      currency: String(o.currency ?? tenantRow?.currency ?? 'PEN'),
+      required_qty: requiredQty,
+      free_pack_scope: String(o.free_pack_scope || 'all') as
+        | 'all'
+        | 'categories'
+        | 'products',
+      free_pack_categories: freePackCats,
+      free_pack_product_ids: freePackProdIds,
+      tiers,
+      components,
+      allow_price_override: Number(o.allow_price_override ?? 0) === 1,
+      min_margin_pct: Number(o.min_margin_pct ?? 15),
+      estimated_shipping_cents: Number(o.estimated_shipping_cents ?? 0),
+      payment_fee_pct: Number(o.payment_fee_pct ?? 0),
+      sales_commission_pct: Number(o.sales_commission_pct ?? 0),
+      active: Number(o.active ?? 1) === 1,
+      economics_preview: {
+        reference_price_cents: referencePriceCents,
+        net_revenue_cents: finConservative.net_revenue_cents,
+        igv_net_min_cents: Math.min(
+          finBest.igv_net_payable_cents,
+          finConservative.igv_net_payable_cents
+        ),
+        igv_net_max_cents: Math.max(
+          finBest.igv_net_payable_cents,
+          finConservative.igv_net_payable_cents
+        ),
+        cogs_min_cents: cogsMin,
+        cogs_max_cents: cogsMax,
+        commission_cents: finConservative.commission_cents,
+        max_cpa_min_cents: finConservative.max_cpa_cents,
+        max_cpa_max_cents: finBest.max_cpa_cents,
+        breakeven_roas: finConservative.breakeven_roas,
+        margin_pct_min: finConservative.contribution_margin_pct,
+        margin_pct_max: finBest.contribution_margin_pct,
+      },
+    };
+  });
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    tax_config: taxConfig,
+    offers,
+  });
+});
+
+profitabilityRoutes.post('/offers', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = createOfferSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Datos de oferta inválidos.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const d = parsed.data;
+  if (
+    (d.offer_type === 'combo' || d.offer_type === 'fixed_pack' || d.offer_type === 'single') &&
+    d.components.length === 0
+  ) {
+    return c.json(
+      { error: 'Selecciona al menos un producto para esta modalidad de oferta.' },
+      400
+    );
+  }
+  if (d.offer_type === 'tiered_volume' && d.tiers.length === 0) {
+    return c.json(
+      { error: 'Define al menos un tramo de cantidad y precio para la escala.' },
+      400
+    );
+  }
+
+  const tenantRow = await c.env.DB.prepare(
+    'SELECT currency FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{ currency: string }>();
+
+  const offerId = createId('ofr');
+  const code = (
+    d.code?.trim() ||
+    slugify(d.name).replace(/-/g, '_').slice(0, 20) ||
+    offerId.slice(-6)
+  ).toUpperCase();
+
+  const existingCode = await c.env.DB.prepare(
+    'SELECT id FROM sales_offers WHERE tenant_id = ? AND code = ?'
+  )
+    .bind(tenantId, code)
+    .first();
+  const finalCode = existingCode ? `${code}_${offerId.slice(-4).toUpperCase()}` : code;
+
+  const effectiveRequiredQty =
+    d.offer_type === 'combo'
+      ? d.components.reduce((sum, cmp) => sum + cmp.quantity, 0)
+      : d.required_qty;
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO sales_offers (
+         id, tenant_id, code, name, description, offer_type,
+         sale_price_cents, currency, required_qty,
+         free_pack_scope, free_pack_categories_json, free_pack_product_ids_json,
+         tiers_json, allow_price_override, min_margin_pct,
+         estimated_shipping_cents, payment_fee_pct, sales_commission_pct, active
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      offerId,
+      tenantId,
+      finalCode,
+      d.name.trim(),
+      d.description.trim(),
+      d.offer_type,
+      d.sale_price_cents,
+      tenantRow?.currency ?? 'PEN',
+      effectiveRequiredQty,
+      d.free_pack_scope,
+      JSON.stringify(d.free_pack_categories),
+      JSON.stringify(d.free_pack_product_ids),
+      JSON.stringify(d.tiers),
+      d.allow_price_override ? 1 : 0,
+      d.min_margin_pct,
+      d.estimated_shipping_cents,
+      d.payment_fee_pct,
+      d.sales_commission_pct,
+      d.active ? 1 : 0
+    ),
+    ...d.components.map((cmp, idx) =>
+      c.env.DB.prepare(
+        `INSERT INTO sales_offer_components (
+           id, tenant_id, offer_id, product_id, variant_id, quantity, position
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        createId('soc'),
+        tenantId,
+        offerId,
+        cmp.product_id,
+        cmp.variant_id || null,
+        cmp.quantity,
+        idx
+      )
+    ),
+  ];
+
+  await c.env.DB.batch(stmts);
+  return c.json({ id: offerId, code: finalCode }, 201);
+});
+
+profitabilityRoutes.patch('/offers/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const offerId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchOfferSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Datos de oferta inválidos.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM sales_offers WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(offerId, tenantId)
+    .first<Record<string, unknown>>();
+  if (!existing) {
+    return c.json({ error: 'Oferta no encontrada.' }, 404);
+  }
+
+  const d = parsed.data;
+  const nextType = (d.offer_type ?? existing.offer_type) as OfferType;
+  const nextRequiredQty =
+    d.components !== undefined && nextType === 'combo'
+      ? d.components.reduce((sum, cmp) => sum + cmp.quantity, 0)
+      : d.required_qty ?? Number(existing.required_qty ?? 1);
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE sales_offers
+       SET code = ?, name = ?, description = ?, offer_type = ?,
+           sale_price_cents = ?, required_qty = ?,
+           free_pack_scope = ?, free_pack_categories_json = ?, free_pack_product_ids_json = ?,
+           tiers_json = ?, allow_price_override = ?, min_margin_pct = ?,
+           estimated_shipping_cents = ?, payment_fee_pct = ?, sales_commission_pct = ?,
+           active = ?, updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
+      d.code ? d.code.trim().toUpperCase() : existing.code,
+      d.name?.trim() ?? existing.name,
+      d.description !== undefined ? d.description.trim() : existing.description,
+      nextType,
+      d.sale_price_cents ?? existing.sale_price_cents,
+      nextRequiredQty,
+      d.free_pack_scope ?? existing.free_pack_scope,
+      d.free_pack_categories !== undefined
+        ? JSON.stringify(d.free_pack_categories)
+        : existing.free_pack_categories_json,
+      d.free_pack_product_ids !== undefined
+        ? JSON.stringify(d.free_pack_product_ids)
+        : existing.free_pack_product_ids_json,
+      d.tiers !== undefined ? JSON.stringify(d.tiers) : existing.tiers_json,
+      d.allow_price_override !== undefined
+        ? d.allow_price_override
+          ? 1
+          : 0
+        : existing.allow_price_override,
+      d.min_margin_pct ?? existing.min_margin_pct,
+      d.estimated_shipping_cents ?? existing.estimated_shipping_cents,
+      d.payment_fee_pct ?? existing.payment_fee_pct,
+      d.sales_commission_pct ?? existing.sales_commission_pct,
+      d.active !== undefined ? (d.active ? 1 : 0) : existing.active,
+      offerId,
+      tenantId
+    ),
+  ];
+
+  if (d.components !== undefined) {
+    stmts.push(
+      c.env.DB.prepare(
+        'DELETE FROM sales_offer_components WHERE offer_id = ? AND tenant_id = ?'
+      ).bind(offerId, tenantId),
+      ...d.components.map((cmp, idx) =>
+        c.env.DB.prepare(
+          `INSERT INTO sales_offer_components (
+             id, tenant_id, offer_id, product_id, variant_id, quantity, position
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          createId('soc'),
+          tenantId,
+          offerId,
+          cmp.product_id,
+          cmp.variant_id || null,
+          cmp.quantity,
+          idx
+        )
+      )
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true, id: offerId });
+});
+
+profitabilityRoutes.delete('/offers/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const offerId = c.req.param('id');
+  const res = await c.env.DB.prepare(
+    'DELETE FROM sales_offers WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(offerId, tenantId)
+    .run();
+  if ((res.meta.changes ?? 0) === 0) {
+    return c.json({ error: 'Oferta no encontrada.' }, 404);
+  }
+  return c.json({ ok: true, id: offerId });
+});
+
+// ============================================================================
+// 4. PANTALLA 3: RENTABILIDAD POR OFERTA + CRUCE ANUNCIO (ctwa_ad_id) -> OFERTA
+// ============================================================================
+
+profitabilityRoutes.get('/overview', async (c) => {
+  const tenantId = c.get('tenantId');
+  const range = c.req.query('range') || '30d';
+  const fromParam = c.req.query('from');
+  const toParam = c.req.query('to');
+  const win = buildDateWindow(range, fromParam, toParam);
+
+  const activeExtensions = c.get('tenantActiveExtensions') ?? [];
+  const enabledModules = c.get('tenantEnabledModules') ?? [];
+  const growthActive =
+    activeExtensions.includes('ext_entongrowth') ||
+    enabledModules.includes('growth');
+
+  const dateFilterSales =
+    win.from && win.to ? `AND dos.sold_at >= ? AND dos.sold_at <= ?` : '';
+  const salesBinds: unknown[] =
+    win.from && win.to ? [tenantId, win.from, win.to] : [tenantId];
+
+  const dateFilterLeads =
+    win.from && win.to ? `AND created_at >= ? AND created_at <= ?` : '';
+  const leadsBinds: unknown[] =
+    win.from && win.to ? [tenantId, win.from, win.to] : [tenantId];
+
+  const [
+    tenantRow,
+    taxConfig,
+    salesRes,
+    saleVariantsRes,
+    growthReqRow,
+    metaCfgRow,
+    creativesRes,
+    ctwaLeadsRes,
+    totalLeadsRow,
+    activeOffersCountRow,
+    productsCountRow,
+  ] = await Promise.all([
+    c.env.DB.prepare('SELECT currency, name FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string; name: string }>(),
+    loadTenantTaxConfig(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      `SELECT dos.*,
+              d.title AS deal_title,
+              d.status AS deal_status,
+              TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
+              COALESCE(dos.ctwa_ad_id_snapshot, ct.ctwa_ad_id) AS effective_ctwa_ad_id,
+              ct.ctwa_headline
+       FROM deal_offer_sales dos
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
+       WHERE dos.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND d.status = 'won'
+         AND dos.fulfillment_status = 'delivered'
+         ${dateFilterSales}
+       ORDER BY dos.sold_at DESC`
+    )
+      .bind(...salesBinds)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT dosv.*
+       FROM deal_offer_sale_variants dosv
+       JOIN deal_offer_sales dos ON dos.id = dosv.deal_offer_sale_id AND dos.tenant_id = dosv.tenant_id
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       WHERE dosv.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND d.status = 'won'
+         AND dos.fulfillment_status = 'delivered'
+         ${dateFilterSales}`
+    )
+      .bind(...salesBinds)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT id, status, quoted_setup_cents, quoted_monthly_cents, currency, agency_notes, created_at, updated_at
+       FROM extension_requests
+       WHERE tenant_id = ? AND item_id = 'ext_entongrowth'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(tenantId)
+      .first<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT ad_account_id, ads_sync_enabled, last_ads_sync_at, last_ads_sync_status
+       FROM growth_meta_integrations WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .first<{
+        ad_account_id: string | null;
+        ads_sync_enabled: number;
+        last_ads_sync_at: string | null;
+        last_ads_sync_status: string | null;
+      }>(),
+    growthActive
+      ? c.env.DB.prepare(
+          `SELECT id, external_ad_id, ad_name, campaign_name, channel, spend, impressions, clicks, purchases, attributed_revenue
+           FROM growth_ad_creatives
+           WHERE tenant_id = ?`
+        )
+          .bind(tenantId)
+          .all<{
+            id: string;
+            external_ad_id: string | null;
+            ad_name: string;
+            campaign_name: string;
+            channel: string;
+            spend: number;
+            impressions: number;
+            clicks: number;
+            purchases: number;
+            attributed_revenue: number;
+          }>()
+      : Promise.resolve({ results: [] }),
+    c.env.DB.prepare(
+      `SELECT ctwa_ad_id, COUNT(*) AS leads_count
+       FROM contacts
+       WHERE tenant_id = ? AND deleted_at IS NULL AND ctwa_ad_id IS NOT NULL ${dateFilterLeads}
+       GROUP BY ctwa_ad_id`
+    )
+      .bind(...leadsBinds)
+      .all<{ ctwa_ad_id: string; leads_count: number }>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM contacts
+       WHERE tenant_id = ? AND deleted_at IS NULL ${dateFilterLeads}`
+    )
+      .bind(...leadsBinds)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM sales_offers WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM products WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .first<{ cnt: number }>(),
+  ]);
+
+  const growthState: 'active' | 'quoted' | 'requested' | 'inactive' = growthActive
+    ? 'active'
+    : growthReqRow?.status === 'quoted'
+      ? 'quoted'
+      : growthReqRow?.status === 'pending' || growthReqRow?.status === 'in_review'
+        ? 'requested'
+        : 'inactive';
+
+  // Indexar variantes por venta
+  const variantsBySaleId = new Map<string, Array<Record<string, unknown>>>();
+  for (const v of saleVariantsRes.results) {
+    const sid = String(v.deal_offer_sale_id);
+    const arr = variantsBySaleId.get(sid) ?? [];
+    arr.push(v);
+    variantsBySaleId.set(sid, arr);
+  }
+
+  // ============================================================================
+  // ATRIBUCIÓN: EL COSTO DE MARKETING SIGUE AL LEAD (ctwa_ad_id -> OFERTA REAL)
+  // ============================================================================
+  const leadsByAd = new Map<string, number>();
+  for (const r of ctwaLeadsRes.results) {
+    leadsByAd.set(r.ctwa_ad_id, Number(r.leads_count ?? 0));
+  }
+
+  // Agrupar ventas por deal_id para nunca duplicar el CPA cuando un negocio tiene múltiples líneas de oferta
+  const salesByDeal = new Map<string, Array<Record<string, unknown>>>();
+  const dealAdMap = new Map<string, string | null>();
+  for (const s of salesRes.results) {
+    const dealId = String(s.deal_id);
+    const list = salesByDeal.get(dealId) ?? [];
+    list.push(s);
+    salesByDeal.set(dealId, list);
+    const adId = s.effective_ctwa_ad_id
+      ? String(s.effective_ctwa_ad_id).trim()
+      : null;
+    if (!dealAdMap.has(dealId) || adId) {
+      dealAdMap.set(dealId, adId);
+    }
+  }
+
+  // Agrupar deals cerrados por anuncio ctwa_ad_id
+  const dealsByAd = new Map<string, string[]>();
+  for (const [dealId, adId] of dealAdMap.entries()) {
+    if (!adId) continue;
+    const list = dealsByAd.get(adId) ?? [];
+    list.push(dealId);
+    dealsByAd.set(adId, list);
+  }
+
+  // Mapa de anuncios conocidos desde Meta Ads (growth_ad_creatives) + anuncios CTWA que trajeron ventas
+  const creativeByAdId = new Map<
+    string,
+    {
+      ad_id: string;
+      ad_name: string;
+      campaign_name: string;
+      channel: string;
+      spend_cents: number;
+    }
+  >();
+
+  let totalMetaSpendCents = 0;
+  let generalNonCtwaSpendCents = 0;
+
+  for (const cr of creativesRes.results) {
+    const spendCents = Math.round(Number(cr.spend ?? 0) * 100);
+    totalMetaSpendCents += spendCents;
+    const adId = cr.external_ad_id?.trim() || null;
+    if (adId) {
+      const prev = creativeByAdId.get(adId);
+      creativeByAdId.set(adId, {
+        ad_id: adId,
+        ad_name: cr.ad_name,
+        campaign_name: cr.campaign_name,
+        channel: cr.channel,
+        spend_cents: (prev?.spend_cents ?? 0) + spendCents,
+      });
+    } else {
+      generalNonCtwaSpendCents += spendCents;
+    }
+  }
+
+  // Incluir anuncios CTWA presentes en leads/ventas aunque aún no se hayan sincronizado en growth_ad_creatives
+  for (const adId of new Set([...dealsByAd.keys(), ...leadsByAd.keys()])) {
+    if (!creativeByAdId.has(adId)) {
+      creativeByAdId.set(adId, {
+        ad_id: adId,
+        ad_name: `Anuncio ${adId}`,
+        campaign_name: 'Click-to-WhatsApp',
+        channel: 'META',
+        spend_cents: 0,
+      });
+    }
+  }
+
+  // Calcular gasto atribuido a cada deal_offer_sale
+  const spendAttributedBySaleId = new Map<string, number>();
+  let attributedMarketingSpendCents = 0;
+  let unattributedAdSpendCents = generalNonCtwaSpendCents;
+
+  if (growthActive) {
+    for (const [adId, adInfo] of creativeByAdId.entries()) {
+      const wonDealIds = dealsByAd.get(adId) ?? [];
+      if (wonDealIds.length === 0) {
+        unattributedAdSpendCents += adInfo.spend_cents;
+        continue;
+      }
+      const perDealSpend = adInfo.spend_cents / wonDealIds.length;
+      attributedMarketingSpendCents += adInfo.spend_cents;
+
+      for (const dealId of wonDealIds) {
+        const dealLines = salesByDeal.get(dealId) ?? [];
+        const dealGrossTotal = dealLines.reduce(
+          (sum, l) => sum + Number(l.gross_revenue_cents ?? 0),
+          0
+        );
+        for (const line of dealLines) {
+          const share =
+            dealGrossTotal > 0
+              ? Number(line.gross_revenue_cents ?? 0) / dealGrossTotal
+              : 1 / dealLines.length;
+          spendAttributedBySaleId.set(
+            String(line.id),
+            Math.round(perDealSpend * share)
+          );
+        }
+      }
+    }
+  } else if (taxConfig.manual_ad_spend_cents > 0) {
+    // Sin EntonGrowth pero con gasto manual ingresado: prorrateo sobre deals entregados
+    const totalDeals = salesByDeal.size;
+    if (totalDeals > 0) {
+      attributedMarketingSpendCents = taxConfig.manual_ad_spend_cents;
+      const perDeal = taxConfig.manual_ad_spend_cents / totalDeals;
+      for (const [, dealLines] of salesByDeal.entries()) {
+        const dealGross = dealLines.reduce(
+          (sum, l) => sum + Number(l.gross_revenue_cents ?? 0),
+          0
+        );
+        for (const line of dealLines) {
+          const share =
+            dealGross > 0
+              ? Number(line.gross_revenue_cents ?? 0) / dealGross
+              : 1 / dealLines.length;
+          spendAttributedBySaleId.set(String(line.id), Math.round(perDeal * share));
+        }
+      }
+    } else {
+      unattributedAdSpendCents = taxConfig.manual_ad_spend_cents;
+    }
+  }
+
+  const totalMarketingSpendCents = growthActive
+    ? totalMetaSpendCents
+    : taxConfig.manual_ad_spend_cents;
+
+  // ============================================================================
+  // AGREGACIÓN 1: RENTABILIDAD POR OFERTA + VARIANTES ELEGIDAS + ANUNCIOS ORIGEN
+  // ============================================================================
+  interface OfferAgg {
+    key: string;
+    offer_id: string | null;
+    offer_code: string;
+    offer_name: string;
+    offer_type: string;
+    deal_ids: Set<string>;
+    packs_sold: number;
+    units_sold: number;
+    gross_revenue_cents: number;
+    net_revenue_cents: number;
+    igv_sales_cents: number;
+    igv_credit_cents: number;
+    igv_net_payable_cents: number;
+    cogs_gross_cents: number;
+    cogs_net_cents: number;
+    shipping_cents: number;
+    commission_cents: number;
+    contribution_margin_cents: number;
+    attributed_marketing_spend_cents: number;
+    variantsMap: Map<
+      string,
+      {
+        sku: string;
+        product_name: string;
+        variant_label: string;
+        units_sold: number;
+        total_cost_cents: number;
+      }
+    >;
+    adsMap: Map<
+      string,
+      {
+        ad_id: string;
+        ad_name: string;
+        deals: Set<string>;
+        attributed_spend_cents: number;
+      }
+    >;
+  }
+
+  const offerAggMap = new Map<string, OfferAgg>();
+
+  let sumGrossRev = 0;
+  let sumNetRev = 0;
+  let sumIgvSales = 0;
+  let sumIgvCredit = 0;
+  let sumIgvNet = 0;
+  let sumCogsGross = 0;
+  let sumCogsNet = 0;
+  let sumShipping = 0;
+  let sumCommission = 0;
+  let sumContribution = 0;
+  let sumPacks = 0;
+  let sumUnits = 0;
+
+  for (const s of salesRes.results) {
+    const saleId = String(s.id);
+    const dealId = String(s.deal_id);
+    const key = String(s.offer_id || s.offer_code_snapshot);
+    const attrSpend = spendAttributedBySaleId.get(saleId) ?? 0;
+
+    const gross = Number(s.gross_revenue_cents ?? 0);
+    const net = Number(s.net_revenue_cents ?? 0);
+    const igvSales = Number(s.igv_sales_cents ?? 0);
+    const igvCredit = Number(s.igv_credit_cents ?? 0);
+    const igvNet = Number(s.igv_net_payable_cents ?? 0);
+    const cogsGross = Number(s.cogs_gross_cents ?? 0);
+    const cogsNet = Number(s.cogs_net_cents ?? 0);
+    const shipping = Number(s.shipping_cents ?? 0);
+    const commission = Number(s.commission_cents ?? 0);
+    const contrib = Number(s.contribution_margin_cents ?? 0);
+    const packs = Number(s.quantity_packs ?? 1);
+    const units = Number(s.total_units ?? 1);
+
+    sumGrossRev += gross;
+    sumNetRev += net;
+    sumIgvSales += igvSales;
+    sumIgvCredit += igvCredit;
+    sumIgvNet += igvNet;
+    sumCogsGross += cogsGross;
+    sumCogsNet += cogsNet;
+    sumShipping += shipping;
+    sumCommission += commission;
+    sumContribution += contrib;
+    sumPacks += packs;
+    sumUnits += units;
+
+    const agg = offerAggMap.get(key) ?? {
+      key,
+      offer_id: s.offer_id ? String(s.offer_id) : null,
+      offer_code: String(s.offer_code_snapshot),
+      offer_name: String(s.offer_name_snapshot),
+      offer_type: String(s.offer_type_snapshot),
+      deal_ids: new Set<string>(),
+      packs_sold: 0,
+      units_sold: 0,
+      gross_revenue_cents: 0,
+      net_revenue_cents: 0,
+      igv_sales_cents: 0,
+      igv_credit_cents: 0,
+      igv_net_payable_cents: 0,
+      cogs_gross_cents: 0,
+      cogs_net_cents: 0,
+      shipping_cents: 0,
+      commission_cents: 0,
+      contribution_margin_cents: 0,
+      attributed_marketing_spend_cents: 0,
+      variantsMap: new Map(),
+      adsMap: new Map(),
+    };
+
+    agg.deal_ids.add(dealId);
+    agg.packs_sold += packs;
+    agg.units_sold += units;
+    agg.gross_revenue_cents += gross;
+    agg.net_revenue_cents += net;
+    agg.igv_sales_cents += igvSales;
+    agg.igv_credit_cents += igvCredit;
+    agg.igv_net_payable_cents += igvNet;
+    agg.cogs_gross_cents += cogsGross;
+    agg.cogs_net_cents += cogsNet;
+    agg.shipping_cents += shipping;
+    agg.commission_cents += commission;
+    agg.contribution_margin_cents += contrib;
+    agg.attributed_marketing_spend_cents += attrSpend;
+
+    const lineVars = variantsBySaleId.get(saleId) ?? [];
+    for (const v of lineVars) {
+      const vSku = String(v.sku_snapshot);
+      const prevV = agg.variantsMap.get(vSku) ?? {
+        sku: vSku,
+        product_name: String(v.product_name_snapshot),
+        variant_label: String(v.variant_label_snapshot),
+        units_sold: 0,
+        total_cost_cents: 0,
+      };
+      prevV.units_sold += Number(v.quantity ?? 1);
+      prevV.total_cost_cents += Number(v.line_cost_cents_snapshot ?? 0);
+      agg.variantsMap.set(vSku, prevV);
+    }
+
+    const adId = s.effective_ctwa_ad_id
+      ? String(s.effective_ctwa_ad_id).trim()
+      : null;
+    if (adId) {
+      const cr = creativeByAdId.get(adId);
+      const prevAd = agg.adsMap.get(adId) ?? {
+        ad_id: adId,
+        ad_name: cr?.ad_name ?? `Anuncio ${adId}`,
+        deals: new Set<string>(),
+        attributed_spend_cents: 0,
+      };
+      prevAd.deals.add(dealId);
+      prevAd.attributed_spend_cents += attrSpend;
+      agg.adsMap.set(adId, prevAd);
+    }
+
+    offerAggMap.set(key, agg);
+  }
+
+  const byOffer = Array.from(offerAggMap.values())
+    .map((agg) => {
+      const dealsCount = agg.deal_ids.size;
+      const netProfitCents =
+        agg.contribution_margin_cents - agg.attributed_marketing_spend_cents;
+      const netMarginPct =
+        agg.net_revenue_cents > 0
+          ? Math.round((netProfitCents / agg.net_revenue_cents) * 1000) / 10
+          : 0;
+      const maxCpaCents =
+        dealsCount > 0
+          ? Math.max(0, Math.round(agg.contribution_margin_cents / dealsCount))
+          : 0;
+      const realCpaCents =
+        dealsCount > 0
+          ? Math.round(agg.attributed_marketing_spend_cents / dealsCount)
+          : 0;
+      const avgSalePriceCents =
+        agg.packs_sold > 0
+          ? Math.round(agg.gross_revenue_cents / agg.packs_sold)
+          : 0;
+      const avgUnitCogsCents =
+        agg.units_sold > 0 ? Math.round(agg.cogs_gross_cents / agg.units_sold) : 0;
+
+      const status: 'star' | 'profitable' | 'tight' | 'loss' =
+        netProfitCents < 0
+          ? 'loss'
+          : netMarginPct >= 30
+            ? 'star'
+            : netMarginPct >= 18
+              ? 'profitable'
+              : 'tight';
+
+      return {
+        offer_id: agg.offer_id,
+        offer_code: agg.offer_code,
+        offer_name: agg.offer_name,
+        offer_type: agg.offer_type,
+        deals_count: dealsCount,
+        packs_sold: agg.packs_sold,
+        units_sold: agg.units_sold,
+        avg_sale_price_cents: avgSalePriceCents,
+        gross_revenue_cents: agg.gross_revenue_cents,
+        net_revenue_cents: agg.net_revenue_cents,
+        igv_sales_cents: agg.igv_sales_cents,
+        igv_credit_cents: agg.igv_credit_cents,
+        igv_net_payable_cents: agg.igv_net_payable_cents,
+        cogs_gross_cents: agg.cogs_gross_cents,
+        cogs_net_cents: agg.cogs_net_cents,
+        avg_unit_cogs_cents: avgUnitCogsCents,
+        shipping_cents: agg.shipping_cents,
+        commission_cents: agg.commission_cents,
+        contribution_margin_cents: agg.contribution_margin_cents,
+        max_cpa_cents: maxCpaCents,
+        attributed_marketing_spend_cents: agg.attributed_marketing_spend_cents,
+        real_cpa_cents: realCpaCents,
+        net_profit_cents: netProfitCents,
+        net_margin_pct: netMarginPct,
+        status,
+        top_variants: Array.from(agg.variantsMap.values()).sort(
+          (a, b) => b.units_sold - a.units_sold
+        ),
+        source_ads: Array.from(agg.adsMap.values())
+          .map((a) => ({
+            ad_id: a.ad_id,
+            ad_name: a.ad_name,
+            deals_count: a.deals.size,
+            attributed_spend_cents: a.attributed_spend_cents,
+          }))
+          .sort((a, b) => b.deals_count - a.deals_count),
+      };
+    })
+    .sort((a, b) => b.net_profit_cents - a.net_profit_cents);
+
+  // ============================================================================
+  // AGREGACIÓN 2: TABLA ANUNCIO (ctwa_ad_id) -> OFERTAS VENDIDAS DE VERDAD
+  // ============================================================================
+  const adToOffers = Array.from(creativeByAdId.values())
+    .map((ad) => {
+      const wonDealIds = dealsByAd.get(ad.ad_id) ?? [];
+      const leadsCount = leadsByAd.get(ad.ad_id) ?? 0;
+      const cplCents =
+        leadsCount > 0 ? Math.round(ad.spend_cents / leadsCount) : 0;
+      const cpaCents =
+        wonDealIds.length > 0 ? Math.round(ad.spend_cents / wonDealIds.length) : 0;
+      const convPct =
+        leadsCount > 0
+          ? Math.round((wonDealIds.length / leadsCount) * 1000) / 10
+          : 0;
+
+      const offerBreakdownMap = new Map<
+        string,
+        {
+          offer_id: string | null;
+          offer_code: string;
+          offer_name: string;
+          deal_ids: Set<string>;
+          packs_sold: number;
+          gross_revenue_cents: number;
+          contribution_margin_cents: number;
+          attributed_spend_cents: number;
+        }
+      >();
+
+      let adGrossRev = 0;
+      let adContribution = 0;
+
+      for (const dealId of wonDealIds) {
+        const lines = salesByDeal.get(dealId) ?? [];
+        for (const l of lines) {
+          const oKey = String(l.offer_id || l.offer_code_snapshot);
+          const lGross = Number(l.gross_revenue_cents ?? 0);
+          const lContrib = Number(l.contribution_margin_cents ?? 0);
+          const lSpend = spendAttributedBySaleId.get(String(l.id)) ?? 0;
+
+          adGrossRev += lGross;
+          adContribution += lContrib;
+
+          const item = offerBreakdownMap.get(oKey) ?? {
+            offer_id: l.offer_id ? String(l.offer_id) : null,
+            offer_code: String(l.offer_code_snapshot),
+            offer_name: String(l.offer_name_snapshot),
+            deal_ids: new Set<string>(),
+            packs_sold: 0,
+            gross_revenue_cents: 0,
+            contribution_margin_cents: 0,
+            attributed_spend_cents: 0,
+          };
+          item.deal_ids.add(dealId);
+          item.packs_sold += Number(l.quantity_packs ?? 1);
+          item.gross_revenue_cents += lGross;
+          item.contribution_margin_cents += lContrib;
+          item.attributed_spend_cents += lSpend;
+          offerBreakdownMap.set(oKey, item);
+        }
+      }
+
+      const adNetProfit = adContribution - ad.spend_cents;
+      const roas =
+        ad.spend_cents > 0
+          ? Math.round((adGrossRev / ad.spend_cents) * 100) / 100
+          : 0;
+      const poas =
+        ad.spend_cents > 0
+          ? Math.round((adNetProfit / ad.spend_cents) * 100) / 100
+          : 0;
+
+      return {
+        ad_id: ad.ad_id,
+        ad_name: ad.ad_name,
+        campaign_name: ad.campaign_name,
+        channel: ad.channel,
+        spend_cents: ad.spend_cents,
+        leads_count: leadsCount,
+        cpl_cents: cplCents,
+        won_deals_count: wonDealIds.length,
+        cpa_cents: cpaCents,
+        conversion_rate_pct: convPct,
+        gross_revenue_cents: adGrossRev,
+        contribution_margin_cents: adContribution,
+        net_profit_cents: adNetProfit,
+        roas,
+        poas,
+        offers_sold: Array.from(offerBreakdownMap.values())
+          .map((o) => ({
+            offer_id: o.offer_id,
+            offer_code: o.offer_code,
+            offer_name: o.offer_name,
+            deals_count: o.deal_ids.size,
+            packs_sold: o.packs_sold,
+            gross_revenue_cents: o.gross_revenue_cents,
+            contribution_margin_cents: o.contribution_margin_cents,
+            attributed_spend_cents: o.attributed_spend_cents,
+            net_profit_cents: o.contribution_margin_cents - o.attributed_spend_cents,
+          }))
+          .sort((a, b) => b.deals_count - a.deals_count),
+      };
+    })
+    .filter((a) => a.spend_cents > 0 || a.won_deals_count > 0 || a.leads_count > 0)
+    .sort((a, b) => b.spend_cents - a.spend_cents || b.won_deals_count - a.won_deals_count);
+
+  const totalDealsWon = salesByDeal.size;
+  const totalLeads = Number(totalLeadsRow?.cnt ?? 0);
+  const netProfitGlobalCents = sumContribution - totalMarketingSpendCents;
+  const netMarginGlobalPct =
+    sumNetRev > 0
+      ? Math.round((netProfitGlobalCents / sumNetRev) * 1000) / 10
+      : 0;
+
+  const recentSales = salesRes.results.slice(0, 20).map((s) => {
+    const sid = String(s.id);
+    const adId = s.effective_ctwa_ad_id
+      ? String(s.effective_ctwa_ad_id).trim()
+      : null;
+    const adInfo = adId ? creativeByAdId.get(adId) : null;
+    return {
+      id: sid,
+      deal_id: String(s.deal_id),
+      deal_title: String(s.deal_title ?? ''),
+      contact_name: String(s.contact_name ?? '').trim() || null,
+      offer_code: String(s.offer_code_snapshot),
+      offer_name: String(s.offer_name_snapshot),
+      offer_type: String(s.offer_type_snapshot),
+      quantity_packs: Number(s.quantity_packs ?? 1),
+      total_units: Number(s.total_units ?? 1),
+      gross_revenue_cents: Number(s.gross_revenue_cents ?? 0),
+      net_revenue_cents: Number(s.net_revenue_cents ?? 0),
+      igv_net_payable_cents: Number(s.igv_net_payable_cents ?? 0),
+      cogs_gross_cents: Number(s.cogs_gross_cents ?? 0),
+      contribution_margin_cents: Number(s.contribution_margin_cents ?? 0),
+      attributed_marketing_spend_cents: spendAttributedBySaleId.get(sid) ?? 0,
+      tax_regime: String(s.tax_regime_snapshot),
+      ctwa_ad_id: adId,
+      ctwa_ad_name: adInfo?.ad_name ?? null,
+      sold_at: String(s.sold_at),
+      variants: (variantsBySaleId.get(sid) ?? []).map((v) => ({
+        sku: String(v.sku_snapshot),
+        product_name: String(v.product_name_snapshot),
+        variant_label: String(v.variant_label_snapshot),
+        quantity: Number(v.quantity ?? 1),
+        unit_cost_cents: Number(v.unit_cost_cents_snapshot ?? 0),
+      })),
+    };
+  });
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    tenant_name: tenantRow?.name ?? '',
+    period: win,
+    tax_config: taxConfig,
+    catalog_counts: {
+      products_count: Number(productsCountRow?.cnt ?? 0),
+      active_offers_count: Number(activeOffersCountRow?.cnt ?? 0),
+    },
+    growth_integration: {
+      state: growthState,
+      active: growthActive,
+      latest_request: growthReqRow ?? null,
+      meta_ads_connected: Boolean(
+        metaCfgRow?.ad_account_id && Number(metaCfgRow?.ads_sync_enabled ?? 0) === 1
+      ),
+      last_ads_sync_at: metaCfgRow?.last_ads_sync_at ?? null,
+    },
+    summary: {
+      deals_won_count: totalDealsWon,
+      offers_sold_count: sumPacks,
+      units_sold_count: sumUnits,
+      gross_revenue_cents: sumGrossRev,
+      net_revenue_cents: sumNetRev,
+      igv_sales_cents: sumIgvSales,
+      igv_credit_cents: sumIgvCredit,
+      igv_net_payable_cents: sumIgvNet,
+      cogs_gross_cents: sumCogsGross,
+      cogs_net_cents: sumCogsNet,
+      shipping_cents: sumShipping,
+      commission_cents: sumCommission,
+      contribution_margin_cents: sumContribution,
+      marketing_spend_cents: totalMarketingSpendCents,
+      attributed_marketing_spend_cents: attributedMarketingSpendCents,
+      unattributed_ad_spend_cents: unattributedAdSpendCents,
+      leads_count: totalLeads,
+      cpl_cents:
+        totalLeads > 0 ? Math.round(totalMarketingSpendCents / totalLeads) : 0,
+      real_cpa_cents:
+        totalDealsWon > 0
+          ? Math.round(totalMarketingSpendCents / totalDealsWon)
+          : 0,
+      avg_max_cpa_cents:
+        totalDealsWon > 0
+          ? Math.max(0, Math.round(sumContribution / totalDealsWon))
+          : 0,
+      net_profit_cents: netProfitGlobalCents,
+      net_margin_pct: netMarginGlobalPct,
+      roas:
+        totalMarketingSpendCents > 0
+          ? Math.round((sumGrossRev / totalMarketingSpendCents) * 100) / 100
+          : 0,
+      poas:
+        totalMarketingSpendCents > 0
+          ? Math.round((netProfitGlobalCents / totalMarketingSpendCents) * 100) / 100
+          : 0,
+    },
+    by_offer: byOffer,
+    ad_to_offers: adToOffers,
+    recent_sales: recentSales,
+  });
+});

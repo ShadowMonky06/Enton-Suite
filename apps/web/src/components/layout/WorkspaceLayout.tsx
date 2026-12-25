@@ -126,8 +126,8 @@ export const NAV_ITEMS: Array<{
     id: 'profitability',
     to: '/profitability',
     label: 'Rentabilidad',
-    mobileLabel: 'Margen',
-    subtitle: 'Costos y utilidad neta',
+    mobileLabel: 'Rentab.',
+    subtitle: 'Ofertas, SKUs e IGV',
     group: 'addon',
     icon: PieChart,
   },
@@ -401,7 +401,14 @@ export const WorkspaceLayout: React.FC = () => {
       ).length
     : 0;
 
-  const visibleNav = NAV_ITEMS.filter((item) => tenantModules.has(item.id));
+  const visibleNav = NAV_ITEMS.filter((item) => {
+    if (!tenantModules.has(item.id)) return false;
+    // Cuando Rentabilidad está activo, Productos y Variantes vive dentro de Rentabilidad
+    if (item.id === 'catalog' && tenantModules.has('profitability')) {
+      return false;
+    }
+    return true;
+  });
   const coreItems = visibleNav.filter(
     (item) => item.group === 'core' && item.id !== 'settings'
   );

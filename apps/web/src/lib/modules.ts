@@ -66,11 +66,11 @@ export const CRM_MODULES_CATALOG: CrmModuleMeta[] = [
   },
   {
     id: 'profitability',
-    label: 'Rentabilidad y Márgenes',
+    label: 'Rentabilidad (Productos, Ofertas e IGV)',
     route: '/profitability',
     group: 'addon',
     description:
-      'Add-On independiente: costos, envío, comisiones y ganancia neta sin incluir EntonGrowth.',
+      'Productos con variantes SKU, 5 modalidades de oferta incl. Pack Libre, IGV Perú y CPA máximo.',
   },
   {
     id: 'appointments',
@@ -123,13 +123,13 @@ export interface AddonMeta {
 export const ADDONS_CATALOG: AddonMeta[] = [
   {
     id: 'addon_profitability',
-    name: 'Rentabilidad y Márgenes',
+    name: 'Rentabilidad (Productos, Ofertas e IGV)',
     family: 'commercial',
     moduleId: 'profitability',
     supportsStandalone: true,
     standaloneModules: ['profitability', 'reports', 'settings'],
     description:
-      'Ganancia neta real por producto y canal sin necesidad de activar la extensión EntonGrowth.',
+      'Productos con variantes SKU multi-nicho, 5 modalidades de oferta (incl. Pack Libre), IGV SUNAT y CPA máximo por oferta.',
   },
   {
     id: 'addon_appointments',

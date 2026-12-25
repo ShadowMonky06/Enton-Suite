@@ -33,14 +33,15 @@ import { Sheet } from '../../components/ui/Sheet';
 import { PanelSkeleton } from '../../components/ui/Skeleton';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { apiClient } from '../../lib/apiClient';
+import { apiClient, ApiError } from '../../lib/apiClient';
 import {
   buildWhatsAppHref,
   formatDateShort,
   formatMoneyFromCents,
   SOURCE_LABELS,
 } from '../../lib/formatters';
-import { Deal, LeadSource, PipelineStage } from '../../types/api';
+import { Deal, LeadSource, PipelineStage, WonSalePayload } from '../../types/api';
+import { WonOfferSaleModal } from '../profitability/WonOfferSaleModal';
 
 function getDealRottingInfo(deal: Deal): { isRotting: boolean; daysInStage: number } {
   const limit = Number(deal.rotting_days ?? 0);
@@ -275,6 +276,12 @@ export const PipelinePage: React.FC = () => {
   } | null>(null);
   const [lostReasonInput, setLostReasonInput] = useState('');
 
+  // Mandatory offer + variants prompt when moving into a 'won' stage
+  const [pendingWonMove, setPendingWonMove] = useState<{
+    deal: Deal;
+    stageId: string;
+  } | null>(null);
+
   // New deal form
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
@@ -345,15 +352,18 @@ export const PipelinePage: React.FC = () => {
       dealId,
       targetStageId,
       lostReason,
+      wonSale,
     }: {
       dealId: string;
       targetStageId: string;
       lostReason?: string | null;
+      wonSale?: WonSalePayload;
     }) =>
       apiClient.moveDeal(dealId, {
         stage_id: targetStageId,
         position: 0,
         lost_reason: lostReason ?? null,
+        won_sale: wonSale,
       }),
     onMutate: async ({ dealId, targetStageId }) => {
       const qKey = [
@@ -380,17 +390,36 @@ export const PipelinePage: React.FC = () => {
       }
       return { previous, qKey };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, vars, ctx) => {
       if (ctx?.previous) {
         qc.setQueryData(ctx.qKey, ctx.previous);
       }
+      if (
+        err instanceof ApiError &&
+        (err.body as { code?: string } | undefined)?.code ===
+          'OFFER_REQUIRED_ON_WON'
+      ) {
+        const dealObj = rawDeals.find((d) => d.id === vars.dealId);
+        if (dealObj) {
+          setPendingWonMove({ deal: dealObj, stageId: vars.targetStageId });
+          return;
+        }
+      }
+      toast({
+        title: 'No se pudo mover la oportunidad',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
     },
     onSettled: (_res, err, vars) => {
       qc.invalidateQueries({ queryKey: ['deals'] });
       qc.invalidateQueries({ queryKey: ['contacts'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       qc.invalidateQueries({ queryKey: ['companies'] });
+      qc.invalidateQueries({ queryKey: ['profitability-overview'] });
+      qc.invalidateQueries({ queryKey: ['profitability-products'] });
       if (!err) {
+        setPendingWonMove(null);
         const targetStage = stages.find((s) => s.id === vars.targetStageId);
         const movedDeal = rawDeals.find((d) => d.id === vars.dealId);
         if (targetStage && movedDeal) {
@@ -450,6 +479,15 @@ export const PipelinePage: React.FC = () => {
     if (targetStage?.stage_type === 'lost') {
       setInspectedDeal(null);
       setPendingLostMove({ dealId: deal.id, stageId: targetStageId });
+      return;
+    }
+    if (
+      targetStage?.stage_type === 'won' &&
+      workspaceConfig?.require_offer_on_won_active &&
+      Number(deal.offer_sales_count ?? 0) === 0
+    ) {
+      setInspectedDeal(null);
+      setPendingWonMove({ deal, stageId: targetStageId });
       return;
     }
     moveMutation.mutate({ dealId: deal.id, targetStageId });
@@ -1034,6 +1072,22 @@ export const PipelinePage: React.FC = () => {
           </div>
         )}
       </Sheet>
+
+      <WonOfferSaleModal
+        open={Boolean(pendingWonMove)}
+        onClose={() => setPendingWonMove(null)}
+        dealTitle={pendingWonMove?.deal.title ?? ''}
+        currency={pendingWonMove?.deal.currency || currency}
+        submitting={moveMutation.isPending}
+        onConfirm={(wonSale) => {
+          if (!pendingWonMove) return;
+          moveMutation.mutate({
+            dealId: pendingWonMove.deal.id,
+            targetStageId: pendingWonMove.stageId,
+            wonSale,
+          });
+        }}
+      />
     </div>
   );
 };
