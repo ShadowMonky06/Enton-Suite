@@ -15,7 +15,7 @@ import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { formatMoneyFromCents } from '../../lib/formatters';
 import {
-  downloadProductsTemplateCsv,
+  downloadProductsTemplateXlsx,
   parseDelimitedText,
   ParsedSpreadsheet,
   parseIntegerValue,
@@ -374,11 +374,11 @@ export const BulkImportProductsModal: React.FC<BulkImportProductsModalProps> = (
             </div>
             <button
               type="button"
-              onClick={() => downloadProductsTemplateCsv(currency)}
+              onClick={() => downloadProductsTemplateXlsx(currency)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-indigo-500/40 hover:border-indigo-400 text-xs font-semibold text-indigo-200 shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
-              Descargar plantilla
+              Descargar plantilla (.xlsx)
             </button>
           </div>
 
