@@ -62,7 +62,7 @@ export async function dispatchOutboundMessage(params: {
     parsedConfig = {};
   }
 
-  // 1. WhatsApp Cloud API (Meta Graph v21.0 — texto y plantillas aprobadas)
+  // 1. WhatsApp Cloud API (Meta Graph v27.0 — texto, adjuntos, BSUID y plantillas aprobadas)
   if (cfg.provider === 'WHATSAPP_CLOUD') {
     const phoneNumberId = cfg.external_id?.trim() ?? '';
     let accessToken = '';

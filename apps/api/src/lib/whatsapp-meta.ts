@@ -468,10 +468,11 @@ export async function sendMetaWhatsAppMessage(params: {
   attachment?: MetaAttachmentSendPayload;
 }): Promise<MetaSendResult> {
   const rawRecipient = params.recipientPhone?.trim() || '';
-  const toDigits = isMetaBsuid(rawRecipient)
+  const recipientIsBsuid = isMetaBsuid(rawRecipient);
+  const targetValue = recipientIsBsuid
     ? rawRecipient
     : normalizePhoneDigits(rawRecipient);
-  if (!params.phoneNumberId.trim() || !params.accessToken.trim() || !toDigits) {
+  if (!params.phoneNumberId.trim() || !params.accessToken.trim() || !targetValue) {
     return {
       ok: false,
       externalMessageId: null,
@@ -479,6 +480,11 @@ export async function sendMetaWhatsAppMessage(params: {
         'Falta Phone Number ID, Access Token o teléfono válido del contacto.',
     };
   }
+
+  // Meta WhatsApp Cloud API (2026+): BSUID (ej. "PE.1544...") usa `recipient`, número E.164 usa `to`
+  const targetField = recipientIsBsuid
+    ? { recipient: targetValue }
+    : { to: targetValue };
 
   let payload: Record<string, unknown>;
   if (params.template) {
@@ -501,7 +507,7 @@ export async function sendMetaWhatsAppMessage(params: {
     payload = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: toDigits,
+      ...targetField,
       type: 'template',
       template: {
         name: params.template.name.trim(),
@@ -516,7 +522,7 @@ export async function sendMetaWhatsAppMessage(params: {
       payload = {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to: toDigits,
+        ...targetField,
         type: 'image',
         image: {
           link: params.attachment.url,
@@ -527,7 +533,7 @@ export async function sendMetaWhatsAppMessage(params: {
       payload = {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to: toDigits,
+        ...targetField,
         type: 'audio',
         audio: { link: params.attachment.url },
       };
@@ -535,7 +541,7 @@ export async function sendMetaWhatsAppMessage(params: {
       payload = {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to: toDigits,
+        ...targetField,
         type: 'document',
         document: {
           link: params.attachment.url,
@@ -548,7 +554,7 @@ export async function sendMetaWhatsAppMessage(params: {
     payload = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: toDigits,
+      ...targetField,
       type: 'text',
       text: { preview_url: true, body: params.body ?? '' },
     };

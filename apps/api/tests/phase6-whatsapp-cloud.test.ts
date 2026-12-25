@@ -519,9 +519,68 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
 
     const savedContact = await db
       .prepare(
-        `SELECT first_name, phone FROM contacts WHERE tenant_id = 'ten_lumia_b2c' AND phone = 'PE.9876543210ABCDEF'`
+        `SELECT id, first_name, phone FROM contacts WHERE tenant_id = 'ten_lumia_b2c' AND phone = 'PE.9876543210ABCDEF'`
       )
-      .first<{ first_name: string; phone: string }>();
+      .first<{ id: string; first_name: string; phone: string }>();
     expect(savedContact?.phone).toBe('PE.9876543210ABCDEF');
+
+    // Al responder a un contacto BSUID, Meta Cloud API requiere el campo `recipient` (NO `to`)
+    const convRow = await db
+      .prepare(
+        `SELECT id FROM conversations WHERE tenant_id = 'ten_lumia_b2c' AND contact_id = ?`
+      )
+      .bind(savedContact!.id)
+      .first<{ id: string }>();
+
+    const token = await loginAs(db, 'daniela@lumiaskincare.com');
+    const capturedOutbound: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/messages')) {
+        capturedOutbound.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(
+          JSON.stringify({ messages: [{ id: 'wamid.bsuid.reply.1' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ id: '384910293847102', display_phone_number: '+51 987 654 321', verified_name: 'Lumia' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/verify', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          phone_number_id: '384910293847102',
+          access_token: 'EAA_BSUID_TEST_TOKEN',
+        }),
+      }),
+      env
+    );
+
+    const replyRes = await app.fetch(
+      new Request(`http://localhost/api/v1/inbox/conversations/${convRow!.id}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          direction: 'outbound',
+          body: 'Respuesta oficial vía BSUID',
+        }),
+      }),
+      env
+    );
+    expect(replyRes.status).toBe(201);
+    expect(capturedOutbound.length).toBe(1);
+    expect(capturedOutbound[0].recipient).toBe('PE.9876543210ABCDEF');
+    expect(capturedOutbound[0].to).toBeUndefined();
   });
 });
