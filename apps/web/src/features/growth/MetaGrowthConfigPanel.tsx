@@ -369,45 +369,56 @@ export const MetaGrowthConfigPanel: React.FC<MetaGrowthConfigPanelProps> = ({
                 : 'Verificar y Activar CAPI'}
             </button>
 
-            {cfg?.pixel_id && cfg.has_capi_token && (
-              <div className="flex flex-col items-end gap-1">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={1}
-                    step="1"
-                    disabled={!canManage || !hasTestCode}
-                    value={testValue}
-                    onChange={(e) => setTestValue(e.target.value)}
-                    aria-label="Valor de prueba Purchase"
-                    className="w-20 px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums disabled:opacity-40"
-                  />
-                  <button
-                    type="button"
-                    disabled={
-                      !canManage || !hasTestCode || testCapiMutation.isPending
-                    }
-                    title={
-                      !hasTestCode
+            <div className="flex flex-col items-end gap-1">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  step="1"
+                  disabled={
+                    !canManage ||
+                    !cfg?.pixel_id ||
+                    !cfg?.has_capi_token ||
+                    !hasTestCode
+                  }
+                  value={testValue}
+                  onChange={(e) => setTestValue(e.target.value)}
+                  aria-label="Valor de prueba Purchase"
+                  className="w-20 px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums disabled:opacity-40"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    !canManage ||
+                    !cfg?.pixel_id ||
+                    !cfg?.has_capi_token ||
+                    !hasTestCode ||
+                    testCapiMutation.isPending
+                  }
+                  title={
+                    !cfg?.pixel_id || !cfg?.has_capi_token
+                      ? 'Primero verifica y guarda tu Pixel ID y Token.'
+                      : !hasTestCode
                         ? 'Ingresa un Test Event Code de Events Manager para habilitar la compra de prueba sin ensuciar el píxel real.'
                         : 'Enviar evento Purchase de prueba a Events Manager'
-                    }
-                    onClick={() => testCapiMutation.mutate()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-indigo-500/40 hover:bg-indigo-500/10 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-indigo-300 transition-colors"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    {testCapiMutation.isPending
-                      ? 'Enviando...'
-                      : `Enviar Purchase de prueba (${currency})`}
-                  </button>
-                </div>
-                {!hasTestCode && (
-                  <p className="text-[10px] text-amber-300/90">
-                    Bloqueado sin Test Event Code para no ensuciar tu píxel real.
-                  </p>
-                )}
+                  }
+                  onClick={() => testCapiMutation.mutate()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-indigo-500/40 hover:bg-indigo-500/10 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-indigo-300 transition-colors"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {testCapiMutation.isPending
+                    ? 'Enviando...'
+                    : `Enviar Purchase de prueba (${currency})`}
+                </button>
               </div>
-            )}
+              {(!cfg?.pixel_id || !cfg?.has_capi_token || !hasTestCode) && (
+                <p className="text-[10px] text-amber-300/90">
+                  {!cfg?.pixel_id || !cfg?.has_capi_token
+                    ? 'Guarda Pixel/Token e ingresa Test Event Code para probar.'
+                    : 'Bloqueado sin Test Event Code para no ensuciar tu píxel real.'}
+                </p>
+              )}
+            </div>
           </div>
         </form>
 

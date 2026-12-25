@@ -247,7 +247,7 @@ dealsRoutes.post('/', async (c) => {
 
   const dealId = createId('dl');
   const nextPosition = Number(maxPosRow?.max_pos ?? -1) + 1;
-  const currency = (d.currency || tenantRow?.currency || 'USD').toUpperCase();
+  const currency = (d.currency || tenantRow?.currency || 'PEN').toUpperCase();
   const status = stage.stage_type;
   const closedAt = status === 'open' ? null : new Date().toISOString();
   const ownerId =
@@ -709,7 +709,8 @@ dealsRoutes.patch('/:id/move', async (c) => {
 
         const capiAddonActive =
           (c.get('tenantActiveExtensions') ?? []).includes('ext_entongrowth') ||
-          (c.get('tenantActiveAddons') ?? []).includes('addon_growth_capi');
+          (c.get('tenantActiveAddons') ?? []).includes('addon_growth_capi') ||
+          (c.get('tenantEnabledModules') ?? []).includes('growth');
 
         if (!settings?.conversion_webhook_url && !capiAddonActive) return;
 

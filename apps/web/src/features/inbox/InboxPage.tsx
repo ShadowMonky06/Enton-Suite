@@ -602,6 +602,8 @@ export const InboxPage: React.FC = () => {
       qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
       qc.invalidateQueries({ queryKey: ['deals'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      qc.invalidateQueries({ queryKey: ['growth-capi'] });
+      qc.invalidateQueries({ queryKey: ['growth-overview'] });
     },
   });
 

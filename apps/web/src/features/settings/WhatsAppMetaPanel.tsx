@@ -606,7 +606,7 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
       )}
 
       {/* PASO 2B: Activar recepción real (subscribed_apps + registro con PIN) */}
-      {canManage && channel?.has_access_token && (
+      {canManage && (
         <div className="p-4 rounded-xl bg-slate-950/80 border border-emerald-500/25 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -620,28 +620,34 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
             <div className="flex items-center gap-1.5 flex-wrap shrink-0">
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                  channel.waba_subscribed
+                  channel?.waba_subscribed
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                     : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                 }`}
               >
-                {channel.waba_subscribed
+                {channel?.waba_subscribed
                   ? '✓ App suscrita al WABA'
                   : 'Pendiente: subscribed_apps'}
               </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                  channel.phone_registered
+                  channel?.phone_registered
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                     : 'bg-slate-800 text-slate-300 border-slate-700'
                 }`}
               >
-                {channel.phone_registered
+                {channel?.phone_registered
                   ? '✓ Número registrado'
                   : 'PIN pendiente (si es número nuevo)'}
               </span>
             </div>
           </div>
+
+          {!channel?.has_access_token && (
+            <p className="text-[11px] text-amber-300">
+              Primero guarda tus credenciales en el Paso 2 arriba para habilitar estos dos botones.
+            </p>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
             <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5">
@@ -653,14 +659,18 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
               </div>
               <button
                 type="button"
-                disabled={subscribeAppMutation.isPending || !channel.waba_id}
+                disabled={
+                  subscribeAppMutation.isPending ||
+                  !channel?.has_access_token ||
+                  !channel?.waba_id
+                }
                 onClick={() => subscribeAppMutation.mutate()}
-                className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+                className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition-colors"
               >
                 <Link2 className="h-3.5 w-3.5" />
                 {subscribeAppMutation.isPending
                   ? 'Suscribiendo...'
-                  : channel.waba_subscribed
+                  : channel?.waba_subscribed
                     ? 'Re-suscribir App al WABA'
                     : 'Suscribir App al WABA'}
               </button>
@@ -678,20 +688,23 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
                   type="password"
                   inputMode="numeric"
                   maxLength={6}
+                  disabled={!channel?.has_access_token}
                   value={registerPin}
                   onChange={(e) =>
                     setRegisterPin(e.target.value.replace(/\D/g, '').slice(0, 6))
                   }
                   placeholder="PIN de 6 dígitos (elige uno propio)"
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono"
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono disabled:opacity-50"
                 />
                 <button
                   type="button"
                   disabled={
-                    registerPhoneMutation.isPending || registerPin.length !== 6
+                    registerPhoneMutation.isPending ||
+                    !channel?.has_access_token ||
+                    registerPin.length !== 6
                   }
                   onClick={() => registerPhoneMutation.mutate()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white shrink-0 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white shrink-0 transition-colors"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   {registerPhoneMutation.isPending
