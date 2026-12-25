@@ -21,6 +21,15 @@ export const META_GRAPH_VERSION = META_API_VERSION;
 export { META_GRAPH_BASE };
 export const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Detecta si un identificador de usuario de WhatsApp es un BSUID (Meta 2026+,
+ * ej. "PE.13491208655302741918") en lugar de un número E.164 tradicional.
+ */
+export function isMetaBsuid(raw?: string | null): boolean {
+  if (!raw) return false;
+  return /^[A-Za-z]{2}\.[A-Za-z0-9_-]{4,128}$/.test(raw.trim());
+}
+
 export interface WhatsAppWindowState {
   is_open: boolean;
   expires_at: string | null;
@@ -458,7 +467,10 @@ export async function sendMetaWhatsAppMessage(params: {
   template?: MetaTemplateSendPayload;
   attachment?: MetaAttachmentSendPayload;
 }): Promise<MetaSendResult> {
-  const toDigits = normalizePhoneDigits(params.recipientPhone);
+  const rawRecipient = params.recipientPhone?.trim() || '';
+  const toDigits = isMetaBsuid(rawRecipient)
+    ? rawRecipient
+    : normalizePhoneDigits(rawRecipient);
   if (!params.phoneNumberId.trim() || !params.accessToken.trim() || !toDigits) {
     return {
       ok: false,
@@ -635,6 +647,7 @@ export interface MetaInboundReferral {
 export interface MetaRawInboundMessage {
   id?: string;
   from?: string;
+  from_user_id?: string;
   type?: string;
   timestamp?: string;
   referral?: MetaInboundReferral;

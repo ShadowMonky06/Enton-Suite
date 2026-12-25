@@ -470,4 +470,58 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
       '#1042',
     ]);
   });
+
+  it('procesa mensajes entrantes con BSUID (from_user_id sin from) introducido por Meta 2026', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+
+    const res = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          object: 'whatsapp_business_account',
+          entry: [
+            {
+              id: '1170967582364627',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    messaging_product: 'whatsapp',
+                    contacts: [
+                      {
+                        profile: { name: 'Cliente Username' },
+                        user_id: 'PE.9876543210ABCDEF',
+                      },
+                    ],
+                    messages: [
+                      {
+                        id: 'wamid.bsuid.001',
+                        from_user_id: 'PE.9876543210ABCDEF',
+                        type: 'text',
+                        text: { body: 'Hola desde username sin número' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { processed_messages: number };
+    expect(json.processed_messages).toBe(1);
+
+    const savedContact = await db
+      .prepare(
+        `SELECT first_name, phone FROM contacts WHERE tenant_id = 'ten_lumia_b2c' AND phone = 'PE.9876543210ABCDEF'`
+      )
+      .first<{ first_name: string; phone: string }>();
+    expect(savedContact?.phone).toBe('PE.9876543210ABCDEF');
+  });
 });

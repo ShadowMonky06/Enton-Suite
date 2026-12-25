@@ -10,6 +10,7 @@ import { buildBumpInboxVersionStmt } from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
 import {
+  isMetaBsuid,
   MetaRawInboundMessage,
   parseMetaInboundMessage,
   verifyMetaWebhookSignature,
@@ -107,6 +108,19 @@ async function findContactByEmailOrPhone(
       .bind(tenantId, email.trim())
       .first<{ id: string; company_id: string | null; owner_id: string | null }>();
     if (byEmail) return byEmail;
+  }
+
+  const rawPhone = phone?.trim();
+  if (rawPhone && isMetaBsuid(rawPhone)) {
+    const byBsuid = await db
+      .prepare(
+        `SELECT id, company_id, owner_id FROM contacts
+         WHERE tenant_id = ? AND deleted_at IS NULL AND phone = ?
+         LIMIT 1`
+      )
+      .bind(tenantId, rawPhone)
+      .first<{ id: string; company_id: string | null; owner_id: string | null }>();
+    if (byBsuid) return byBsuid;
   }
 
   const digits = normalizePhoneDigits(phone);
@@ -515,10 +529,17 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   }
 
   let payload: {
+    object?: string;
     entry?: Array<{
+      id?: string;
       changes?: Array<{
+        field?: string;
         value?: {
-          contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
+          contacts?: Array<{
+            profile?: { name?: string };
+            wa_id?: string;
+            user_id?: string;
+          }>;
           messages?: MetaRawInboundMessage[];
           statuses?: Array<{
             id?: string;
@@ -543,12 +564,24 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   let processedMessages = 0;
   let deduplicatedMessages = 0;
   let updatedStatuses = 0;
+  let rawMessagesCount = 0;
+  let rawStatusesCount = 0;
+  const entryIds: string[] = [];
+  const fieldsSeen = new Set<string>();
+  const valueKeysSeen = new Set<string>();
+  const msgTypesSeen = new Set<string>();
+  const skippedReasons: string[] = [];
   const touchedStatusConvIds = new Set<string>();
 
   for (const entry of payload.entry) {
+    if (entry.id) entryIds.push(String(entry.id));
     for (const change of entry.changes ?? []) {
+      if (change.field) fieldsSeen.add(String(change.field));
       const val = change.value;
       if (!val) continue;
+      for (const k of Object.keys(val)) valueKeysSeen.add(k);
+      rawMessagesCount += val.messages?.length ?? 0;
+      rawStatusesCount += val.statuses?.length ?? 0;
 
       // Actualizar estados de entrega (sent / delivered / read / failed) + detalle de error Meta
       for (const st of val.statuses ?? []) {
@@ -593,21 +626,37 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
         }
       }
 
-      // Mapa wa_id -> nombre de perfil para conversaciones múltiples en un mismo batch
+      // Mapa wa_id / user_id -> nombre de perfil para conversaciones múltiples en un mismo batch
       const profileByWaId = new Map<string, string>();
       for (const ct of val.contacts ?? []) {
-        if (ct.wa_id && ct.profile?.name?.trim()) {
-          profileByWaId.set(ct.wa_id, ct.profile.name.trim());
-        }
+        const name = ct.profile?.name?.trim();
+        if (!name) continue;
+        if (ct.wa_id) profileByWaId.set(ct.wa_id, name);
+        if (ct.user_id) profileByWaId.set(ct.user_id, name);
       }
       const fallbackProfileName =
         val.contacts?.[0]?.profile?.name?.trim() || 'Contacto WhatsApp';
+      const fallbackContactId =
+        val.contacts?.[0]?.wa_id?.trim() ||
+        val.contacts?.[0]?.user_id?.trim() ||
+        '';
 
-      // Procesar mensajes entrantes con soporte multimedia/interactivo, referral CTWA e idempotencia
+      // Procesar mensajes entrantes con soporte BSUID (2026+), multimedia/interactivo, referral CTWA e idempotencia
       for (const msg of val.messages ?? []) {
-        const from = msg.from?.trim();
+        if (msg.type) msgTypesSeen.add(String(msg.type));
+        const from =
+          msg.from?.trim() ||
+          msg.from_user_id?.trim() ||
+          fallbackContactId;
         const parsedMsg = parseMetaInboundMessage(msg);
-        if (!from || !parsedMsg) continue;
+        if (!from) {
+          skippedReasons.push('missing_from');
+          continue;
+        }
+        if (!parsedMsg) {
+          skippedReasons.push(`null_parsed_${msg.type ?? 'unknown'}`);
+          continue;
+        }
 
         const ctwaClid = msg.referral?.ctwa_clid?.trim() || null;
         const ctwaAdId = msg.referral?.source_id?.trim() || null;
@@ -615,8 +664,15 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
         const ctwaSourceUrl = msg.referral?.source_url?.trim() || null;
         const hasReferral = Boolean(ctwaClid || ctwaAdId);
 
-        const profileName = profileByWaId.get(from) || fallbackProfileName;
-        const formattedPhone = from.startsWith('+') ? from : `+${from}`;
+        const profileName =
+          profileByWaId.get(from) ||
+          (msg.from_user_id ? profileByWaId.get(msg.from_user_id.trim()) : undefined) ||
+          fallbackProfileName;
+        const formattedPhone = isMetaBsuid(from)
+          ? from
+          : from.startsWith('+')
+            ? from
+            : `+${from}`;
         const existing = await findContactByEmailOrPhone(
           c.env.DB,
           tenant.id,
@@ -711,7 +767,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
 
   // Registrar marca de último webhook recibido + notificar cambios de acuses a /inbox/pulse
   const postStmts: D1PreparedStatement[] = [];
-  if (waChannel && (processedMessages > 0 || updatedStatuses > 0)) {
+  if (waChannel) {
     const nextCfg = { ...waCfg, last_webhook_at: new Date().toISOString() };
     postStmts.push(
       c.env.DB.prepare(
@@ -735,6 +791,14 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
 
   apiLogger.info('WEBHOOKS', 'WHATSAPP_WEBHOOK_PROCESSED', {
     tenant_id: tenant.id,
+    object: payload.object ?? null,
+    entry_ids: entryIds,
+    fields: Array.from(fieldsSeen),
+    value_keys: Array.from(valueKeysSeen),
+    raw_messages_count: rawMessagesCount,
+    raw_statuses_count: rawStatusesCount,
+    msg_types: Array.from(msgTypesSeen),
+    skipped_reasons: skippedReasons,
     processed_messages: processedMessages,
     deduplicated_messages: deduplicatedMessages,
     updated_statuses: updatedStatuses,
