@@ -13,6 +13,11 @@ import {
   resolveTieredUnitPriceCents,
 } from '../../lib/profitability-engine';
 import {
+  buildPublicTrackingUrl,
+  formatMoneySimple,
+  triggerTenantWorkflows,
+} from '../../lib/workflows-engine';
+import {
   requireAuth,
   requireOwnerOrAgency,
   requireTenantContext,
@@ -2597,6 +2602,27 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
     delivered_unpaid_cents: 0,
   };
 
+  // Backfill perezoso de tracking_token para pedidos previos a Fase 15
+  const missingTokenUpdates: D1PreparedStatement[] = [];
+  const resolvedTokens = new Map<string, string>();
+  for (const r of salesRes.results) {
+    const sid = String(r.id);
+    if (r.tracking_token) {
+      resolvedTokens.set(sid, String(r.tracking_token));
+    } else {
+      const freshToken = createId('trk');
+      resolvedTokens.set(sid, freshToken);
+      missingTokenUpdates.push(
+        c.env.DB.prepare(
+          `UPDATE deal_offer_sales SET tracking_token = ? WHERE id = ? AND tenant_id = ? AND tracking_token IS NULL`
+        ).bind(freshToken, sid, tenantId)
+      );
+    }
+  }
+  if (missingTokenUpdates.length > 0) {
+    await c.env.DB.batch(missingTokenUpdates.slice(0, 40));
+  }
+
   let items = salesRes.results.map((r) => {
     const grossCents = Number(r.gross_revenue_cents ?? 0);
     const dealPaidCents = Number(r.deal_paid_cents ?? 0);
@@ -2653,6 +2679,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
       return_shipping_loss_cents: Number(r.return_shipping_loss_cents ?? 0),
       return_reason: r.return_reason ? String(r.return_reason) : null,
       fulfillment_status: st,
+      tracking_token: resolvedTokens.get(String(r.id)) ?? null,
       capi_dispatched: Number(r.capi_dispatched ?? 0) === 1,
       ctwa_ad_id: r.effective_ctwa_ad_id ? String(r.effective_ctwa_ad_id) : null,
       sold_at: String(r.sold_at),
@@ -2782,6 +2809,9 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
   }
 
   const nextStockDeducted = nextStatus === 'returned' ? 0 : 1;
+  const trackingToken = sale.tracking_token
+    ? String(sale.tracking_token)
+    : createId('trk');
 
   await c.env.DB.batch([
     c.env.DB.prepare(
@@ -2794,7 +2824,8 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
            return_reason = ?,
            delivered_at = ?,
            returned_at = ?,
-           stock_deducted = ?
+           stock_deducted = ?,
+           tracking_token = COALESCE(tracking_token, ?)
        WHERE id = ? AND tenant_id = ?`
     ).bind(
       nextStatus,
@@ -2806,6 +2837,7 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
       nextDeliveredAt,
       nextReturnedAt,
       nextStockDeducted,
+      trackingToken,
       saleId,
       tenantId
     ),
@@ -2854,10 +2886,114 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
     capiDispatchedNow = res.dispatched;
   }
 
+  // Disparar Flujos de Trabajo (Workflows) al cambiar estado de entrega
+  if (
+    nextStatus !== prevStatus &&
+    (nextStatus === 'shipped' ||
+      nextStatus === 'delivered' ||
+      nextStatus === 'returned')
+  ) {
+    const triggerEvent =
+      nextStatus === 'shipped'
+        ? 'fulfillment_shipped'
+        : nextStatus === 'delivered'
+          ? 'fulfillment_delivered'
+          : 'fulfillment_returned';
+
+    const [tenantInfo, dealContact, saleVarsRes, paidRow] = await Promise.all([
+      c.env.DB.prepare('SELECT name, currency FROM tenants WHERE id = ?')
+        .bind(tenantId)
+        .first<{ name: string; currency: string }>(),
+      c.env.DB.prepare(
+        `SELECT d.primary_contact_id, d.owner_id,
+                TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
+                ct.phone AS contact_phone, ct.city AS contact_city
+         FROM deals d
+         LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
+         WHERE d.id = ? AND d.tenant_id = ?`
+      )
+        .bind(String(sale.deal_id), tenantId)
+        .first<{
+          primary_contact_id: string | null;
+          owner_id: string | null;
+          contact_name: string | null;
+          contact_phone: string | null;
+          contact_city: string | null;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT product_name_snapshot, variant_label_snapshot, quantity
+         FROM deal_offer_sale_variants
+         WHERE deal_offer_sale_id = ? AND tenant_id = ?`
+      )
+        .bind(saleId, tenantId)
+        .all<{
+          product_name_snapshot: string;
+          variant_label_snapshot: string;
+          quantity: number;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS paid_cents
+         FROM deal_payments WHERE tenant_id = ? AND deal_id = ?`
+      )
+        .bind(tenantId, String(sale.deal_id))
+        .first<{ paid_cents: number }>(),
+    ]);
+
+    const wfCurrency = tenantInfo?.currency ?? 'PEN';
+    const grossCents = Number(sale.gross_revenue_cents ?? 0);
+    const balanceCents = Math.max(
+      0,
+      grossCents - Number(paidRow?.paid_cents ?? 0)
+    );
+    const variantsText = saleVarsRes.results
+      .map(
+        (v) =>
+          `${v.quantity}× ${v.product_name_snapshot} (${v.variant_label_snapshot})`
+      )
+      .join(', ');
+    const estadoLabel =
+      nextStatus === 'shipped'
+        ? 'En camino'
+        : nextStatus === 'delivered'
+          ? 'Entregado'
+          : 'Devuelto';
+
+    const wfWork = triggerTenantWorkflows({
+      env: c.env,
+      tenantId,
+      triggerEvent,
+      entityType: 'sale',
+      entityId: saleId,
+      contactId: dealContact?.primary_contact_id ?? null,
+      contactName: dealContact?.contact_name?.trim() || null,
+      contactPhone: dealContact?.contact_phone ?? null,
+      dealId: String(sale.deal_id),
+      assignedUserId: dealContact?.owner_id ?? user.userId,
+      variables: {
+        cliente: dealContact?.contact_name?.trim() || 'Cliente',
+        empresa: tenantInfo?.name ?? '',
+        oferta: String(sale.offer_name_snapshot),
+        variantes: variantsText,
+        total: formatMoneySimple(grossCents, wfCurrency),
+        saldo_cod: formatMoneySimple(balanceCents, wfCurrency),
+        estado: estadoLabel,
+        ciudad: dealContact?.contact_city ?? '',
+        link_seguimiento: buildPublicTrackingUrl(trackingToken),
+      },
+    }).catch(() => undefined);
+
+    try {
+      c.executionCtx.waitUntil(wfWork);
+    } catch {
+      await wfWork;
+    }
+  }
+
   return c.json({
     ok: true,
     id: saleId,
     fulfillment_status: nextStatus,
+    tracking_token: trackingToken,
     stock_restored: nextStatus === 'returned' && prevStatus !== 'returned',
     capi_dispatched_now: capiDispatchedNow,
   });

@@ -10,6 +10,7 @@ import {
   AssistantContextResponse,
   AuditActivity,
   AuthUser,
+  AutomationWorkflow,
   BulkImportProductRow,
   BulkImportProductsResponse,
   BusinessModel,
@@ -67,6 +68,7 @@ import {
   ProfitabilityProduct,
   ProfitabilityResponse,
   ProfitabilityTaxConfig,
+  PublicOrderTrackingResponse,
   QuickReply,
   ReplenishmentResponse,
   SalesOffer,
@@ -84,6 +86,9 @@ import {
   TenantPlan,
   TenantStatus,
   WonSalePayload,
+  WorkflowActionType,
+  WorkflowsListResponse,
+  WorkflowTriggerEvent,
   WorkspaceConfig,
   WorkspaceMode,
 } from '../types/api';
@@ -2076,5 +2081,97 @@ export const apiClient = {
       `/api/v1/profitability/replenishment${buildQuery({
         cover_days: coverDays,
       })}`
+    ),
+
+  // --- FASE 15: FLUJOS DE TRABAJO (WORKFLOWS) + TRACKING PÚBLICO ---
+  getWorkflows: () => request<WorkflowsListResponse>('/api/v1/workflows'),
+
+  createWorkflow: (payload: {
+    name: string;
+    description?: string;
+    trigger_event: WorkflowTriggerEvent;
+    delay_days?: number;
+    action_type: WorkflowActionType;
+    whatsapp_mode?: 'text' | 'meta_template';
+    message_template?: string;
+    meta_template_name?: string | null;
+    meta_template_language?: string;
+    meta_template_params?: string[];
+    task_title_template?: string;
+    task_due_hours?: number;
+    webhook_url?: string | null;
+    active?: boolean;
+    auto_send_whatsapp?: boolean;
+  }) =>
+    request<{ workflow: AutomationWorkflow }>('/api/v1/workflows', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchWorkflow: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      description: string;
+      trigger_event: WorkflowTriggerEvent;
+      delay_days: number;
+      action_type: WorkflowActionType;
+      whatsapp_mode: 'text' | 'meta_template';
+      message_template: string;
+      meta_template_name: string | null;
+      meta_template_language: string;
+      meta_template_params: string[];
+      task_title_template: string;
+      task_due_hours: number;
+      webhook_url: string | null;
+      active: boolean;
+      auto_send_whatsapp: boolean;
+    }>
+  ) =>
+    request<{ ok: boolean; workflow: AutomationWorkflow }>(
+      `/api/v1/workflows/${id}`,
+      { method: 'PATCH', body: payload }
+    ),
+
+  deleteWorkflow: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/workflows/${id}`, {
+      method: 'DELETE',
+    }),
+
+  testWorkflow: (
+    id: string,
+    payload?: { contact_name?: string; contact_phone?: string | null }
+  ) =>
+    request<{
+      ok: boolean;
+      rendered_preview: string;
+      executed: number;
+      sent: number;
+      ready_manual: number;
+      tasks_created: number;
+      failed: number;
+    }>(`/api/v1/workflows/${id}/test`, {
+      method: 'POST',
+      body: payload ?? {},
+    }),
+
+  runRepurchaseWorkflow: (id: string) =>
+    request<{
+      ok: boolean;
+      candidates_found: number;
+      executed: number;
+      sent: number;
+      ready_manual: number;
+    }>(`/api/v1/workflows/${id}/run-repurchase`, {
+      method: 'POST',
+    }),
+
+  getPublicOrderTracking: (token: string) =>
+    request<PublicOrderTrackingResponse>(
+      `/api/v1/public/track/${encodeURIComponent(token)}`,
+      {
+        skipAuth: true,
+        skipTenantHeader: true,
+      }
     ),
 };

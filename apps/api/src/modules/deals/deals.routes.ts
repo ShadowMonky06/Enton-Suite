@@ -13,6 +13,11 @@ import { apiLogger } from '../../lib/logger';
 import { hydrateMediaSummary, MediaCategory } from '../../lib/media-storage';
 import { loadTenantTaxConfig } from '../../lib/profitability-engine';
 import {
+  buildPublicTrackingUrl,
+  formatMoneySimple,
+  triggerTenantWorkflows,
+} from '../../lib/workflows-engine';
+import {
   requireAuth,
   requireTenantContext,
 } from '../../middleware/auth.middleware';
@@ -836,6 +841,67 @@ dealsRoutes.patch('/:id/move', async (c) => {
     }
   }
 
+  // Disparar flujos de trabajo (Workflows) activos para el evento `deal_won`
+  if (nextStatus === 'won' && existing.stage_id !== targetStage.id) {
+    const [tenantInfo, contactInfo, paidRow] = await Promise.all([
+      c.env.DB.prepare('SELECT name, currency FROM tenants WHERE id = ?')
+        .bind(tenantId)
+        .first<{ name: string; currency: string }>(),
+      existing.primary_contact_id
+        ? c.env.DB.prepare(
+            `SELECT TRIM(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')) AS full_name,
+                    phone, city
+             FROM contacts WHERE id = ? AND tenant_id = ?`
+          )
+            .bind(existing.primary_contact_id, tenantId)
+            .first<{ full_name: string; phone: string | null; city: string | null }>()
+        : Promise.resolve(null),
+      c.env.DB.prepare(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS paid_cents
+         FROM deal_payments WHERE tenant_id = ? AND deal_id = ?`
+      )
+        .bind(tenantId, dealId)
+        .first<{ paid_cents: number }>(),
+    ]);
+
+    const wfCurrency = tenantInfo?.currency ?? 'PEN';
+    const balanceCents = Math.max(
+      0,
+      nextAmountCents - Number(paidRow?.paid_cents ?? 0)
+    );
+    const trackingToken = preparedWonSale?.trackingTokens[0] ?? null;
+
+    const wfWork = triggerTenantWorkflows({
+      env: c.env,
+      tenantId,
+      triggerEvent: 'deal_won',
+      entityType: 'deal',
+      entityId: dealId,
+      contactId: existing.primary_contact_id,
+      contactName: contactInfo?.full_name?.trim() || null,
+      contactPhone: contactInfo?.phone ?? null,
+      dealId,
+      assignedUserId: existing.owner_id ?? user.userId,
+      variables: {
+        cliente: contactInfo?.full_name?.trim() || 'Cliente',
+        empresa: tenantInfo?.name ?? '',
+        oferta: preparedWonSale?.summaryLines[0]?.split(':')[0]?.trim() || existing.title,
+        variantes: preparedWonSale?.summaryLines.join(' | ') || '',
+        total: formatMoneySimple(nextAmountCents, wfCurrency),
+        saldo_cod: formatMoneySimple(balanceCents, wfCurrency),
+        estado: 'Confirmado',
+        ciudad: contactInfo?.city ?? '',
+        link_seguimiento: buildPublicTrackingUrl(trackingToken),
+      },
+    }).catch(() => undefined);
+
+    try {
+      c.executionCtx.waitUntil(wfWork);
+    } catch {
+      await wfWork;
+    }
+  }
+
   return c.json({
     ok: true,
     id: dealId,
@@ -844,6 +910,7 @@ dealsRoutes.patch('/:id/move', async (c) => {
     amount_cents: nextAmountCents,
     closed_at: nextClosedAt,
     offer_sale_ids: preparedWonSale?.saleIds ?? [],
+    tracking_tokens: preparedWonSale?.trackingTokens ?? [],
     capi_deferred_until_delivery: capiDeferredUntilDelivery,
   });
 });

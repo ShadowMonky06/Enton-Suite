@@ -7,6 +7,7 @@ import {
 } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
+import { triggerTenantWorkflows } from '../../lib/workflows-engine';
 import {
   requireAuth,
   requireTenantContext,
@@ -281,6 +282,35 @@ contactsRoutes.post('/', async (c) => {
     company_id: companyId,
     auto_matched_company: autoMatchedCompany,
   });
+
+  // Disparar flujos de trabajo activos para `lead_created`
+  const tenantRow = await c.env.DB.prepare('SELECT name FROM tenants WHERE id = ?')
+    .bind(tenantId)
+    .first<{ name: string }>();
+  const fullContactName = `${d.first_name.trim()} ${d.last_name.trim()}`.trim();
+  const wfLeadWork = triggerTenantWorkflows({
+    env: c.env,
+    tenantId,
+    triggerEvent: 'lead_created',
+    entityType: 'contact',
+    entityId: id,
+    contactId: id,
+    contactName: fullContactName,
+    contactPhone: d.phone?.trim() || null,
+    assignedUserId: ownerId,
+    variables: {
+      cliente: fullContactName || 'Cliente',
+      nombre: d.first_name.trim() || 'hola',
+      empresa: tenantRow?.name ?? '',
+      ciudad: d.city?.trim() || '',
+    },
+  }).catch(() => undefined);
+
+  try {
+    c.executionCtx.waitUntil(wfLeadWork);
+  } catch {
+    await wfLeadWork;
+  }
 
   const created = await c.env.DB.prepare(
     `SELECT ct.*, cp.name AS company_name, u.name AS owner_name

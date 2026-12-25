@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
+  GitBranch,
   KeyRound,
   MessageSquare,
   Plus,
@@ -24,6 +25,7 @@ import {
 import { Modal } from '../../components/ui/Modal';
 import { ChangePasswordForm } from '../../components/security/ChangePasswordForm';
 import { MetaGrowthConfigPanel } from '../growth/MetaGrowthConfigPanel';
+import { WorkflowsPanel } from '../workflows/WorkflowsPanel';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
@@ -41,6 +43,7 @@ type SettingsTab =
   | 'fields'
   | 'channels'
   | 'growth'
+  | 'workflows'
   | 'webhooks'
   | 'security';
 
@@ -68,6 +71,7 @@ export const SettingsPage: React.FC = () => {
     rawSection === 'fields' ||
     rawSection === 'channels' ||
     (rawSection === 'growth' && growthEnabled) ||
+    rawSection === 'workflows' ||
     rawSection === 'webhooks' ||
     rawSection === 'security'
       ? rawSection
@@ -401,6 +405,11 @@ export const SettingsPage: React.FC = () => {
       subtitle:
         'Actualiza tu contraseña con validación fuerte y revoca sesiones abiertas en otros dispositivos.',
     },
+    workflows: {
+      title: 'Configuración · Flujos de Trabajo (Workflows)',
+      subtitle:
+        'Automatiza mensajes WhatsApp, plantillas oficiales de Meta, links de seguimiento y tareas por evento del CRM.',
+    },
   };
 
   return (
@@ -425,6 +434,7 @@ export const SettingsPage: React.FC = () => {
             ...(growthEnabled
               ? [{ id: 'growth' as const, label: 'EntonGrowth', icon: TrendingUp }]
               : []),
+            { id: 'workflows', label: 'Flujos', icon: GitBranch },
             { id: 'webhooks', label: 'Webhooks', icon: Webhook },
             { id: 'security', label: 'Seguridad', icon: KeyRound },
           ] as const
@@ -1346,6 +1356,9 @@ export const SettingsPage: React.FC = () => {
           </section>
         </div>
       )}
+
+      {/* TAB WORKFLOWS */}
+      {tab === 'workflows' && <WorkflowsPanel canManage={canManage} />}
 
       {/* Modal Agregar Asesor */}
       <Modal

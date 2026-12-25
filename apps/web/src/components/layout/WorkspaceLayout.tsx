@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ChevronsUpDown,
   DollarSign,
+  GitBranch,
   Inbox,
   Kanban,
   KeyRound,
@@ -281,6 +282,14 @@ export const SETTINGS_MENU_ITEMS = [
     subtitle: 'Píxel CAPI y Meta Ads',
     icon: TrendingUp,
     requiresGrowth: true,
+  },
+  {
+    id: 'workflows',
+    to: '/settings/workflows',
+    label: 'Flujos de Trabajo (Workflows)',
+    mobileLabel: 'Flujos',
+    subtitle: 'Mensajes, plantillas y seguimiento',
+    icon: GitBranch,
   },
   {
     id: 'webhooks',

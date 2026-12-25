@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { apiLogger } from './lib/logger';
 import { runDailyMetaAdsCron } from './lib/meta-growth';
+import { runDailyRepurchaseWorkflowsCron } from './lib/workflows-engine';
 import { activitiesRoutes } from './modules/activities/activities.routes';
 import { addonsRoutes } from './modules/addons/addons.routes';
 import { agencyRoutes } from './modules/agency/agency.routes';
@@ -25,6 +26,8 @@ import { settingsRoutes } from './modules/settings/settings.routes';
 import { tagsRoutes } from './modules/tags/tags.routes';
 import { teamRoutes } from './modules/team/team.routes';
 import { webhooksRoutes } from './modules/webhooks/webhooks.routes';
+import { publicTrackingRoutes } from './modules/workflows/public-tracking.routes';
+import { workflowsRoutes } from './modules/workflows/workflows.routes';
 import { AppEnv } from './types/env';
 
 const DEFAULT_ORIGINS = [
@@ -99,12 +102,19 @@ app.route('/api/v1/assistant', assistantRoutes);
 app.route('/api/v1/addons', addonsRoutes);
 app.route('/api/v1/extensions', extensionsRoutes);
 app.route('/api/v1/public/booking', publicBookingRoutes);
+app.route('/api/v1/public/track', publicTrackingRoutes);
+app.route('/api/v1/workflows', workflowsRoutes);
 app.route('/api/v1/settings', settingsRoutes);
 app.route('/api/v1/webhooks', webhooksRoutes);
 
 export default {
   fetch: app.fetch,
   async scheduled(_controller, env, ctx) {
-    ctx.waitUntil(runDailyMetaAdsCron(env));
+    ctx.waitUntil(
+      Promise.all([
+        runDailyMetaAdsCron(env),
+        runDailyRepurchaseWorkflowsCron(env),
+      ])
+    );
   },
 } satisfies ExportedHandler<AppEnv['Bindings']>;

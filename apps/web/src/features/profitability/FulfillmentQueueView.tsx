@@ -6,6 +6,8 @@ import {
   Banknote,
   CheckCircle2,
   Download,
+  GitBranch,
+  Link2,
   MessageCircle,
   PackageCheck,
   RotateCcw,
@@ -352,6 +354,13 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
             >
               Configurar CAPI
             </button>
+            <Link
+              to="/settings/workflows"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-500/15 border border-indigo-500/35 hover:bg-indigo-500/25 text-indigo-200"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Flujos WhatsApp
+            </Link>
           </div>
         )}
       </div>
@@ -629,6 +638,27 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
 
                 {/* Acciones 1 clic */}
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  {item.tracking_token && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${window.location.origin}/track/${item.tracking_token}`;
+                        navigator.clipboard.writeText(url).catch(() => undefined);
+                        toast({
+                          title: 'Link de seguimiento copiado',
+                          description:
+                            'Compártelo con tu cliente para que vea el estado y saldo COD en vivo.',
+                          variant: 'success',
+                        });
+                      }}
+                      title="Copiar link público de seguimiento para el cliente"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-indigo-500/40 text-xs font-medium text-slate-200"
+                    >
+                      <Link2 className="h-3.5 w-3.5 text-sky-400" />
+                      Link seguimiento
+                    </button>
+                  )}
+
                   {item.fulfillment_status !== 'returned' &&
                     (item.balance_due_cents ?? 0) > 0 && (
                       <button

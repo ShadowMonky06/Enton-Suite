@@ -96,6 +96,7 @@ export interface PreparedWonSale {
   totalUnits: number;
   summaryLines: string[];
   saleIds: string[];
+  trackingTokens: string[];
 }
 
 export async function shouldRequireOfferOnWon(
@@ -159,6 +160,7 @@ export async function prepareWonSaleStatements(params: {
   const statements: D1PreparedStatement[] = [];
   const summaryLines: string[] = [];
   const saleIds: string[] = [];
+  const trackingTokens: string[] = [];
   let totalGrossRevenueCents = 0;
   let totalContributionMarginCents = 0;
   let totalUnits = 0;
@@ -465,7 +467,9 @@ export async function prepareWonSaleStatements(params: {
     });
 
     const saleId = createId('dos');
+    const trackingToken = createId('trk');
     saleIds.push(saleId);
+    trackingTokens.push(trackingToken);
     totalGrossRevenueCents += fin.gross_revenue_cents;
     totalContributionMarginCents += fin.contribution_margin_cents;
     totalUnits += selectedQtyTotal;
@@ -494,8 +498,8 @@ export async function prepareWonSaleStatements(params: {
              shipping_cents, commission_cents, contribution_margin_cents,
              tax_regime_snapshot, igv_rate_snapshot, costs_include_igv_snapshot,
              fulfillment_status, delivered_at, stock_deducted,
-             ctwa_ad_id_snapshot, utm_campaign_snapshot, source_snapshot, sold_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             ctwa_ad_id_snapshot, utm_campaign_snapshot, source_snapshot, sold_at, tracking_token
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           saleId,
@@ -526,7 +530,8 @@ export async function prepareWonSaleStatements(params: {
           contactAttr?.ctwa_ad_id?.trim() || null,
           contactAttr?.utm_campaign?.trim() || null,
           dealSource || contactAttr?.source || 'MANUAL',
-          soldAt
+          soldAt,
+          trackingToken
         )
     );
 
@@ -627,6 +632,7 @@ export async function prepareWonSaleStatements(params: {
     totalUnits,
     summaryLines,
     saleIds,
+    trackingTokens,
   };
 }
 

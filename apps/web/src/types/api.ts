@@ -1635,6 +1635,7 @@ export interface FulfillmentItem {
   return_shipping_loss_cents: number;
   return_reason: string | null;
   fulfillment_status: FulfillmentStatus;
+  tracking_token?: string | null;
   capi_dispatched: boolean;
   ctwa_ad_id: string | null;
   sold_at: string;
@@ -1892,4 +1893,92 @@ export interface BulkImportProductsResponse {
   variants_updated: number;
   skipped_count: number;
   errors: Array<{ row_number: number; sku: string; reason: string }>;
+}
+
+// --- FASE 15: FLUJOS DE TRABAJO (WORKFLOWS) + LINK PÚBLICO DE SEGUIMIENTO ---
+export type WorkflowTriggerEvent =
+  | 'deal_won'
+  | 'fulfillment_shipped'
+  | 'fulfillment_delivered'
+  | 'fulfillment_returned'
+  | 'lead_created'
+  | 'repurchase_window';
+
+export type WorkflowActionType = 'whatsapp_message' | 'create_task' | 'webhook';
+
+export interface AutomationWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  trigger_event: WorkflowTriggerEvent;
+  delay_days: number;
+  action_type: WorkflowActionType;
+  whatsapp_mode: 'text' | 'meta_template';
+  message_template: string;
+  meta_template_name: string | null;
+  meta_template_language: string;
+  meta_template_params: string[];
+  task_title_template: string;
+  task_due_hours: number;
+  webhook_url: string | null;
+  active: boolean;
+  auto_send_whatsapp: boolean;
+  executions_count: number;
+  last_executed_at: string | null;
+}
+
+export interface WorkflowExecution {
+  id: string;
+  workflow_id: string;
+  workflow_name: string;
+  trigger_event: WorkflowTriggerEvent;
+  entity_type: string;
+  entity_id: string;
+  contact_id: string | null;
+  contact_name: string | null;
+  contact_phone: string | null;
+  rendered_message: string;
+  delivery_channel: string;
+  status: 'sent' | 'ready_manual' | 'task_created' | 'failed' | 'skipped';
+  external_message_id: string | null;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface WorkflowsListResponse {
+  whatsapp_meta_connected: boolean;
+  workflows: AutomationWorkflow[];
+  executions: WorkflowExecution[];
+}
+
+export interface PublicOrderTrackingResponse {
+  brand: {
+    name: string;
+    logo_url: string | null;
+    brand_primary: string;
+    brand_secondary: string;
+    currency: string;
+    tagline: string;
+    support_whatsapp: string | null;
+  };
+  order: {
+    code: string;
+    customer_first_name: string | null;
+    customer_city: string | null;
+    offer_name: string;
+    quantity_packs: number;
+    total_units: number;
+    fulfillment_status: FulfillmentStatus;
+    gross_revenue_cents: number;
+    paid_cents: number;
+    balance_due_cents: number;
+    sold_at: string;
+    delivered_at: string | null;
+    returned_at: string | null;
+    variants: Array<{
+      product_name: string;
+      variant_label: string;
+      quantity: number;
+    }>;
+  };
 }
