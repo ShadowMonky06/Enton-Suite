@@ -68,6 +68,45 @@ const duplicateExpensesSchema = z.object({
     .regex(/^\d{4}-\d{2}$/, 'El mes destino debe tener formato YYYY-MM.'),
 });
 
+const restockVariantSchema = z.object({
+  qty_delta: z
+    .number()
+    .int()
+    .refine((v) => v !== 0, 'El ajuste de stock no puede ser 0.'),
+  movement_type: z.enum(['restock', 'manual_adjustment']).default('restock'),
+  new_unit_cost_cents: z.number().int().nonnegative().nullable().optional(),
+  notes: z.string().max(400).default(''),
+});
+
+const bulkImportRowSchema = z.object({
+  row_number: z.number().int().positive().optional(),
+  product_name: z.string().min(1).max(140),
+  category: z.string().max(60).optional(),
+  product_kind: z.enum(['physical', 'service']).optional(),
+  sku: z.string().max(64).nullable().optional(),
+  variant_label: z.string().max(120).optional(),
+  axis1_name: z.string().max(40).optional(),
+  axis1_value: z.string().max(60).optional(),
+  axis2_name: z.string().max(40).optional(),
+  axis2_value: z.string().max(60).optional(),
+  unit_price_cents: z.number().int().nonnegative(),
+  unit_cost_cents: z.number().int().nonnegative().default(0),
+  packaging_cost_cents: z.number().int().nonnegative().default(0),
+  shipping_cost_cents: z.number().int().nonnegative().default(0),
+  stock_qty: z.number().int().default(0),
+  low_stock_threshold: z.number().int().nonnegative().default(5),
+  track_inventory: z.boolean().optional(),
+});
+
+const bulkImportProductsSchema = z.object({
+  mode: z.enum(['upsert', 'create_only']).default('upsert'),
+  update_stock_mode: z.enum(['set', 'add']).default('set'),
+  rows: z
+    .array(bulkImportRowSchema)
+    .min(1, 'El archivo no contiene filas válidas para importar.')
+    .max(500, 'Máximo 500 filas por importación.'),
+});
+
 function getPreviousMonth(ym: string): string {
   const [yStr, mStr] = ym.split('-');
   const y = Number(yStr);
@@ -514,6 +553,7 @@ profitabilityRoutes.get('/products', async (c) => {
 
 profitabilityRoutes.post('/products', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
   const body = await c.req.json().catch(() => null);
   const parsed = createProductSchema.safeParse(body);
   if (!parsed.success) {
@@ -649,6 +689,34 @@ profitabilityRoutes.post('/products', requireOwnerOrAgency, async (c) => {
         v.active
       )
     ),
+    ...(effectiveTrackInv
+      ? variantsToCreate
+          .filter((v) => v.stock_qty !== 0)
+          .map((v) =>
+            c.env.DB.prepare(
+              `INSERT INTO inventory_stock_movements (
+                 id, tenant_id, product_id, variant_id,
+                 sku_snapshot, product_name_snapshot, variant_label_snapshot,
+                 movement_type, qty_delta, qty_before, qty_after,
+                 unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'initial', ?, 0, ?, ?, 'manual', ?, ?, ?)`
+            ).bind(
+              createId('stk'),
+              tenantId,
+              productId,
+              v.id,
+              v.sku,
+              d.name.trim(),
+              v.variant_label,
+              v.stock_qty,
+              v.stock_qty,
+              v.unit_cost_cents,
+              productId,
+              'Stock inicial al crear producto',
+              user.userId
+            )
+          )
+      : []),
   ];
 
   await c.env.DB.batch(stmts);
@@ -768,6 +836,7 @@ profitabilityRoutes.post(
   requireOwnerOrAgency,
   async (c) => {
     const tenantId = c.get('tenantId');
+    const user = c.get('user');
     const productId = c.req.param('id');
     const body = await c.req.json().catch(() => null);
     const parsed = batchVariantsSchema.safeParse(body);
@@ -782,11 +851,12 @@ profitabilityRoutes.post(
     }
 
     const product = await c.env.DB.prepare(
-      'SELECT id, unit_price_cents, unit_cost_cents, track_inventory FROM products WHERE id = ? AND tenant_id = ?'
+      'SELECT id, name, unit_price_cents, unit_cost_cents, track_inventory FROM products WHERE id = ? AND tenant_id = ?'
     )
       .bind(productId, tenantId)
       .first<{
         id: string;
+        name: string;
         unit_price_cents: number;
         unit_cost_cents: number;
         track_inventory: number;
@@ -849,6 +919,34 @@ profitabilityRoutes.post(
           v.active
         )
       ),
+      ...(Number(product.track_inventory) === 1
+        ? normalized
+            .filter((v) => v.stock_qty !== 0)
+            .map((v) =>
+              c.env.DB.prepare(
+                `INSERT INTO inventory_stock_movements (
+                   id, tenant_id, product_id, variant_id,
+                   sku_snapshot, product_name_snapshot, variant_label_snapshot,
+                   movement_type, qty_delta, qty_before, qty_after,
+                   unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'initial', ?, 0, ?, ?, 'manual', ?, ?, ?)`
+              ).bind(
+                createId('stk'),
+                tenantId,
+                productId,
+                v.id,
+                v.sku,
+                product.name,
+                v.variant_label,
+                v.stock_qty,
+                v.stock_qty,
+                v.unit_cost_cents,
+                productId,
+                'Stock inicial de nueva variante',
+                user.userId
+              )
+            )
+        : []),
       c.env.DB.prepare(
         `UPDATE products
          SET has_variants = 1,
@@ -871,6 +969,7 @@ profitabilityRoutes.post(
 
 profitabilityRoutes.patch('/variants/:id', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
   const variantId = c.req.param('id');
   const body = await c.req.json().catch(() => null);
   const parsed = patchVariantSchema.safeParse(body);
@@ -879,7 +978,10 @@ profitabilityRoutes.patch('/variants/:id', requireOwnerOrAgency, async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT * FROM product_variants WHERE id = ? AND tenant_id = ?'
+    `SELECT pv.*, p.name AS product_name, p.track_inventory
+     FROM product_variants pv
+     JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+     WHERE pv.id = ? AND pv.tenant_id = ?`
   )
     .bind(variantId, tenantId)
     .first<Record<string, unknown>>();
@@ -901,7 +1003,16 @@ profitabilityRoutes.patch('/variants/:id', requireOwnerOrAgency, async (c) => {
   }
 
   const productId = String(existing.product_id);
-  await c.env.DB.batch([
+  const prevStock = Number(existing.stock_qty ?? 0);
+  const nextStock = d.stock_qty !== undefined ? d.stock_qty : prevStock;
+  const stockDelta = nextStock - prevStock;
+  const nextLabel = d.variant_label?.trim() ?? String(existing.variant_label);
+  const nextCost =
+    d.unit_cost_cents !== undefined
+      ? d.unit_cost_cents
+      : Number(existing.unit_cost_cents ?? 0);
+
+  const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE product_variants
        SET sku = ?, variant_label = ?, attributes_json = ?,
@@ -911,15 +1022,15 @@ profitabilityRoutes.patch('/variants/:id', requireOwnerOrAgency, async (c) => {
        WHERE id = ? AND tenant_id = ?`
     ).bind(
       nextSku,
-      d.variant_label?.trim() ?? existing.variant_label,
+      nextLabel,
       d.attributes !== undefined
         ? JSON.stringify(d.attributes)
         : existing.attributes_json,
       d.unit_price_cents !== undefined
         ? d.unit_price_cents
         : existing.unit_price_cents,
-      d.unit_cost_cents ?? existing.unit_cost_cents,
-      d.stock_qty ?? existing.stock_qty,
+      nextCost,
+      nextStock,
       d.low_stock_threshold ?? existing.low_stock_threshold,
       d.active !== undefined ? (d.active ? 1 : 0) : existing.active,
       variantId,
@@ -934,7 +1045,37 @@ profitabilityRoutes.patch('/variants/:id', requireOwnerOrAgency, async (c) => {
            updated_at = datetime('now')
        WHERE id = ? AND tenant_id = ?`
     ).bind(productId, tenantId, productId, tenantId),
-  ]);
+  ];
+
+  if (Number(existing.track_inventory ?? 1) === 1 && stockDelta !== 0) {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO inventory_stock_movements (
+           id, tenant_id, product_id, variant_id,
+           sku_snapshot, product_name_snapshot, variant_label_snapshot,
+           movement_type, qty_delta, qty_before, qty_after,
+           unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'manual_adjustment', ?, ?, ?, ?, 'manual', ?, ?, ?)`
+      ).bind(
+        createId('stk'),
+        tenantId,
+        productId,
+        variantId,
+        nextSku,
+        String(existing.product_name ?? ''),
+        nextLabel,
+        stockDelta,
+        prevStock,
+        nextStock,
+        nextCost,
+        variantId,
+        'Ajuste manual de stock',
+        user.userId
+      )
+    );
+  }
+
+  await c.env.DB.batch(stmts);
 
   return c.json({ ok: true, id: variantId });
 });
@@ -2627,14 +2768,16 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
       c.env.DB,
       tenantId,
       saleId,
-      'restore'
+      'restore',
+      user.userId
     );
   } else if (nextStatus !== 'returned' && prevStatus === 'returned') {
     stockStmts = await buildFulfillmentStockToggleStatements(
       c.env.DB,
       tenantId,
       saleId,
-      'deduct'
+      'deduct',
+      user.userId
     );
   }
 
@@ -3200,3 +3343,744 @@ profitabilityRoutes.post(
     });
   }
 );
+
+// ============================================================================
+// 7. FASE 14: IMPORTADOR MASIVO EXCEL/CSV + REPOSICIÓN + KÁRDEX DE STOCK
+// ============================================================================
+
+profitabilityRoutes.post(
+  '/products/import',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = bulkImportProductsSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error:
+            parsed.error.issues[0]?.message ||
+            'Datos de importación masiva inválidos.',
+          details: parsed.error.flatten(),
+        },
+        400
+      );
+    }
+
+    const { mode, update_stock_mode: updateStockMode, rows } = parsed.data;
+
+    const [tenantRow, existingProdsRes, existingVarsRes] = await Promise.all([
+      c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+        .bind(tenantId)
+        .first<{ currency: string }>(),
+      c.env.DB.prepare(
+        `SELECT id, name, category, product_kind, track_inventory, has_variants
+         FROM products WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .all<{
+          id: string;
+          name: string;
+          category: string;
+          product_kind: string;
+          track_inventory: number;
+          has_variants: number;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT id, product_id, sku, variant_label, stock_qty, unit_cost_cents
+         FROM product_variants WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .all<{
+          id: string;
+          product_id: string;
+          sku: string;
+          variant_label: string;
+          stock_qty: number;
+          unit_cost_cents: number;
+        }>(),
+    ]);
+
+    const currency = (tenantRow?.currency || 'PEN').toUpperCase();
+    const productByNormName = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        track_inventory: number;
+      }
+    >();
+    for (const p of existingProdsRes.results) {
+      productByNormName.set(p.name.trim().toLowerCase(), {
+        id: p.id,
+        name: p.name,
+        track_inventory: Number(p.track_inventory ?? 1),
+      });
+    }
+
+    const variantBySku = new Map<
+      string,
+      {
+        id: string;
+        product_id: string;
+        sku: string;
+        variant_label: string;
+        stock_qty: number;
+        unit_cost_cents: number;
+      }
+    >();
+    for (const v of existingVarsRes.results) {
+      variantBySku.set(v.sku.trim().toUpperCase(), {
+        ...v,
+        sku: v.sku.trim().toUpperCase(),
+        stock_qty: Number(v.stock_qty ?? 0),
+        unit_cost_cents: Number(v.unit_cost_cents ?? 0),
+      });
+    }
+
+    const stmts: D1PreparedStatement[] = [];
+    const touchedProductIds = new Set<string>();
+    const variantsPerProduct = new Map<string, number>();
+    for (const v of existingVarsRes.results) {
+      variantsPerProduct.set(
+        v.product_id,
+        (variantsPerProduct.get(v.product_id) ?? 0) + 1
+      );
+    }
+
+    let productsCreated = 0;
+    let variantsCreated = 0;
+    let variantsUpdated = 0;
+    let skippedCount = 0;
+    const errors: Array<{ row_number: number; sku: string; reason: string }> =
+      [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const rowNum = row.row_number ?? i + 2;
+      const productName = row.product_name.trim();
+      const normName = productName.toLowerCase();
+      const category = row.category?.trim() || 'General';
+      const productKind = row.product_kind ?? 'physical';
+      const trackInv =
+        productKind === 'service'
+          ? 0
+          : row.track_inventory !== undefined
+            ? row.track_inventory
+              ? 1
+              : 0
+            : 1;
+
+      // Construir etiqueta y atributos de variante
+      const attrs: Record<string, string> = {};
+      const labelParts: string[] = [];
+      if (row.axis1_value?.trim()) {
+        attrs[row.axis1_name?.trim() || 'Atributo 1'] = row.axis1_value.trim();
+        labelParts.push(row.axis1_value.trim());
+      }
+      if (row.axis2_value?.trim()) {
+        attrs[row.axis2_name?.trim() || 'Atributo 2'] = row.axis2_value.trim();
+        labelParts.push(row.axis2_value.trim());
+      }
+      const variantLabel =
+        row.variant_label?.trim() ||
+        (labelParts.length > 0
+          ? labelParts.join(' · ')
+          : productKind === 'service'
+            ? 'Servicio estándar'
+            : 'Estándar');
+
+      // Generar SKU único si no vino en el Excel
+      let sku = row.sku?.trim().toUpperCase() || '';
+      if (!sku) {
+        const baseSlug =
+          slugify(productName).replace(/-/g, '').toUpperCase().slice(0, 5) ||
+          'SKU';
+        const varSlug =
+          slugify(variantLabel).replace(/-/g, '').toUpperCase().slice(0, 6) ||
+          'STD';
+        let candidate = `${baseSlug}-${varSlug}`;
+        let suffix = 2;
+        while (variantBySku.has(candidate)) {
+          candidate = `${baseSlug}-${varSlug}-${suffix}`;
+          suffix++;
+        }
+        sku = candidate;
+      }
+
+      const existingVar = variantBySku.get(sku);
+      if (existingVar) {
+        if (mode === 'create_only') {
+          skippedCount++;
+          errors.push({
+            row_number: rowNum,
+            sku,
+            reason: `El SKU "${sku}" ya existe (omitido en modo solo crear).`,
+          });
+          continue;
+        }
+
+        const prevStock = existingVar.stock_qty;
+        const nextStock =
+          trackInv === 1
+            ? updateStockMode === 'add'
+              ? prevStock + row.stock_qty
+              : row.stock_qty
+            : 0;
+        const delta = nextStock - prevStock;
+
+        stmts.push(
+          c.env.DB.prepare(
+            `UPDATE product_variants
+             SET variant_label = ?, attributes_json = ?,
+                 unit_price_cents = ?, unit_cost_cents = ?,
+                 stock_qty = ?, low_stock_threshold = ?, active = 1,
+                 updated_at = datetime('now')
+             WHERE id = ? AND tenant_id = ?`
+          ).bind(
+            variantLabel,
+            JSON.stringify(attrs),
+            row.unit_price_cents,
+            row.unit_cost_cents,
+            nextStock,
+            row.low_stock_threshold,
+            existingVar.id,
+            tenantId
+          )
+        );
+
+        if (trackInv === 1 && delta !== 0) {
+          stmts.push(
+            c.env.DB.prepare(
+              `INSERT INTO inventory_stock_movements (
+                 id, tenant_id, product_id, variant_id,
+                 sku_snapshot, product_name_snapshot, variant_label_snapshot,
+                 movement_type, qty_delta, qty_before, qty_after,
+                 unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?, ?, 'import', NULL, ?, ?)`
+            ).bind(
+              createId('stk'),
+              tenantId,
+              existingVar.product_id,
+              existingVar.id,
+              sku,
+              productName,
+              variantLabel,
+              delta,
+              prevStock,
+              nextStock,
+              row.unit_cost_cents,
+              updateStockMode === 'add'
+                ? 'Importación Excel/CSV (reposición sumada)'
+                : 'Importación Excel/CSV (stock actualizado)',
+              user.userId
+            )
+          );
+        }
+
+        existingVar.stock_qty = nextStock;
+        existingVar.unit_cost_cents = row.unit_cost_cents;
+        touchedProductIds.add(existingVar.product_id);
+        variantsUpdated++;
+        continue;
+      }
+
+      // Buscar o crear producto padre agrupado por nombre
+      let parent = productByNormName.get(normName);
+      if (!parent) {
+        const newProdId = createId('prd');
+        const parentBaseSku =
+          slugify(productName).replace(/-/g, '').toUpperCase().slice(0, 8) +
+          '-' +
+          newProdId.slice(-4).toUpperCase();
+        const axes = [row.axis1_name?.trim(), row.axis2_name?.trim()].filter(
+          Boolean
+        );
+
+        stmts.push(
+          c.env.DB.prepare(
+            `INSERT INTO products (
+               id, tenant_id, sku, name, description, category, product_kind,
+               unit_price_cents, unit_cost_cents, packaging_cost_cents, shipping_cost_cents,
+               has_variants, track_inventory, stock_qty, low_stock_threshold,
+               variant_axes_json, currency, active
+             ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 1)`
+          ).bind(
+            newProdId,
+            tenantId,
+            parentBaseSku,
+            productName,
+            category,
+            productKind,
+            row.unit_price_cents,
+            row.unit_cost_cents,
+            row.packaging_cost_cents,
+            row.shipping_cost_cents,
+            labelParts.length > 0 ? 1 : 0,
+            trackInv,
+            row.low_stock_threshold,
+            JSON.stringify(axes),
+            currency
+          )
+        );
+
+        parent = {
+          id: newProdId,
+          name: productName,
+          track_inventory: trackInv,
+        };
+        productByNormName.set(normName, parent);
+        productsCreated++;
+      }
+
+      const newVarId = createId('var');
+      const prevCountForProd = variantsPerProduct.get(parent.id) ?? 0;
+      const isDefault = prevCountForProd === 0 ? 1 : 0;
+      const effectiveStock = parent.track_inventory === 1 ? row.stock_qty : 0;
+
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO product_variants (
+             id, tenant_id, product_id, sku, variant_label, attributes_json,
+             unit_price_cents, unit_cost_cents, stock_qty, low_stock_threshold,
+             is_default, active
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        ).bind(
+          newVarId,
+          tenantId,
+          parent.id,
+          sku,
+          variantLabel,
+          JSON.stringify(attrs),
+          row.unit_price_cents,
+          row.unit_cost_cents,
+          effectiveStock,
+          row.low_stock_threshold,
+          isDefault
+        )
+      );
+
+      if (parent.track_inventory === 1 && effectiveStock !== 0) {
+        stmts.push(
+          c.env.DB.prepare(
+            `INSERT INTO inventory_stock_movements (
+               id, tenant_id, product_id, variant_id,
+               sku_snapshot, product_name_snapshot, variant_label_snapshot,
+               movement_type, qty_delta, qty_before, qty_after,
+               unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'import', ?, 0, ?, ?, 'import', NULL, ?, ?)`
+          ).bind(
+            createId('stk'),
+            tenantId,
+            parent.id,
+            newVarId,
+            sku,
+            parent.name,
+            variantLabel,
+            effectiveStock,
+            effectiveStock,
+            row.unit_cost_cents,
+            'Importación masiva Excel/CSV',
+            user.userId
+          )
+        );
+      }
+
+      variantBySku.set(sku, {
+        id: newVarId,
+        product_id: parent.id,
+        sku,
+        variant_label: variantLabel,
+        stock_qty: effectiveStock,
+        unit_cost_cents: row.unit_cost_cents,
+      });
+      variantsPerProduct.set(parent.id, prevCountForProd + 1);
+      touchedProductIds.add(parent.id);
+      variantsCreated++;
+    }
+
+    // Sincronizar stock total y flag has_variants en todos los productos tocados
+    for (const prodId of touchedProductIds) {
+      const countVars = variantsPerProduct.get(prodId) ?? 1;
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE products
+           SET has_variants = CASE WHEN ? > 1 THEN 1 ELSE has_variants END,
+               stock_qty = COALESCE((
+                 SELECT SUM(stock_qty) FROM product_variants
+                 WHERE product_id = ? AND tenant_id = ? AND active = 1
+               ), 0),
+               updated_at = datetime('now')
+           WHERE id = ? AND tenant_id = ?`
+        ).bind(countVars, prodId, tenantId, prodId, tenantId)
+      );
+    }
+
+    // Ejecutar en lotes de 40 sentencias para respetar los límites de Cloudflare D1
+    const CHUNK = 40;
+    for (let offset = 0; offset < stmts.length; offset += CHUNK) {
+      await c.env.DB.batch(stmts.slice(offset, offset + CHUNK));
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'CRM',
+      event: 'PRODUCTS_BULK_IMPORTED',
+      message: `${user.name} importó catálogo masivo (${productsCreated} productos nuevos, ${variantsCreated} variantes nuevas, ${variantsUpdated} actualizadas).`,
+      payload: {
+        products_created: productsCreated,
+        variants_created: variantsCreated,
+        variants_updated: variantsUpdated,
+        skipped_count: skippedCount,
+      },
+    });
+
+    return c.json(
+      {
+        ok: true,
+        products_created: productsCreated,
+        variants_created: variantsCreated,
+        variants_updated: variantsUpdated,
+        skipped_count: skippedCount,
+        errors,
+      },
+      201
+    );
+  }
+);
+
+profitabilityRoutes.post(
+  '/variants/:id/restock',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const variantId = c.req.param('id');
+    const body = await c.req.json().catch(() => null);
+    const parsed = restockVariantSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error:
+            parsed.error.issues[0]?.message || 'Datos de reposición inválidos.',
+        },
+        400
+      );
+    }
+
+    const existing = await c.env.DB.prepare(
+      `SELECT pv.id, pv.product_id, pv.sku, pv.variant_label, pv.stock_qty,
+              pv.unit_cost_cents, p.name AS product_name
+       FROM product_variants pv
+       JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+       WHERE pv.id = ? AND pv.tenant_id = ?`
+    )
+      .bind(variantId, tenantId)
+      .first<{
+        id: string;
+        product_id: string;
+        sku: string;
+        variant_label: string;
+        stock_qty: number;
+        unit_cost_cents: number;
+        product_name: string;
+      }>();
+
+    if (!existing) {
+      return c.json({ error: 'Variante no encontrada.' }, 404);
+    }
+
+    const d = parsed.data;
+    const prevStock = Number(existing.stock_qty ?? 0);
+    const nextStock = prevStock + d.qty_delta;
+    const nextUnitCost =
+      d.new_unit_cost_cents != null
+        ? d.new_unit_cost_cents
+        : Number(existing.unit_cost_cents ?? 0);
+    const movementId = createId('stk');
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE product_variants
+         SET stock_qty = ?, unit_cost_cents = ?, updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      ).bind(nextStock, nextUnitCost, variantId, tenantId),
+      c.env.DB.prepare(
+        `UPDATE products
+         SET stock_qty = COALESCE((
+               SELECT SUM(stock_qty) FROM product_variants
+               WHERE product_id = ? AND tenant_id = ? AND active = 1
+             ), 0),
+             updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      ).bind(existing.product_id, tenantId, existing.product_id, tenantId),
+      c.env.DB.prepare(
+        `INSERT INTO inventory_stock_movements (
+           id, tenant_id, product_id, variant_id,
+           sku_snapshot, product_name_snapshot, variant_label_snapshot,
+           movement_type, qty_delta, qty_before, qty_after,
+           unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'restock', ?, ?, ?)`
+      ).bind(
+        movementId,
+        tenantId,
+        existing.product_id,
+        variantId,
+        existing.sku,
+        existing.product_name,
+        existing.variant_label,
+        d.movement_type,
+        d.qty_delta,
+        prevStock,
+        nextStock,
+        nextUnitCost,
+        variantId,
+        d.notes.trim() ||
+          (d.movement_type === 'restock'
+            ? 'Reposición de inventario'
+            : 'Ajuste manual de inventario'),
+        user.userId
+      ),
+    ]);
+
+    return c.json(
+      {
+        ok: true,
+        movement_id: movementId,
+        variant_id: variantId,
+        qty_before: prevStock,
+        qty_after: nextStock,
+        unit_cost_cents: nextUnitCost,
+      },
+      201
+    );
+  }
+);
+
+profitabilityRoutes.get('/kardex', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const canSeeCosts =
+    user.role === 'AGENCY_ADMIN' || user.role === 'CLIENT_OWNER';
+
+  const variantId = c.req.query('variant_id')?.trim();
+  const movementType = c.req.query('movement_type')?.trim();
+  const q = c.req.query('q')?.trim().toLowerCase();
+  const limit = Math.min(250, Math.max(10, Number(c.req.query('limit') ?? 120) || 120));
+
+  const whereParts = ['m.tenant_id = ?'];
+  const binds: unknown[] = [tenantId];
+
+  if (variantId) {
+    whereParts.push('m.variant_id = ?');
+    binds.push(variantId);
+  }
+  if (movementType && movementType !== 'all') {
+    whereParts.push('m.movement_type = ?');
+    binds.push(movementType);
+  }
+
+  const [tenantRow, movesRes] = await Promise.all([
+    c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string }>(),
+    c.env.DB.prepare(
+      `SELECT m.*, u.name AS actor_name
+       FROM inventory_stock_movements m
+       LEFT JOIN users u ON u.id = m.actor_user_id
+       WHERE ${whereParts.join(' AND ')}
+       ORDER BY m.created_at DESC, m.rowid DESC
+       LIMIT ?`
+    )
+      .bind(...binds, limit)
+      .all<Record<string, unknown>>(),
+  ]);
+
+  let movements = movesRes.results.map((r) => ({
+    id: String(r.id),
+    product_id: String(r.product_id),
+    variant_id: String(r.variant_id),
+    sku: String(r.sku_snapshot),
+    product_name: String(r.product_name_snapshot),
+    variant_label: String(r.variant_label_snapshot),
+    movement_type: String(r.movement_type),
+    qty_delta: Number(r.qty_delta ?? 0),
+    qty_before: Number(r.qty_before ?? 0),
+    qty_after: Number(r.qty_after ?? 0),
+    unit_cost_cents:
+      canSeeCosts && r.unit_cost_cents_snapshot != null
+        ? Number(r.unit_cost_cents_snapshot)
+        : null,
+    reference_type: r.reference_type ? String(r.reference_type) : null,
+    reference_id: r.reference_id ? String(r.reference_id) : null,
+    notes: String(r.notes ?? ''),
+    actor_name: r.actor_name ? String(r.actor_name) : null,
+    created_at: String(r.created_at),
+  }));
+
+  if (q) {
+    movements = movements.filter((m) =>
+      `${m.sku} ${m.product_name} ${m.variant_label} ${m.notes}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }
+
+  let totalIn = 0;
+  let totalOut = 0;
+  for (const m of movements) {
+    if (m.qty_delta > 0) totalIn += m.qty_delta;
+    else totalOut += Math.abs(m.qty_delta);
+  }
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    can_see_costs: canSeeCosts,
+    summary: {
+      movements_count: movements.length,
+      total_in_qty: totalIn,
+      total_out_qty: totalOut,
+      net_delta_qty: totalIn - totalOut,
+    },
+    movements,
+  });
+});
+
+profitabilityRoutes.get('/replenishment', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const canSeeCosts =
+    user.role === 'AGENCY_ADMIN' || user.role === 'CLIENT_OWNER';
+  const targetCoverDays = Math.min(
+    90,
+    Math.max(7, Number(c.req.query('cover_days') ?? 30) || 30)
+  );
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .replace('T', ' ')
+    .slice(0, 19);
+
+  const [tenantRow, variantsRes, sales30dRes] = await Promise.all([
+    c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string }>(),
+    c.env.DB.prepare(
+      `SELECT pv.id, pv.product_id, pv.sku, pv.variant_label, pv.stock_qty,
+              pv.low_stock_threshold, pv.unit_cost_cents,
+              p.name AS product_name, p.category
+       FROM product_variants pv
+       JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+       WHERE pv.tenant_id = ? AND p.active = 1 AND pv.active = 1 AND p.track_inventory = 1
+       ORDER BY pv.stock_qty ASC, pv.sku ASC`
+    )
+      .bind(tenantId)
+      .all<{
+        id: string;
+        product_id: string;
+        sku: string;
+        variant_label: string;
+        stock_qty: number;
+        low_stock_threshold: number;
+        unit_cost_cents: number;
+        product_name: string;
+        category: string;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT dosv.variant_id, COALESCE(SUM(dosv.quantity), 0) AS sold_30d
+       FROM deal_offer_sale_variants dosv
+       JOIN deal_offer_sales dos ON dos.id = dosv.deal_offer_sale_id AND dos.tenant_id = dosv.tenant_id
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       WHERE dosv.tenant_id = ? AND d.deleted_at IS NULL AND d.status = 'won'
+         AND dos.fulfillment_status IN ('pending', 'shipped', 'delivered')
+         AND dos.sold_at >= ?
+         AND dosv.variant_id IS NOT NULL
+       GROUP BY dosv.variant_id`
+    )
+      .bind(tenantId, since30d)
+      .all<{ variant_id: string; sold_30d: number }>(),
+  ]);
+
+  const soldMap = new Map(
+    sales30dRes.results.map((r) => [r.variant_id, Number(r.sold_30d ?? 0)])
+  );
+
+  const suggestions = variantsRes.results
+    .map((v) => {
+      const stock = Number(v.stock_qty ?? 0);
+      const threshold = Number(v.low_stock_threshold ?? 5);
+      const sold30d = soldMap.get(v.id) ?? 0;
+      const dailyVelocity = Math.round((sold30d / 30) * 100) / 100;
+      const daysOfCover =
+        dailyVelocity > 0 ? Math.max(0, Math.round(stock / dailyVelocity)) : null;
+
+      const needsRestock =
+        stock <= threshold || (daysOfCover !== null && daysOfCover <= 14);
+      if (!needsRestock) return null;
+
+      const targetByVelocity = Math.ceil(dailyVelocity * targetCoverDays);
+      const targetByThreshold = Math.max(threshold * 2, 10);
+      const targetQty = Math.max(targetByVelocity, targetByThreshold);
+      const suggestedOrderQty = Math.max(1, targetQty - Math.max(0, stock));
+      const unitCost = Number(v.unit_cost_cents ?? 0);
+      const estCostCents = suggestedOrderQty * unitCost;
+      const urgency: 'critical' | 'high' | 'medium' =
+        stock <= 0 || (daysOfCover !== null && daysOfCover <= 5)
+          ? 'critical'
+          : stock <= threshold
+            ? 'high'
+            : 'medium';
+
+      return {
+        variant_id: v.id,
+        product_id: v.product_id,
+        sku: v.sku,
+        product_name: v.product_name,
+        variant_label: v.variant_label,
+        category: v.category,
+        stock_qty: stock,
+        low_stock_threshold: threshold,
+        sold_30d: sold30d,
+        daily_velocity: dailyVelocity,
+        days_of_cover: daysOfCover,
+        suggested_order_qty: suggestedOrderQty,
+        unit_cost_cents: canSeeCosts ? unitCost : null,
+        estimated_restock_cost_cents: canSeeCosts ? estCostCents : null,
+        urgency,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => {
+      const rank = { critical: 0, high: 1, medium: 2 };
+      return (
+        rank[a.urgency] - rank[b.urgency] ||
+        b.sold_30d - a.sold_30d ||
+        a.stock_qty - b.stock_qty
+      );
+    });
+
+  const totalUnitsToOrder = suggestions.reduce(
+    (s, r) => s + r.suggested_order_qty,
+    0
+  );
+  const totalCapitalCents = canSeeCosts
+    ? suggestions.reduce(
+        (s, r) => s + Number(r.estimated_restock_cost_cents ?? 0),
+        0
+      )
+    : null;
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    can_see_costs: canSeeCosts,
+    cover_days: targetCoverDays,
+    summary: {
+      skus_to_restock: suggestions.length,
+      critical_skus: suggestions.filter((s) => s.urgency === 'critical').length,
+      total_units_to_order: totalUnitsToOrder,
+      total_estimated_capital_cents: totalCapitalCents,
+    },
+    items: suggestions,
+  });
+});

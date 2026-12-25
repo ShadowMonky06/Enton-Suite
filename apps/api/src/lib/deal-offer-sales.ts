@@ -163,8 +163,9 @@ export async function prepareWonSaleStatements(params: {
   let totalContributionMarginCents = 0;
   let totalUnits = 0;
 
-  // Acumulador de deducciones de stock para sincronizar producto padre al final
+  // Acumulador de deducciones de stock para sincronizar producto padre y Kárdex exacto
   const productIdsTouched = new Set<string>();
+  const runningStockMap = new Map<string, number>();
 
   for (const line of payload.items) {
     const offer = await db
@@ -561,6 +562,11 @@ export async function prepareWonSaleStatements(params: {
 
       if (shouldDeductVariant) {
         productIdsTouched.add(vs.variant.product_id);
+        const qtyBefore =
+          runningStockMap.get(vs.variant.id) ?? Number(vs.variant.stock_qty ?? 0);
+        const qtyAfter = qtyBefore - vs.qty;
+        runningStockMap.set(vs.variant.id, qtyAfter);
+
         statements.push(
           db
             .prepare(
@@ -568,7 +574,31 @@ export async function prepareWonSaleStatements(params: {
                SET stock_qty = stock_qty - ?, updated_at = datetime('now')
                WHERE id = ? AND tenant_id = ?`
             )
-            .bind(vs.qty, vs.variant.id, tenantId)
+            .bind(vs.qty, vs.variant.id, tenantId),
+          db
+            .prepare(
+              `INSERT INTO inventory_stock_movements (
+                 id, tenant_id, product_id, variant_id,
+                 sku_snapshot, product_name_snapshot, variant_label_snapshot,
+                 movement_type, qty_delta, qty_before, qty_after,
+                 unit_cost_cents_snapshot, reference_type, reference_id, notes
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'sale_won', ?, ?, ?, ?, 'deal', ?, ?)`
+            )
+            .bind(
+              createId('stk'),
+              tenantId,
+              vs.variant.product_id,
+              vs.variant.id,
+              vs.variant.sku,
+              vs.variant.product_name,
+              vs.variant.variant_label,
+              -vs.qty,
+              qtyBefore,
+              qtyAfter,
+              vs.unitCostCents,
+              dealId,
+              `Venta cerrada: ${offer.name}`
+            )
         );
       }
     }
@@ -610,9 +640,13 @@ export async function buildRevertStockStatementsForDeal(
 ): Promise<D1PreparedStatement[]> {
   const { results: deductedVariants } = await db
     .prepare(
-      `SELECT id, product_id, variant_id, quantity
-       FROM deal_offer_sale_variants
-       WHERE tenant_id = ? AND deal_id = ? AND stock_deducted = 1`
+      `SELECT dosv.id, dosv.product_id, dosv.variant_id, dosv.quantity,
+              dosv.sku_snapshot, dosv.product_name_snapshot, dosv.variant_label_snapshot,
+              dosv.unit_cost_cents_snapshot,
+              pv.stock_qty AS current_stock_qty
+       FROM deal_offer_sale_variants dosv
+       LEFT JOIN product_variants pv ON pv.id = dosv.variant_id AND pv.tenant_id = dosv.tenant_id
+       WHERE dosv.tenant_id = ? AND dosv.deal_id = ? AND dosv.stock_deducted = 1`
     )
     .bind(tenantId, dealId)
     .all<{
@@ -620,6 +654,11 @@ export async function buildRevertStockStatementsForDeal(
       product_id: string | null;
       variant_id: string | null;
       quantity: number;
+      sku_snapshot: string;
+      product_name_snapshot: string;
+      variant_label_snapshot: string;
+      unit_cost_cents_snapshot: number;
+      current_stock_qty: number | null;
     }>();
 
   if (deductedVariants.length === 0) {
@@ -636,9 +675,47 @@ export async function buildRevertStockStatementsForDeal(
 
   const stmts: D1PreparedStatement[] = [];
   const touchedProducts = new Set<string>();
+  const runningStock = new Map<string, number>();
 
   for (const v of deductedVariants) {
-    if (v.variant_id) {
+    if (v.variant_id && v.product_id && v.current_stock_qty != null) {
+      const before = runningStock.get(v.variant_id) ?? Number(v.current_stock_qty);
+      const after = before + v.quantity;
+      runningStock.set(v.variant_id, after);
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE product_variants
+             SET stock_qty = stock_qty + ?, updated_at = datetime('now')
+             WHERE id = ? AND tenant_id = ?`
+          )
+          .bind(v.quantity, v.variant_id, tenantId),
+        db
+          .prepare(
+            `INSERT INTO inventory_stock_movements (
+               id, tenant_id, product_id, variant_id,
+               sku_snapshot, product_name_snapshot, variant_label_snapshot,
+               movement_type, qty_delta, qty_before, qty_after,
+               unit_cost_cents_snapshot, reference_type, reference_id, notes
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'sale_reverted', ?, ?, ?, ?, 'deal', ?, ?)`
+          )
+          .bind(
+            createId('stk'),
+            tenantId,
+            v.product_id,
+            v.variant_id,
+            v.sku_snapshot,
+            v.product_name_snapshot,
+            v.variant_label_snapshot,
+            v.quantity,
+            before,
+            after,
+            Number(v.unit_cost_cents_snapshot ?? 0),
+            dealId,
+            'Venta ganada revertida (negocio reabierto o perdido)'
+          )
+      );
+    } else if (v.variant_id) {
       stmts.push(
         db
           .prepare(
@@ -698,13 +775,18 @@ export async function buildFulfillmentStockToggleStatements(
   db: D1Database,
   tenantId: string,
   saleId: string,
-  mode: 'restore' | 'deduct'
+  mode: 'restore' | 'deduct',
+  actorUserId?: string | null
 ): Promise<D1PreparedStatement[]> {
   const { results: rows } = await db
     .prepare(
       `SELECT dosv.id, dosv.product_id, dosv.variant_id, dosv.quantity, dosv.stock_deducted,
+              dosv.sku_snapshot, dosv.product_name_snapshot, dosv.variant_label_snapshot,
+              dosv.unit_cost_cents_snapshot,
+              pv.stock_qty AS current_stock_qty,
               COALESCE(p.track_inventory, 1) AS track_inventory
        FROM deal_offer_sale_variants dosv
+       LEFT JOIN product_variants pv ON pv.id = dosv.variant_id AND pv.tenant_id = dosv.tenant_id
        LEFT JOIN products p ON p.id = dosv.product_id AND p.tenant_id = dosv.tenant_id
        WHERE dosv.tenant_id = ? AND dosv.deal_offer_sale_id = ?`
     )
@@ -715,11 +797,17 @@ export async function buildFulfillmentStockToggleStatements(
       variant_id: string | null;
       quantity: number;
       stock_deducted: number;
+      sku_snapshot: string;
+      product_name_snapshot: string;
+      variant_label_snapshot: string;
+      unit_cost_cents_snapshot: number;
+      current_stock_qty: number | null;
       track_inventory: number;
     }>();
 
   const stmts: D1PreparedStatement[] = [];
   const touchedProducts = new Set<string>();
+  const runningStock = new Map<string, number>();
 
   for (const row of rows) {
     if (mode === 'restore' && Number(row.stock_deducted) === 1) {
@@ -733,6 +821,39 @@ export async function buildFulfillmentStockToggleStatements(
             )
             .bind(row.quantity, row.variant_id, tenantId)
         );
+        if (row.product_id && row.current_stock_qty != null) {
+          const before =
+            runningStock.get(row.variant_id) ?? Number(row.current_stock_qty);
+          const after = before + row.quantity;
+          runningStock.set(row.variant_id, after);
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO inventory_stock_movements (
+                   id, tenant_id, product_id, variant_id,
+                   sku_snapshot, product_name_snapshot, variant_label_snapshot,
+                   movement_type, qty_delta, qty_before, qty_after,
+                   unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'return_restored', ?, ?, ?, ?, 'sale', ?, ?, ?)`
+              )
+              .bind(
+                createId('stk'),
+                tenantId,
+                row.product_id,
+                row.variant_id,
+                row.sku_snapshot,
+                row.product_name_snapshot,
+                row.variant_label_snapshot,
+                row.quantity,
+                before,
+                after,
+                Number(row.unit_cost_cents_snapshot ?? 0),
+                saleId,
+                'Devolución COD: stock restaurado automáticamente',
+                actorUserId ?? null
+              )
+          );
+        }
       }
       stmts.push(
         db
@@ -757,6 +878,39 @@ export async function buildFulfillmentStockToggleStatements(
             )
             .bind(row.quantity, row.variant_id, tenantId)
         );
+        if (row.product_id && row.current_stock_qty != null) {
+          const before =
+            runningStock.get(row.variant_id) ?? Number(row.current_stock_qty);
+          const after = before - row.quantity;
+          runningStock.set(row.variant_id, after);
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO inventory_stock_movements (
+                   id, tenant_id, product_id, variant_id,
+                   sku_snapshot, product_name_snapshot, variant_label_snapshot,
+                   movement_type, qty_delta, qty_before, qty_after,
+                   unit_cost_cents_snapshot, reference_type, reference_id, notes, actor_user_id
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'return_re_shipped', ?, ?, ?, ?, 'sale', ?, ?, ?)`
+              )
+              .bind(
+                createId('stk'),
+                tenantId,
+                row.product_id,
+                row.variant_id,
+                row.sku_snapshot,
+                row.product_name_snapshot,
+                row.variant_label_snapshot,
+                -row.quantity,
+                before,
+                after,
+                Number(row.unit_cost_cents_snapshot ?? 0),
+                saleId,
+                'Pedido reenviado tras devolución: stock descontado',
+                actorUserId ?? null
+              )
+          );
+        }
       }
       stmts.push(
         db

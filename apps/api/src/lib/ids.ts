@@ -25,6 +25,7 @@ export type IdPrefix =
   | 'dos'
   | 'dosv'
   | 'exp'
+  | 'stk'
   | 'di'
   | 'pay'
   | 'apt'

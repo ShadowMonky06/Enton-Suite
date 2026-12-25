@@ -10,6 +10,8 @@ import {
   AssistantContextResponse,
   AuditActivity,
   AuthUser,
+  BulkImportProductRow,
+  BulkImportProductsResponse,
   BusinessModel,
   CatalogExtensionItem,
   CommercialReportResponse,
@@ -66,7 +68,9 @@ import {
   ProfitabilityResponse,
   ProfitabilityTaxConfig,
   QuickReply,
+  ReplenishmentResponse,
   SalesOffer,
+  StockKardexResponse,
   Tag,
   TaskPriority,
   TaxRegime,
@@ -2024,4 +2028,53 @@ export const apiClient = {
       method: 'POST',
       body: payload,
     }),
+
+  // --- FASE 14: IMPORTADOR MASIVO EXCEL/CSV + REPOSICIÓN + KÁRDEX ---
+  importProfitabilityProducts: (payload: {
+    mode: 'upsert' | 'create_only';
+    update_stock_mode: 'set' | 'add';
+    rows: BulkImportProductRow[];
+  }) =>
+    request<BulkImportProductsResponse>('/api/v1/profitability/products/import', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  restockProductVariant: (
+    variantId: string,
+    payload: {
+      qty_delta: number;
+      movement_type?: 'restock' | 'manual_adjustment';
+      new_unit_cost_cents?: number | null;
+      notes?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      movement_id: string;
+      variant_id: string;
+      qty_before: number;
+      qty_after: number;
+      unit_cost_cents: number;
+    }>(`/api/v1/profitability/variants/${variantId}/restock`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getStockKardex: (params?: {
+    variant_id?: string;
+    movement_type?: string;
+    q?: string;
+    limit?: number;
+  }) =>
+    request<StockKardexResponse>(
+      `/api/v1/profitability/kardex${buildQuery(params ?? {})}`
+    ),
+
+  getStockReplenishment: (coverDays = 30) =>
+    request<ReplenishmentResponse>(
+      `/api/v1/profitability/replenishment${buildQuery({
+        cover_days: coverDays,
+      })}`
+    ),
 };

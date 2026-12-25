@@ -1791,3 +1791,105 @@ export interface AssistantAskResponse {
   follow_up_prompts: AssistantQuickPrompt[];
   ai_ready: boolean;
 }
+
+// --- FASE 14: IMPORTADOR MASIVO EXCEL/CSV + KÁRDEX DE STOCK + REPOSICIÓN ---
+export type StockMovementType =
+  | 'initial'
+  | 'import'
+  | 'restock'
+  | 'manual_adjustment'
+  | 'sale_won'
+  | 'sale_reverted'
+  | 'return_restored'
+  | 'return_re_shipped';
+
+export interface StockMovement {
+  id: string;
+  product_id: string;
+  variant_id: string;
+  sku: string;
+  product_name: string;
+  variant_label: string;
+  movement_type: StockMovementType;
+  qty_delta: number;
+  qty_before: number;
+  qty_after: number;
+  unit_cost_cents: number | null;
+  reference_type: string | null;
+  reference_id: string | null;
+  notes: string;
+  actor_name: string | null;
+  created_at: string;
+}
+
+export interface StockKardexResponse {
+  currency: string;
+  can_see_costs: boolean;
+  summary: {
+    movements_count: number;
+    total_in_qty: number;
+    total_out_qty: number;
+    net_delta_qty: number;
+  };
+  movements: StockMovement[];
+}
+
+export interface ReplenishmentItem {
+  variant_id: string;
+  product_id: string;
+  sku: string;
+  product_name: string;
+  variant_label: string;
+  category: string;
+  stock_qty: number;
+  low_stock_threshold: number;
+  sold_30d: number;
+  daily_velocity: number;
+  days_of_cover: number | null;
+  suggested_order_qty: number;
+  unit_cost_cents: number | null;
+  estimated_restock_cost_cents: number | null;
+  urgency: 'critical' | 'high' | 'medium';
+}
+
+export interface ReplenishmentResponse {
+  currency: string;
+  can_see_costs: boolean;
+  cover_days: number;
+  summary: {
+    skus_to_restock: number;
+    critical_skus: number;
+    total_units_to_order: number;
+    total_estimated_capital_cents: number | null;
+  };
+  items: ReplenishmentItem[];
+}
+
+export interface BulkImportProductRow {
+  row_number?: number;
+  product_name: string;
+  category?: string;
+  product_kind?: 'physical' | 'service';
+  sku?: string | null;
+  variant_label?: string;
+  axis1_name?: string;
+  axis1_value?: string;
+  axis2_name?: string;
+  axis2_value?: string;
+  unit_price_cents: number;
+  unit_cost_cents?: number;
+  packaging_cost_cents?: number;
+  shipping_cost_cents?: number;
+  stock_qty?: number;
+  low_stock_threshold?: number;
+  track_inventory?: boolean;
+}
+
+export interface BulkImportProductsResponse {
+  ok: boolean;
+  products_created: number;
+  variants_created: number;
+  variants_updated: number;
+  skipped_count: number;
+  errors: Array<{ row_number: number; sku: string; reason: string }>;
+}

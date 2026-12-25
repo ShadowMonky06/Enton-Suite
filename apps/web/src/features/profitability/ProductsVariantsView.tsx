@@ -5,7 +5,9 @@ import {
   Boxes,
   ChevronDown,
   ChevronRight,
+  FileSpreadsheet,
   Grid2x2Plus,
+  History,
   Layers,
   Package,
   Pencil,
@@ -34,6 +36,11 @@ import {
   getNichePreset,
   NICHE_PRESETS,
 } from './nichePresets';
+import { BulkImportProductsModal } from './BulkImportProductsModal';
+import {
+  SelectedKardexVariant,
+  StockKardexModal,
+} from './StockKardexModal';
 
 interface DraftVariant {
   sku: string;
@@ -61,6 +68,13 @@ export const ProductsVariantsView: React.FC<ProductsVariantsViewProps> = ({
   const [q, setQ] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [kardexModalOpen, setKardexModalOpen] = useState(false);
+  const [kardexInitialTab, setKardexInitialTab] = useState<
+    'kardex' | 'replenishment'
+  >('kardex');
+  const [kardexVariant, setKardexVariant] =
+    useState<SelectedKardexVariant | null>(null);
 
   // Modal crear/editar producto padre + generador de variantes
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -428,16 +442,43 @@ export const ProductsVariantsView: React.FC<ProductsVariantsViewProps> = ({
           </p>
         </div>
 
-        {canManage && (
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
             type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors shrink-0"
+            onClick={() => {
+              setKardexVariant(null);
+              setKardexInitialTab(
+                stats.lowStockVariants > 0 ? 'replenishment' : 'kardex'
+              );
+              setKardexModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs font-semibold text-slate-200 transition-colors"
           >
-            <Plus className="h-4 w-4" />
-            Nuevo producto
+            <History className="h-3.5 w-3.5 text-sky-400" />
+            Kárdex y Reposición
           </button>
-        )}
+
+          {canManage && (
+            <>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 border border-emerald-500/35 hover:border-emerald-400 text-xs font-semibold text-emerald-300 transition-colors"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Importar Excel / CSV
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors"
+              >
+                <Plus className="h-4 w-4" />
+                Nuevo producto
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {isLoading ? (
@@ -793,6 +834,28 @@ export const ProductsVariantsView: React.FC<ProductsVariantsViewProps> = ({
                                   {canManage && (
                                     <td className="px-4 py-2.5 text-right">
                                       <div className="inline-flex items-center gap-1">
+                                        {p.track_inventory && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setKardexVariant({
+                                                id: v.id,
+                                                sku: v.sku,
+                                                product_name: p.name,
+                                                variant_label: v.variant_label,
+                                                stock_qty: v.stock_qty,
+                                                unit_cost_cents:
+                                                  v.unit_cost_cents,
+                                              });
+                                              setKardexInitialTab('kardex');
+                                              setKardexModalOpen(true);
+                                            }}
+                                            className="p-1 rounded text-sky-400 hover:text-sky-300 hover:bg-sky-500/10"
+                                            title="Ver Kárdex / Reponer stock"
+                                          >
+                                            <History className="h-3.5 w-3.5" />
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -1391,6 +1454,20 @@ export const ProductsVariantsView: React.FC<ProductsVariantsViewProps> = ({
           </div>
         </form>
       </Modal>
+
+      <BulkImportProductsModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        currency={currency}
+      />
+
+      <StockKardexModal
+        open={kardexModalOpen}
+        onClose={() => setKardexModalOpen(false)}
+        currency={currency}
+        initialVariant={kardexVariant}
+        initialTab={kardexInitialTab}
+      />
     </div>
   );
 };
