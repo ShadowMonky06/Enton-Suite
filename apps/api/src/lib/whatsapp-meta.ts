@@ -529,6 +529,17 @@ export async function sendMetaWhatsAppMessage(params: {
           ...(caption ? { caption } : {}),
         },
       };
+    } else if (ct.startsWith('video/')) {
+      payload = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        ...targetField,
+        type: 'video',
+        video: {
+          link: params.attachment.url,
+          ...(caption ? { caption } : {}),
+        },
+      };
     } else if (ct.startsWith('audio/')) {
       payload = {
         messaging_product: 'whatsapp',
@@ -637,6 +648,61 @@ export async function markMetaWhatsAppMessageRead(params: {
     );
   } catch {
     // Best-effort: nunca bloquear apertura de conversación por un fallo de red hacia Meta
+  }
+}
+
+/**
+ * Descarga un archivo multimedia entrante (sticker, imagen, video, audio, documento)
+ * desde Meta WhatsApp Cloud API (paso 1: obtener URL temporal; paso 2: descargar bytes).
+ */
+export async function downloadMetaWhatsAppMedia(params: {
+  mediaId: string;
+  accessToken: string;
+  maxBytes?: number;
+}): Promise<{ ok: boolean; bytes?: Uint8Array; contentType?: string }> {
+  const mediaId = params.mediaId.trim();
+  const token = params.accessToken.trim();
+  const maxBytes = params.maxBytes ?? 10 * 1024 * 1024;
+  if (!mediaId || !token) return { ok: false };
+
+  try {
+    const metaRes = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(mediaId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (!metaRes.ok) return { ok: false };
+    const metaJson = (await metaRes.json().catch(() => ({}))) as {
+      url?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
+    if (!metaJson.url) return { ok: false };
+    if (metaJson.file_size && metaJson.file_size > maxBytes) {
+      return { ok: false };
+    }
+
+    const binRes = await fetch(metaJson.url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!binRes.ok) return { ok: false };
+
+    const ab = await binRes.arrayBuffer();
+    if (ab.byteLength === 0 || ab.byteLength > maxBytes) {
+      return { ok: false };
+    }
+    const rawMime =
+      metaJson.mime_type ||
+      binRes.headers.get('content-type') ||
+      'application/octet-stream';
+    const contentType = rawMime.split(';')[0].trim().toLowerCase();
+
+    return { ok: true, bytes: new Uint8Array(ab), contentType };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -776,7 +842,11 @@ export function parseMetaInboundMessage(msg: MetaRawInboundMessage): {
   if (type === 'sticker') {
     return {
       body: '[Sticker]',
-      metadata: { ...baseMeta, media_id: msg.sticker?.id ?? null },
+      metadata: {
+        ...baseMeta,
+        media_id: msg.sticker?.id ?? null,
+        mime_type: msg.sticker?.mime_type ?? 'image/webp',
+      },
     };
   }
   if (type === 'location' && msg.location) {

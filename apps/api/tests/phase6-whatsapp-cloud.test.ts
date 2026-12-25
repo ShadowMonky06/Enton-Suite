@@ -583,4 +583,150 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     expect(capturedOutbound[0].recipient).toBe('PE.9876543210ABCDEF');
     expect(capturedOutbound[0].to).toBeUndefined();
   });
+
+  it('descarga stickers entrantes (image/webp) desde Meta y envía imágenes salientes sin caption forzado de nombre de archivo', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+    const token = await loginAs(db, 'daniela@lumiaskincare.com');
+
+    const outboundPayloads: Array<Record<string, unknown>> = [];
+    const fakeWebp = new Uint8Array([82, 73, 70, 70, 20, 0, 0, 0, 87, 69, 66, 80]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/384910293847102?fields=')) {
+        return new Response(
+          JSON.stringify({ id: '384910293847102', display_phone_number: '+51 987 654 321', verified_name: 'Lumia' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/v27.0/sticker_media_99')) {
+        return new Response(
+          JSON.stringify({ url: 'https://lookaside.fbsbx.com/wa-media/sticker_99', mime_type: 'image/webp', file_size: fakeWebp.byteLength }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === 'https://lookaside.fbsbx.com/wa-media/sticker_99') {
+        return new Response(fakeWebp, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+      }
+      if (url.includes('/384910293847102/messages')) {
+        outboundPayloads.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(
+          JSON.stringify({ messages: [{ id: 'wamid.img.clean.1' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/verify', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          phone_number_id: '384910293847102',
+          access_token: 'EAA_MEDIA_DOWNLOAD_TOKEN',
+        }),
+      }),
+      env
+    );
+
+    // 1. Llega un sticker entrante -> se descarga, guarda en media_files y se hidrata en GET /conversations/:id
+    const whRes = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entry: [
+            {
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    contacts: [{ profile: { name: 'Foca Sticker' }, wa_id: '51933445566' }],
+                    messages: [
+                      {
+                        id: 'wamid.sticker.001',
+                        from: '51933445566',
+                        type: 'sticker',
+                        sticker: { id: 'sticker_media_99', mime_type: 'image/webp' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(whRes.status).toBe(200);
+
+    const convRow = await db
+      .prepare(
+        `SELECT id FROM conversations WHERE tenant_id = 'ten_lumia_b2c' AND external_thread_id = '+51933445566'`
+      )
+      .first<{ id: string }>();
+    const detailRes = await app.fetch(
+      new Request(`http://localhost/api/v1/inbox/conversations/${convRow!.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    const detailJson = (await detailRes.json()) as {
+      messages: Array<{
+        attachment?: { content_type: string; signed_url: string } | null;
+      }>;
+    };
+    expect(detailJson.messages[0].attachment?.content_type).toBe('image/webp');
+    expect(detailJson.messages[0].attachment?.signed_url).toContain('/api/v1/media/');
+
+    // 2. Enviar una imagen SIN texto -> llega a Meta sin caption (no "[Adjunto: ...]")
+    const imgForm = new FormData();
+    imgForm.append(
+      'file',
+      new File([new Uint8Array([137, 80, 78, 71])], 'Captura_2026.png', { type: 'image/png' })
+    );
+    imgForm.append('category', 'inbox_attachment');
+    const upRes = await app.fetch(
+      new Request('http://localhost/api/v1/media/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: imgForm,
+      }),
+      env
+    );
+    const { file } = (await upRes.json()) as { file: { id: string } };
+
+    const sendRes = await app.fetch(
+      new Request(`http://localhost/api/v1/inbox/conversations/${convRow!.id}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          direction: 'outbound',
+          body: '',
+          attachment_media_id: file.id,
+        }),
+      }),
+      env
+    );
+    expect(sendRes.status).toBe(201);
+    const sentImg = outboundPayloads.find((p) => p.type === 'image') as
+      | {
+          type: string;
+          image: { link: string; caption?: string };
+        }
+      | undefined;
+    expect(sentImg).toBeDefined();
+    expect(sentImg?.type).toBe('image');
+    expect(sentImg?.image.caption).toBeUndefined();
+  });
 });

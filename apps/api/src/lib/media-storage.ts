@@ -29,11 +29,15 @@ export const ALLOWED_FILE_TYPES = new Set([
   'image/jpeg',
   'image/webp',
   'image/gif',
+  'video/mp4',
+  'video/3gpp',
   'application/pdf',
   'audio/mpeg',
   'audio/ogg',
   'audio/mp4',
   'audio/webm',
+  'audio/aac',
+  'audio/amr',
   'text/plain',
   'text/csv',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -45,11 +49,15 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
   'image/gif': 'gif',
+  'video/mp4': 'mp4',
+  'video/3gpp': '3gp',
   'application/pdf': 'pdf',
   'audio/mpeg': 'mp3',
   'audio/ogg': 'ogg',
   'audio/mp4': 'm4a',
   'audio/webm': 'webm',
+  'audio/aac': 'aac',
+  'audio/amr': 'amr',
   'text/plain': 'txt',
   'text/csv': 'csv',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
@@ -232,4 +240,79 @@ export async function readMediaBytes(
   }
   if (!row.data_b64) return null;
   return base64ToBytes(row.data_b64);
+}
+
+/**
+ * Almacena bytes descargados de un canal entrante (p. ej. stickers, imágenes,
+ * audios, videos o documentos de WhatsApp Cloud API) en R2 o respaldo D1.
+ */
+export async function storeInboundMediaBytes(params: {
+  db: D1Database;
+  mediaBucket?: R2Bucket;
+  mediaId: string;
+  tenantId: string;
+  bytes: Uint8Array;
+  contentType: string;
+  filename: string;
+  entityType?: string | null;
+  entityId?: string | null;
+}): Promise<string | null> {
+  const normalizedType = params.contentType.split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_FILE_TYPES.has(normalizedType)) {
+    return null;
+  }
+  const sizeBytes = params.bytes.byteLength;
+  if (sizeBytes <= 0) return null;
+
+  const hasR2 = Boolean(params.mediaBucket);
+  const maxAllowed = hasR2 ? MAX_BYTES_R2 : MAX_BYTES_D1_FALLBACK;
+  if (sizeBytes > maxAllowed) {
+    return null;
+  }
+
+  const safeFilename = sanitizeFilename(params.filename, normalizedType);
+  const ext = extensionForMime(normalizedType);
+
+  let storageBackend: 'r2' | 'd1' = 'd1';
+  let r2Key: string | null = null;
+  let dataB64: string | null = null;
+
+  if (params.mediaBucket) {
+    storageBackend = 'r2';
+    r2Key = `${params.tenantId}/inbox_attachment/${params.mediaId}.${ext}`;
+    await params.mediaBucket.put(r2Key, params.bytes, {
+      httpMetadata: { contentType: normalizedType },
+      customMetadata: {
+        tenantId: params.tenantId,
+        category: 'inbox_attachment',
+        filename: safeFilename,
+      },
+    });
+  } else {
+    dataB64 = bytesToBase64(params.bytes);
+  }
+
+  await params.db
+    .prepare(
+      `INSERT INTO media_files (
+         id, tenant_id, category, entity_type, entity_id, filename,
+         content_type, size_bytes, storage_backend, r2_key, data_b64,
+         is_public, uploaded_by_user_id
+       ) VALUES (?, ?, 'inbox_attachment', ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`
+    )
+    .bind(
+      params.mediaId,
+      params.tenantId,
+      params.entityType ?? null,
+      params.entityId ?? null,
+      safeFilename,
+      normalizedType,
+      sizeBytes,
+      storageBackend,
+      r2Key,
+      dataB64
+    )
+    .run();
+
+  return params.mediaId;
 }

@@ -831,13 +831,22 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     );
   }
 
+  const userCaption = (d.body ?? '').trim();
   const textBody = isTemplate
-    ? d.body?.trim() ||
+    ? userCaption ||
       `[Plantilla Meta: ${d.template_name}]${
         templateParams.length > 0 ? ` · ${templateParams.join(' | ')}` : ''
       }`
-    : (d.body ?? '').trim() ||
-      (hydratedAttachment ? `[Adjunto: ${hydratedAttachment.filename}]` : '');
+    : userCaption;
+  const attachmentPreview = hydratedAttachment
+    ? hydratedAttachment.content_type.startsWith('image/')
+      ? 'Imagen'
+      : hydratedAttachment.content_type.startsWith('video/')
+        ? 'Video'
+        : hydratedAttachment.content_type.startsWith('audio/')
+          ? 'Audio'
+          : hydratedAttachment.filename
+    : '';
   const effectiveSubject = d.subject?.trim() || conv.subject || null;
 
   let deliveryStatus: 'sent' | 'failed' = 'sent';
@@ -905,7 +914,7 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     dispatchMode = result.mode;
   }
 
-  const preview = textBody.slice(0, 140);
+  const preview = (textBody || attachmentPreview).slice(0, 140);
   const autoAssign =
     conv.assigned_to_user_id ??
     (user.role === 'AGENCY_ADMIN' ? null : user.userId);

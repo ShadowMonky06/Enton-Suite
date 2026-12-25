@@ -8,8 +8,10 @@ import {
 } from '../../lib/ids';
 import { buildBumpInboxVersionStmt } from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
+import { storeInboundMediaBytes } from '../../lib/media-storage';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
 import {
+  downloadMetaWhatsAppMedia,
   isMetaBsuid,
   MetaRawInboundMessage,
   parseMetaInboundMessage,
@@ -154,6 +156,7 @@ async function upsertConversationAndInboundMessage(params: {
   body: string;
   externalMessageId: string | null;
   metadataJson?: string;
+  attachmentMediaId?: string | null;
 }): Promise<{ conversationId: string; messageId: string; deduplicated?: boolean }> {
   if (params.externalMessageId?.trim()) {
     const dupMsg = await params.db
@@ -234,8 +237,8 @@ async function upsertConversationAndInboundMessage(params: {
       .prepare(
         `INSERT INTO messages (
            id, tenant_id, conversation_id, direction, sender_type, body, subject,
-           delivery_status, external_message_id, metadata_json
-         ) VALUES (?, ?, ?, 'inbound', 'contact', ?, ?, 'received', ?, ?)`
+           delivery_status, external_message_id, metadata_json, attachment_media_id
+         ) VALUES (?, ?, ?, 'inbound', 'contact', ?, ?, 'received', ?, ?, ?)`
       )
       .bind(
         msgId,
@@ -244,7 +247,8 @@ async function upsertConversationAndInboundMessage(params: {
         params.body.trim(),
         params.subject,
         params.externalMessageId,
-        params.metadataJson ?? '{}'
+        params.metadataJson ?? '{}',
+        params.attachmentMediaId ?? null
       ),
     buildBumpInboxVersionStmt(params.db, params.tenantId)
   );
@@ -500,9 +504,13 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     }
   }
 
+  const keyMaterial = resolveSecretKeyMaterial(c.env);
+  const waAccessToken = waCfg.access_token
+    ? await decryptSecret(waCfg.access_token, keyMaterial).catch(() => null)
+    : null;
+
   // Si el tenant configuró App Secret de Meta, exigir firma X-Hub-Signature-256 válida
   if (waCfg.app_secret) {
-    const keyMaterial = resolveSecretKeyMaterial(c.env);
     let decryptedAppSecret: string | null = null;
     try {
       decryptedAppSecret = await decryptSecret(waCfg.app_secret, keyMaterial);
@@ -742,6 +750,48 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             .run();
         }
 
+        // Si el mensaje trae sticker, imagen, video, audio o documento, descargarlo desde Meta hacia R2/D1
+        let inboundMediaId: string | null = null;
+        const metaMediaId =
+          typeof parsedMsg.metadata.media_id === 'string'
+            ? parsedMsg.metadata.media_id
+            : null;
+        if (metaMediaId && waAccessToken) {
+          const alreadyExists = msg.id?.trim()
+            ? await c.env.DB.prepare(
+                `SELECT id FROM messages WHERE tenant_id = ? AND external_message_id = ? LIMIT 1`
+              )
+                .bind(tenant.id, msg.id.trim())
+                .first()
+            : null;
+
+          if (!alreadyExists) {
+            const downloaded = await downloadMetaWhatsAppMedia({
+              mediaId: metaMediaId,
+              accessToken: waAccessToken,
+            });
+            if (downloaded.ok && downloaded.bytes && downloaded.contentType) {
+              const waType = String(parsedMsg.metadata.wa_type || 'archivo');
+              const suggestedName =
+                typeof parsedMsg.metadata.filename === 'string' &&
+                parsedMsg.metadata.filename.trim()
+                  ? parsedMsg.metadata.filename.trim()
+                  : waType === 'sticker'
+                    ? 'sticker.webp'
+                    : `${waType}-${metaMediaId.slice(-6)}`;
+              inboundMediaId = await storeInboundMediaBytes({
+                db: c.env.DB,
+                mediaBucket: c.env.MEDIA,
+                mediaId: createId('med'),
+                tenantId: tenant.id,
+                bytes: downloaded.bytes,
+                contentType: downloaded.contentType,
+                filename: suggestedName,
+              }).catch(() => null);
+            }
+          }
+        }
+
         const upserted = await upsertConversationAndInboundMessage({
           db: c.env.DB,
           tenantId: tenant.id,
@@ -755,7 +805,15 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           body: parsedMsg.body,
           externalMessageId: msg.id ?? null,
           metadataJson: JSON.stringify(parsedMsg.metadata),
+          attachmentMediaId: inboundMediaId,
         });
+        if (inboundMediaId && !upserted.deduplicated) {
+          await c.env.DB.prepare(
+            `UPDATE media_files SET entity_type = 'message', entity_id = ? WHERE id = ? AND tenant_id = ?`
+          )
+            .bind(upserted.messageId, inboundMediaId, tenant.id)
+            .run();
+        }
         if (upserted.deduplicated) {
           deduplicatedMessages++;
         } else {

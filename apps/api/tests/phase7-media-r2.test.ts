@@ -295,7 +295,7 @@ describe('Fase 7: Almacenamiento de Archivos Cloudflare R2 (Logos, Vouchers y Ad
         attachment?: { id: string; filename: string; signed_url: string } | null;
       };
     };
-    expect(msgJson.message.body).toBe('[Adjunto: catalogo-promo.png]');
+    expect(msgJson.message.body).toBe('');
     expect(msgJson.message.attachment?.id).toBe(imgJson.file.id);
   });
 });

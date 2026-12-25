@@ -1086,6 +1086,24 @@ export const InboxPage: React.FC = () => {
                   }
 
                   const isOutbound = m.direction === 'outbound';
+                  const trimmedBody = (m.body || '').trim();
+                  const isAutoAttachmentLabel =
+                    Boolean(m.attachment) &&
+                    (trimmedBody === '' ||
+                      trimmedBody === '[Sticker]' ||
+                      trimmedBody === '[Imagen recibida]' ||
+                      trimmedBody === '[Video recibido]' ||
+                      trimmedBody === '[Nota de voz]' ||
+                      trimmedBody === '[Audio recibido]' ||
+                      trimmedBody === '[Documento recibido]' ||
+                      trimmedBody.startsWith('[Adjunto: ') ||
+                      trimmedBody.startsWith('[Documento: '));
+                  const displayBody = isAutoAttachmentLabel ? '' : trimmedBody;
+                  const isSticker =
+                    Boolean(m.attachment) &&
+                    m.attachment?.content_type === 'image/webp' &&
+                    displayBody === '';
+
                   return (
                     <div
                       key={m.id}
@@ -1094,11 +1112,15 @@ export const InboxPage: React.FC = () => {
                       }`}
                     >
                       <div
-                        className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed shadow-sm ${
-                          isOutbound
-                            ? 'bg-indigo-600 text-white rounded-br-sm'
-                            : 'bg-slate-800/90 text-slate-100 border border-slate-700/80 rounded-bl-sm'
-                        }`}
+                        className={
+                          isSticker
+                            ? 'max-w-[80%] p-1 text-xs'
+                            : `max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed shadow-sm ${
+                                isOutbound
+                                  ? 'bg-indigo-600 text-white rounded-br-sm'
+                                  : 'bg-slate-800/90 text-slate-100 border border-slate-700/80 rounded-bl-sm'
+                              }`
+                        }
                       >
                         {m.subject && activeConv.channel === 'EMAIL' && (
                           <p className="text-[10px] font-semibold opacity-80 mb-1 pb-1 border-b border-white/15">
@@ -1106,8 +1128,21 @@ export const InboxPage: React.FC = () => {
                           </p>
                         )}
                         {m.attachment && (
-                          <div className="mb-2">
-                            {m.attachment.content_type.startsWith('image/') ? (
+                          <div className={displayBody ? 'mb-2' : ''}>
+                            {isSticker ? (
+                              <a
+                                href={m.attachment.signed_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block"
+                              >
+                                <img
+                                  src={m.attachment.signed_url}
+                                  alt="Sticker"
+                                  className="h-32 w-32 object-contain drop-shadow-sm"
+                                />
+                              </a>
+                            ) : m.attachment.content_type.startsWith('image/') ? (
                               <a
                                 href={m.attachment.signed_url}
                                 target="_blank"
@@ -1117,12 +1152,27 @@ export const InboxPage: React.FC = () => {
                                 <img
                                   src={m.attachment.signed_url}
                                   alt={m.attachment.filename}
-                                  className="max-h-56 w-auto object-contain"
+                                  className="max-h-60 w-auto object-contain"
                                 />
                               </a>
+                            ) : m.attachment.content_type.startsWith('video/') ? (
+                              <video
+                                controls
+                                playsInline
+                                preload="metadata"
+                                src={m.attachment.signed_url}
+                                className="max-h-60 max-w-full rounded-xl bg-black"
+                              />
+                            ) : m.attachment.content_type.startsWith('audio/') ? (
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={m.attachment.signed_url}
+                                className="max-w-[260px]"
+                              />
                             ) : (
                               <a
-                                href={`${m.attachment.signed_url}&download=1`}
+                                href={`${m.attachment.signed_url}${m.attachment.signed_url.includes('?') ? '&' : '?'}download=1`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center gap-2 px-2.5 py-2 rounded-xl bg-black/25 hover:bg-black/35 border border-white/15 text-[11px] font-medium"
@@ -1135,7 +1185,9 @@ export const InboxPage: React.FC = () => {
                             )}
                           </div>
                         )}
-                        <p className="whitespace-pre-wrap">{m.body}</p>
+                        {displayBody && (
+                          <p className="whitespace-pre-wrap">{displayBody}</p>
+                        )}
                         {m.delivery_status === 'failed' && m.error_message && (
                           <p className="mt-1.5 text-[10px] text-rose-200 bg-rose-950/60 px-2 py-1 rounded">
                             Error de envío: {m.error_message}
@@ -1234,7 +1286,7 @@ export const InboxPage: React.FC = () => {
                       {uploadingAttachment ? 'Subiendo...' : 'Adjuntar'}
                       <input
                         type="file"
-                        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,audio/*"
+                        accept="image/*,video/mp4,video/3gpp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,audio/*"
                         disabled={uploadingAttachment}
                         onChange={handleUploadInboxAttachment}
                         className="hidden"
