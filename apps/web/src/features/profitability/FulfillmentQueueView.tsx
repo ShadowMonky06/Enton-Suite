@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
+  Banknote,
   CheckCircle2,
+  Download,
   MessageCircle,
   PackageCheck,
   RotateCcw,
@@ -27,8 +30,68 @@ import {
 import {
   FulfillmentItem,
   FulfillmentStatus,
+  PaymentMethod,
   ProfitabilityTaxConfig,
 } from '../../types/api';
+
+const PAYMENT_METHODS: Array<{ id: PaymentMethod; label: string }> = [
+  { id: 'CASH', label: 'Efectivo / Courier COD' },
+  { id: 'YAPE_PLIN', label: 'Yape / Plin' },
+  { id: 'TRANSFER', label: 'Transferencia bancaria' },
+  { id: 'CARD', label: 'Tarjeta / POS' },
+  { id: 'LINK', label: 'Link de pago' },
+  { id: 'OTHER', label: 'Otro' },
+];
+
+function exportDispatchCsv(items: FulfillmentItem[], currency: string) {
+  const esc = (v: string | number | null | undefined) => {
+    const s = String(v ?? '');
+    return s.includes(',') || s.includes('"') || s.includes('\n')
+      ? `"${s.replace(/"/g, '""')}"`
+      : s;
+  };
+  const headers = [
+    'Pedido',
+    'Estado',
+    'Cliente',
+    'Telefono',
+    'Ciudad',
+    'Oferta',
+    'Variantes (SKU)',
+    `Total (${currency})`,
+    `Abonado (${currency})`,
+    `Saldo COD (${currency})`,
+    'Asesor',
+    'Fecha cierre',
+  ];
+  const rows = items.map((i) => [
+    i.deal_title,
+    STATUS_BADGE[i.fulfillment_status].label,
+    i.contact_name || '',
+    i.contact_phone || '',
+    i.contact_city || '',
+    `${i.quantity_packs}x ${i.offer_name}`,
+    i.variants
+      .map((v) => `${v.quantity}x ${v.product_name} ${v.variant_label} (${v.sku})`)
+      .join(' | '),
+    (i.gross_revenue_cents / 100).toFixed(2),
+    ((i.paid_cents ?? 0) / 100).toFixed(2),
+    ((i.balance_due_cents ?? i.gross_revenue_cents) / 100).toFixed(2),
+    i.owner_name || '',
+    i.sold_at,
+  ]);
+  const csv = [
+    headers.map(esc).join(','),
+    ...rows.map((r) => r.map(esc).join(',')),
+  ].join('\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `hoja-despacho-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 const RETURN_REASONS = [
   'Rechazó contraentrega',
@@ -66,15 +129,23 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
 
-  const [statusFilter, setStatusFilter] = useState<'all' | FulfillmentStatus>(
-    'all'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'delivered_unpaid' | FulfillmentStatus
+  >('all');
   const [q, setQ] = useState('');
   const [returningItem, setReturningItem] = useState<FulfillmentItem | null>(
     null
   );
   const [returnLoss, setReturnLoss] = useState('12');
   const [returnReason, setReturnReason] = useState(RETURN_REASONS[0]);
+
+  const [collectingItem, setCollectingItem] = useState<FulfillmentItem | null>(
+    null
+  );
+  const [collectAmount, setCollectAmount] = useState('');
+  const [collectMethod, setCollectMethod] = useState<PaymentMethod>('CASH');
+  const [collectRef, setCollectRef] = useState('');
+  const [collectNotes, setCollectNotes] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['profitability-fulfillment', statusFilter, q],
@@ -159,6 +230,54 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
         description: nextAuto
           ? 'Los nuevos cierres Ganados se marcarán Entregados automáticamente.'
           : 'Los nuevos cierres Ganados entrarán como "Por despachar" hasta confirmar entrega.',
+      });
+    },
+  });
+
+  const collectMutation = useMutation({
+    mutationFn: ({
+      saleId,
+      amountCents,
+      method,
+      reference,
+      notes,
+    }: {
+      saleId: string;
+      amountCents: number;
+      method: PaymentMethod;
+      reference?: string | null;
+      notes?: string;
+    }) =>
+      apiClient.collectFulfillmentPayment(saleId, {
+        amount_cents: amountCents,
+        payment_method: method,
+        reference_code: reference,
+        notes,
+      }),
+    onSuccess: (res) => {
+      setCollectingItem(null);
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
+      qc.invalidateQueries({ queryKey: ['report-daily'] });
+      toast({
+        title:
+          res.balance_due_cents === 0
+            ? 'Cobro COD rendido por completo'
+            : 'Abono registrado en caja',
+        description:
+          res.balance_due_cents === 0
+            ? 'Este pedido ya quedó conciliado sin saldo pendiente.'
+            : `Saldo restante: ${formatMoneyFromCents(
+                res.balance_due_cents,
+                currency
+              )}`,
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo registrar el cobro',
+        description: err.message,
+        variant: 'error',
       });
     },
   });
@@ -289,8 +408,45 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
         />
       </div>
 
-      {/* Filtros + Buscador */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Alerta de Caja COD (Entregados con saldo pendiente de rendir) */}
+      {(counts.delivered_unpaid_count ?? 0) > 0 && (
+        <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs">
+            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-amber-200">
+                Caja COD pendiente de rendir:{' '}
+                {counts.delivered_unpaid_count} pedido(s) entregado(s) suman{' '}
+                <span className="tabular-nums">
+                  {formatMoneyFromCents(
+                    counts.delivered_unpaid_cents ?? 0,
+                    currency
+                  )}
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                Cuando el courier o motorizado te rinda el dinero (o el cliente complete el Yape/Plin), regístralo en 1 clic con "Registrar cobro".
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setStatusFilter(
+                statusFilter === 'delivered_unpaid' ? 'all' : 'delivered_unpaid'
+              )
+            }
+            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold shrink-0 transition-colors"
+          >
+            {statusFilter === 'delivered_unpaid'
+              ? 'Ver todos los pedidos'
+              : `Ver ${counts.delivered_unpaid_count} por rendir`}
+          </button>
+        </div>
+      )}
+
+      {/* Filtros + Buscador + Exportar Hoja Courier CSV */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 flex-wrap">
           {(
             [
@@ -301,6 +457,14 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
               { id: 'pending', label: `Por despachar (${counts.pending})` },
               { id: 'shipped', label: `En camino (${counts.shipped})` },
               { id: 'delivered', label: `Entregados (${counts.delivered})` },
+              ...((counts.delivered_unpaid_count ?? 0) > 0
+                ? [
+                    {
+                      id: 'delivered_unpaid' as const,
+                      label: `Por rendir COD (${counts.delivered_unpaid_count})`,
+                    },
+                  ]
+                : []),
               { id: 'returned', label: `Devueltos (${counts.returned})` },
             ] as const
           ).map((f) => (
@@ -319,14 +483,32 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
           ))}
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Buscar cliente, SKU o oferta..."
-            className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
-          />
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="relative flex-1 sm:w-60">
+            <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Buscar cliente, SKU o oferta..."
+              className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={() => {
+              exportDispatchCsv(items, currency);
+              toast({
+                title: 'Hoja de despacho exportada (CSV)',
+                description: `${items.length} pedido(s) listos para Olva, Shalom o tu motorizado.`,
+                variant: 'success',
+              });
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/40 disabled:opacity-45 text-xs font-semibold text-slate-200 transition-colors shrink-0"
+          >
+            <Download className="h-3.5 w-3.5 text-indigo-400" />
+            Exportar despacho (CSV)
+          </button>
         </div>
       </div>
 
@@ -358,6 +540,25 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
                     <span className="text-xs font-bold tabular-nums text-emerald-400">
                       {formatMoneyFromCents(item.gross_revenue_cents, currency)}
                     </span>
+                    {item.fulfillment_status !== 'returned' &&
+                      (item.balance_due_cents ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                          <Banknote className="h-2.5 w-2.5" />
+                          {item.fulfillment_status === 'delivered'
+                            ? 'Por rendir: '
+                            : 'Saldo COD: '}
+                          {formatMoneyFromCents(
+                            item.balance_due_cents ?? 0,
+                            currency
+                          )}
+                        </span>
+                      )}
+                    {item.fulfillment_status !== 'returned' &&
+                      (item.balance_due_cents ?? 0) === 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                          Pagado
+                        </span>
+                      )}
                     {item.capi_dispatched && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                         <Sparkles className="h-2.5 w-2.5" />
@@ -428,6 +629,27 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
 
                 {/* Acciones 1 clic */}
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  {item.fulfillment_status !== 'returned' &&
+                    (item.balance_due_cents ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        disabled={collectMutation.isPending}
+                        onClick={() => {
+                          setCollectingItem(item);
+                          setCollectAmount(
+                            ((item.balance_due_cents ?? item.gross_revenue_cents) / 100).toFixed(2)
+                          );
+                          setCollectMethod('CASH');
+                          setCollectRef('');
+                          setCollectNotes('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-semibold text-amber-200"
+                      >
+                        <Banknote className="h-3.5 w-3.5" />
+                        Registrar cobro
+                      </button>
+                    )}
+
                   {item.fulfillment_status === 'pending' && (
                     <button
                       type="button"
@@ -572,6 +794,109 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
               className="px-4 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white"
             >
               Confirmar devolución y devolver stock
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal registrar cobro COD en 1 clic */}
+      <Modal
+        open={Boolean(collectingItem)}
+        onClose={() => setCollectingItem(null)}
+        title={`Registrar cobro COD · ${collectingItem?.deal_title ?? ''}`}
+        subtitle="Concilia el efectivo rendido por courier o abono Yape/Plin directamente en la caja del negocio."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!collectingItem) return;
+            const cents = Math.round((Number(collectAmount) || 0) * 100);
+            if (cents <= 0) return;
+            collectMutation.mutate({
+              saleId: collectingItem.id,
+              amountCents: cents,
+              method: collectMethod,
+              reference: collectRef.trim() || null,
+              notes: collectNotes.trim(),
+            });
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Monto cobrado ({currency})
+              </label>
+              <input
+                type="number"
+                required
+                min={0.01}
+                step="0.01"
+                value={collectAmount}
+                onChange={(e) => setCollectAmount(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Medio de pago
+              </label>
+              <select
+                value={collectMethod}
+                onChange={(e) =>
+                  setCollectMethod(e.target.value as PaymentMethod)
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1.5">
+              Nro. operación / Liquidación courier (opcional)
+            </label>
+            <input
+              type="text"
+              placeholder="Ej. Liq. Olva #4421 o Yape 998123"
+              value={collectRef}
+              onChange={(e) => setCollectRef(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1.5">
+              Nota (opcional)
+            </label>
+            <input
+              type="text"
+              placeholder="Ej. Rendido por motorizado turno tarde"
+              value={collectNotes}
+              onChange={(e) => setCollectNotes(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setCollectingItem(null)}
+              className="px-4 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={collectMutation.isPending}
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              {collectMutation.isPending ? 'Guardando...' : 'Confirmar cobro'}
             </button>
           </div>
         </form>

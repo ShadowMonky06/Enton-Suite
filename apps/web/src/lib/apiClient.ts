@@ -30,6 +30,8 @@ import {
   ExtensionId,
   ExtensionRequest,
   ExtensionRequestStatus,
+  FixedExpense,
+  FixedExpensesResponse,
   FulfillmentQueueResponse,
   FulfillmentStatus,
   GlobalSearchResults,
@@ -1653,6 +1655,18 @@ export const apiClient = {
       '/api/v1/addons/growth/recommendations'
     ),
 
+  refreshGrowthRecommendations: () =>
+    request<{
+      ok: boolean;
+      generated_count: number;
+      p1_cpa_alerts: number;
+      p2_return_alerts: number;
+      p3_stock_alerts: number;
+      p4_scale_alerts: number;
+    }>('/api/v1/addons/growth/recommendations/refresh', {
+      method: 'POST',
+    }),
+
   patchGrowthRecommendation: (
     id: string,
     status: 'pending' | 'applied' | 'dismissed'
@@ -1891,7 +1905,7 @@ export const apiClient = {
     ),
 
   getProfitabilityFulfillment: (params?: {
-    status?: 'all' | FulfillmentStatus;
+    status?: 'all' | 'delivered_unpaid' | FulfillmentStatus;
     q?: string;
   }) =>
     request<FulfillmentQueueResponse>(
@@ -1919,5 +1933,75 @@ export const apiClient = {
     }>(`/api/v1/profitability/fulfillment/${saleId}`, {
       method: 'PATCH',
       body: payload,
+    }),
+
+  collectFulfillmentPayment: (
+    saleId: string,
+    payload: {
+      amount_cents: number;
+      payment_method?: PaymentMethod;
+      reference_code?: string | null;
+      notes?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      payment_id: string;
+      deal_id: string;
+      total_paid_cents: number;
+      balance_due_cents: number;
+    }>(`/api/v1/profitability/fulfillment/${saleId}/collect`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getFixedExpenses: (month?: string) =>
+    request<FixedExpensesResponse>(
+      `/api/v1/profitability/expenses${buildQuery({ month })}`
+    ),
+
+  createFixedExpense: (payload: {
+    period_month: string;
+    category: string;
+    name: string;
+    amount_cents: number;
+    recurring?: boolean;
+    notes?: string;
+  }) =>
+    request<{ expense: FixedExpense }>('/api/v1/profitability/expenses', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  patchFixedExpense: (
+    id: string,
+    payload: Partial<{
+      period_month: string;
+      category: string;
+      name: string;
+      amount_cents: number;
+      recurring: boolean;
+      notes: string;
+    }>
+  ) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/profitability/expenses/${id}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  deleteFixedExpense: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/profitability/expenses/${id}`, {
+      method: 'DELETE',
+    }),
+
+  duplicatePreviousFixedExpenses: (target_month: string) =>
+    request<{
+      ok: boolean;
+      source_month: string;
+      target_month: string;
+      copied_count: number;
+    }>('/api/v1/profitability/expenses/duplicate-previous', {
+      method: 'POST',
+      body: { target_month },
     }),
 };

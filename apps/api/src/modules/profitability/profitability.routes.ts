@@ -40,6 +40,42 @@ const patchFulfillmentSchema = z.object({
   return_reason: z.string().max(200).nullable().optional(),
 });
 
+const collectPaymentSchema = z.object({
+  amount_cents: z.number().int().positive('El monto del cobro debe ser mayor a 0.'),
+  payment_method: z
+    .enum(['YAPE_PLIN', 'TRANSFER', 'CARD', 'CASH', 'LINK', 'OTHER'])
+    .default('CASH'),
+  reference_code: z.string().max(80).nullable().optional(),
+  notes: z.string().max(400).default(''),
+});
+
+const createExpenseSchema = z.object({
+  period_month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, 'El periodo debe tener formato YYYY-MM.'),
+  category: z.string().min(1).max(60).default('Operativo'),
+  name: z.string().min(2, 'El nombre del gasto es obligatorio.').max(140),
+  amount_cents: z.number().int().nonnegative(),
+  recurring: z.boolean().default(true),
+  notes: z.string().max(400).default(''),
+});
+
+const patchExpenseSchema = createExpenseSchema.partial();
+
+const duplicateExpensesSchema = z.object({
+  target_month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, 'El mes destino debe tener formato YYYY-MM.'),
+});
+
+function getPreviousMonth(ym: string): string {
+  const [yStr, mStr] = ym.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (m <= 1) return `${y - 1}-12`;
+  return `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
 const variantInputSchema = z.object({
   sku: z.string().min(1, 'El SKU de variante es obligatorio.').max(64),
   variant_label: z.string().min(1).max(120),
@@ -1401,6 +1437,9 @@ profitabilityRoutes.get('/overview', async (c) => {
     win.from && win.to ? `AND created_at >= ? AND created_at <= ?` : '';
   const leadsBinds: unknown[] =
     win.from && win.to ? [tenantId, win.from, win.to] : [tenantId];
+  const expenseMonth = win.to
+    ? win.to.slice(0, 7)
+    : new Date().toISOString().slice(0, 7);
 
   const [
     tenantRow,
@@ -1415,6 +1454,7 @@ profitabilityRoutes.get('/overview', async (c) => {
     activeOffersCountRow,
     productsCountRow,
     allFulfillmentRes,
+    fixedExpRow,
   ] = await Promise.all([
     c.env.DB.prepare('SELECT currency, name FROM tenants WHERE id = ?')
       .bind(tenantId)
@@ -1540,6 +1580,13 @@ profitabilityRoutes.get('/overview', async (c) => {
         return_shipping_loss_cents: number;
         effective_ctwa_ad_id: string | null;
       }>(),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(amount_cents), 0) AS total_cents, COUNT(*) AS cnt
+       FROM business_fixed_expenses
+       WHERE tenant_id = ? AND period_month = ?`
+    )
+      .bind(tenantId, expenseMonth)
+      .first<{ total_cents: number; cnt: number }>(),
   ]);
 
   // Métricas de Entregas / Devoluciones globales, por oferta y por anuncio ctwa_ad_id
@@ -2172,6 +2219,31 @@ profitabilityRoutes.get('/overview', async (c) => {
       ? Math.round((netProfitGlobalCents / sumNetRev) * 1000) / 10
       : 0;
 
+  const totalFixedExpensesCents = Number(fixedExpRow?.total_cents ?? 0);
+  const companyNetProfitCents = netProfitGlobalCents - totalFixedExpensesCents;
+  const unitOperatingProfitCents =
+    totalDealsWon > 0 ? Math.round(netProfitGlobalCents / totalDealsWon) : 0;
+  const avgContributionPerOrderCents =
+    totalDealsWon > 0 ? Math.round(sumContribution / totalDealsWon) : 0;
+  const breakevenOrdersNeeded =
+    totalFixedExpensesCents > 0 && unitOperatingProfitCents > 0
+      ? Math.ceil(totalFixedExpensesCents / unitOperatingProfitCents)
+      : null;
+  const ordersRemainingForBreakeven =
+    breakevenOrdersNeeded != null
+      ? Math.max(0, breakevenOrdersNeeded - totalDealsWon)
+      : null;
+  const breakevenProgressPct =
+    totalFixedExpensesCents > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round((netProfitGlobalCents / totalFixedExpensesCents) * 1000) / 10
+          )
+        )
+      : null;
+
   const recentSales = salesRes.results.slice(0, 20).map((s) => {
     const sid = String(s.id);
     const adId = s.effective_ctwa_ad_id
@@ -2275,6 +2347,18 @@ profitabilityRoutes.get('/overview', async (c) => {
       return_shipping_loss_cents: totalReturnShippingLossCents,
       delivery_rate_pct: globalDeliveryRatePct,
     },
+    fixed_expenses_summary: {
+      period_month: expenseMonth,
+      expenses_count: Number(fixedExpRow?.cnt ?? 0),
+      total_fixed_expenses_cents: totalFixedExpensesCents,
+      company_net_profit_cents: companyNetProfitCents,
+      avg_contribution_per_order_cents: avgContributionPerOrderCents,
+      unit_operating_profit_cents: unitOperatingProfitCents,
+      delivered_orders_count: totalDealsWon,
+      breakeven_orders_needed: breakevenOrdersNeeded,
+      orders_remaining_for_breakeven: ordersRemainingForBreakeven,
+      breakeven_progress_pct: breakevenProgressPct,
+    },
     by_offer: byOffer,
     ad_to_offers: adToOffers,
     recent_sales: recentSales,
@@ -2303,7 +2387,21 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
               ct.phone AS contact_phone,
               ct.city AS contact_city,
               COALESCE(dos.ctwa_ad_id_snapshot, ct.ctwa_ad_id) AS effective_ctwa_ad_id,
-              u.name AS owner_name
+              u.name AS owner_name,
+              COALESCE(
+                (SELECT SUM(dp.amount_cents)
+                 FROM deal_payments dp
+                 WHERE dp.deal_id = dos.deal_id AND dp.tenant_id = dos.tenant_id),
+                0
+              ) AS deal_paid_cents,
+              COALESCE(
+                (SELECT SUM(dos2.gross_revenue_cents)
+                 FROM deal_offer_sales dos2
+                 WHERE dos2.deal_id = dos.deal_id
+                   AND dos2.tenant_id = dos.tenant_id
+                   AND dos2.fulfillment_status != 'cancelled'),
+                dos.gross_revenue_cents
+              ) AS deal_total_sales_cents
        FROM deal_offer_sales dos
        JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
        LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
@@ -2354,59 +2452,80 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
     returned: 0,
     return_shipping_loss_cents: 0,
     in_transit_revenue_cents: 0,
+    delivered_unpaid_count: 0,
+    delivered_unpaid_cents: 0,
   };
 
-  for (const r of salesRes.results) {
-    const st = String(r.fulfillment_status);
+  let items = salesRes.results.map((r) => {
+    const grossCents = Number(r.gross_revenue_cents ?? 0);
+    const dealPaidCents = Number(r.deal_paid_cents ?? 0);
+    const dealTotalSalesCents = Number(r.deal_total_sales_cents ?? grossCents);
+    const paidCents =
+      dealTotalSalesCents > 0 && dealPaidCents >= dealTotalSalesCents
+        ? grossCents
+        : Math.min(grossCents, dealPaidCents);
+    const balanceDueCents = Math.max(0, grossCents - paidCents);
+    const st = String(r.fulfillment_status) as
+      | 'pending'
+      | 'shipped'
+      | 'delivered'
+      | 'returned';
+
     if (st === 'pending') {
       counts.pending++;
-      counts.in_transit_revenue_cents += Number(r.gross_revenue_cents ?? 0);
+      counts.in_transit_revenue_cents += grossCents;
     } else if (st === 'shipped') {
       counts.shipped++;
-      counts.in_transit_revenue_cents += Number(r.gross_revenue_cents ?? 0);
+      counts.in_transit_revenue_cents += grossCents;
     } else if (st === 'delivered') {
       counts.delivered++;
+      if (balanceDueCents > 0) {
+        counts.delivered_unpaid_count++;
+        counts.delivered_unpaid_cents += balanceDueCents;
+      }
     } else if (st === 'returned') {
       counts.returned++;
       counts.return_shipping_loss_cents += Number(
         r.return_shipping_loss_cents ?? 0
       );
     }
-  }
 
-  let items = salesRes.results.map((r) => ({
-    id: String(r.id),
-    deal_id: String(r.deal_id),
-    deal_title: String(r.deal_title ?? ''),
-    contact_name: String(r.contact_name ?? '').trim() || null,
-    contact_phone: r.contact_phone ? String(r.contact_phone) : null,
-    contact_city: r.contact_city ? String(r.contact_city) : null,
-    owner_name: r.owner_name ? String(r.owner_name) : null,
-    offer_code: String(r.offer_code_snapshot),
-    offer_name: String(r.offer_name_snapshot),
-    offer_type: String(r.offer_type_snapshot),
-    quantity_packs: Number(r.quantity_packs ?? 1),
-    total_units: Number(r.total_units ?? 1),
-    gross_revenue_cents: Number(r.gross_revenue_cents ?? 0),
-    shipping_cents: Number(r.shipping_cents ?? 0),
-    actual_shipping_cents:
-      r.actual_shipping_cents != null ? Number(r.actual_shipping_cents) : null,
-    return_shipping_loss_cents: Number(r.return_shipping_loss_cents ?? 0),
-    return_reason: r.return_reason ? String(r.return_reason) : null,
-    fulfillment_status: String(r.fulfillment_status) as
-      | 'pending'
-      | 'shipped'
-      | 'delivered'
-      | 'returned',
-    capi_dispatched: Number(r.capi_dispatched ?? 0) === 1,
-    ctwa_ad_id: r.effective_ctwa_ad_id ? String(r.effective_ctwa_ad_id) : null,
-    sold_at: String(r.sold_at),
-    delivered_at: r.delivered_at ? String(r.delivered_at) : null,
-    returned_at: r.returned_at ? String(r.returned_at) : null,
-    variants: varsBySale.get(String(r.id)) ?? [],
-  }));
+    return {
+      id: String(r.id),
+      deal_id: String(r.deal_id),
+      deal_title: String(r.deal_title ?? ''),
+      contact_name: String(r.contact_name ?? '').trim() || null,
+      contact_phone: r.contact_phone ? String(r.contact_phone) : null,
+      contact_city: r.contact_city ? String(r.contact_city) : null,
+      owner_name: r.owner_name ? String(r.owner_name) : null,
+      offer_code: String(r.offer_code_snapshot),
+      offer_name: String(r.offer_name_snapshot),
+      offer_type: String(r.offer_type_snapshot),
+      quantity_packs: Number(r.quantity_packs ?? 1),
+      total_units: Number(r.total_units ?? 1),
+      gross_revenue_cents: grossCents,
+      paid_cents: paidCents,
+      balance_due_cents: balanceDueCents,
+      shipping_cents: Number(r.shipping_cents ?? 0),
+      actual_shipping_cents:
+        r.actual_shipping_cents != null ? Number(r.actual_shipping_cents) : null,
+      return_shipping_loss_cents: Number(r.return_shipping_loss_cents ?? 0),
+      return_reason: r.return_reason ? String(r.return_reason) : null,
+      fulfillment_status: st,
+      capi_dispatched: Number(r.capi_dispatched ?? 0) === 1,
+      ctwa_ad_id: r.effective_ctwa_ad_id ? String(r.effective_ctwa_ad_id) : null,
+      sold_at: String(r.sold_at),
+      delivered_at: r.delivered_at ? String(r.delivered_at) : null,
+      returned_at: r.returned_at ? String(r.returned_at) : null,
+      variants: varsBySale.get(String(r.id)) ?? [],
+    };
+  });
 
-  if (
+  if (statusFilter === 'delivered_unpaid') {
+    items = items.filter(
+      (i) => i.fulfillment_status === 'delivered' && i.balance_due_cents > 0
+    );
+  } else if (
     statusFilter === 'pending' ||
     statusFilter === 'shipped' ||
     statusFilter === 'delivered' ||
@@ -2600,3 +2719,484 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
     capi_dispatched_now: capiDispatchedNow,
   });
 });
+
+// Conciliación de caja COD en 1 clic desde la cola de Entregas (funciona con o sin módulo catalog)
+profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const saleId = c.req.param('saleId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = collectPaymentSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Datos de cobro inválidos.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const sale = await c.env.DB.prepare(
+    `SELECT dos.id, dos.deal_id, dos.gross_revenue_cents, dos.offer_name_snapshot,
+            d.currency, d.company_id, d.primary_contact_id
+     FROM deal_offer_sales dos
+     JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+     WHERE dos.id = ? AND dos.tenant_id = ? AND d.deleted_at IS NULL`
+  )
+    .bind(saleId, tenantId)
+    .first<{
+      id: string;
+      deal_id: string;
+      gross_revenue_cents: number;
+      offer_name_snapshot: string;
+      currency: string;
+      company_id: string | null;
+      primary_contact_id: string | null;
+    }>();
+
+  if (!sale) {
+    return c.json({ error: 'Pedido no encontrado.' }, 404);
+  }
+
+  const d = parsed.data;
+  const paymentId = createId('pay');
+  const paidAt = new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO deal_payments
+         (id, tenant_id, deal_id, amount_cents, currency, payment_method, reference_code, paid_at, notes, recorded_by_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      paymentId,
+      tenantId,
+      sale.deal_id,
+      d.amount_cents,
+      sale.currency || 'PEN',
+      d.payment_method,
+      d.reference_code?.trim() || null,
+      paidAt,
+      d.notes.trim() || `Cobro COD rendido (${sale.offer_name_snapshot})`,
+      user.userId
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO activities
+         (id, tenant_id, type, title, body, completed_at, actor_user_id, company_id, contact_id, deal_id)
+       VALUES (?, ?, 'system_event', ?, ?, datetime('now'), ?, ?, ?, ?)`
+    ).bind(
+      createId('act'),
+      tenantId,
+      `Cobro rendido desde Entregas (${sale.currency || 'PEN'} ${(d.amount_cents / 100).toFixed(2)})`,
+      `${user.name} registró cobro de "${sale.offer_name_snapshot}" vía ${d.payment_method}${d.reference_code ? ` · Ref: ${d.reference_code}` : ''}.`,
+      user.userId,
+      sale.company_id,
+      sale.primary_contact_id,
+      sale.deal_id
+    ),
+  ]);
+
+  const paidRow = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(amount_cents), 0) AS total_paid_cents
+     FROM deal_payments WHERE tenant_id = ? AND deal_id = ?`
+  )
+    .bind(tenantId, sale.deal_id)
+    .first<{ total_paid_cents: number }>();
+
+  const totalPaidCents = Number(paidRow?.total_paid_cents ?? 0);
+  const balanceDueCents = Math.max(
+    0,
+    Number(sale.gross_revenue_cents ?? 0) - totalPaidCents
+  );
+
+  return c.json(
+    {
+      ok: true,
+      payment_id: paymentId,
+      deal_id: sale.deal_id,
+      total_paid_cents: totalPaidCents,
+      balance_due_cents: balanceDueCents,
+    },
+    201
+  );
+});
+
+// ============================================================================
+// 6. GASTOS FIJOS MENSUALES Y PUNTO DE EQUILIBRIO (P&L DE EMPRESA)
+// ============================================================================
+
+profitabilityRoutes.get('/expenses', async (c) => {
+  const tenantId = c.get('tenantId');
+  const monthParam = c.req.query('month')?.trim();
+  const periodMonth =
+    monthParam && /^\d{4}-\d{2}$/.test(monthParam)
+      ? monthParam
+      : new Date().toISOString().slice(0, 7);
+  const previousMonth = getPreviousMonth(periodMonth);
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .replace('T', ' ')
+    .slice(0, 19);
+
+  const [
+    tenantRow,
+    taxConfig,
+    expensesRes,
+    prevRecurringRow,
+    monthDeliveredRow,
+    monthReturnedRow,
+    fallback30dRow,
+    creativesSpendRow,
+  ] = await Promise.all([
+    c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string }>(),
+    loadTenantTaxConfig(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      `SELECT * FROM business_fixed_expenses
+       WHERE tenant_id = ? AND period_month = ?
+       ORDER BY category ASC, name ASC`
+    )
+      .bind(tenantId, periodMonth)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM business_fixed_expenses
+       WHERE tenant_id = ? AND period_month = ? AND recurring = 1`
+    )
+      .bind(tenantId, previousMonth)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(DISTINCT dos.deal_id) AS delivered_orders,
+              COALESCE(SUM(dos.contribution_margin_cents), 0) AS contribution_cents,
+              COALESCE(SUM(dos.net_revenue_cents), 0) AS net_revenue_cents
+       FROM deal_offer_sales dos
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       WHERE dos.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND d.status = 'won'
+         AND dos.fulfillment_status = 'delivered'
+         AND substr(dos.sold_at, 1, 7) = ?`
+    )
+      .bind(tenantId, periodMonth)
+      .first<{
+        delivered_orders: number;
+        contribution_cents: number;
+        net_revenue_cents: number;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(dos.return_shipping_loss_cents), 0) AS return_loss_cents
+       FROM deal_offer_sales dos
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       WHERE dos.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND dos.fulfillment_status = 'returned'
+         AND substr(dos.sold_at, 1, 7) = ?`
+    )
+      .bind(tenantId, periodMonth)
+      .first<{ return_loss_cents: number }>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(DISTINCT dos.deal_id) AS delivered_orders,
+              COALESCE(SUM(dos.contribution_margin_cents), 0) AS contribution_cents
+       FROM deal_offer_sales dos
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       WHERE dos.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND d.status = 'won'
+         AND dos.fulfillment_status = 'delivered'
+         AND dos.sold_at >= ?`
+    )
+      .bind(tenantId, since30d)
+      .first<{ delivered_orders: number; contribution_cents: number }>(),
+    (c.get('tenantActiveExtensions') ?? []).includes('ext_entongrowth') ||
+    (c.get('tenantEnabledModules') ?? []).includes('growth')
+      ? c.env.DB.prepare(
+          `SELECT COALESCE(SUM(spend), 0) AS total_spend
+           FROM growth_ad_creatives WHERE tenant_id = ?`
+        )
+          .bind(tenantId)
+          .first<{ total_spend: number }>()
+      : Promise.resolve({ total_spend: 0 }),
+  ]);
+
+  const growthActive =
+    (c.get('tenantActiveExtensions') ?? []).includes('ext_entongrowth') ||
+    (c.get('tenantEnabledModules') ?? []).includes('growth');
+
+  const expenses = expensesRes.results.map((e) => ({
+    id: String(e.id),
+    period_month: String(e.period_month),
+    category: String(e.category),
+    name: String(e.name),
+    amount_cents: Number(e.amount_cents ?? 0),
+    recurring: Number(e.recurring ?? 1) === 1,
+    notes: String(e.notes ?? ''),
+    created_at: String(e.created_at),
+  }));
+
+  const totalFixedCents = expenses.reduce((s, e) => s + e.amount_cents, 0);
+  const deliveredOrdersMonth = Number(monthDeliveredRow?.delivered_orders ?? 0);
+  const contributionMonthCents = Number(
+    monthDeliveredRow?.contribution_cents ?? 0
+  );
+  const returnLossMonthCents = Number(monthReturnedRow?.return_loss_cents ?? 0);
+  const marketingSpendCents = growthActive
+    ? Math.round(Number(creativesSpendRow?.total_spend ?? 0) * 100)
+    : taxConfig.manual_ad_spend_cents;
+
+  const operatingProfitMonthCents =
+    contributionMonthCents - marketingSpendCents - returnLossMonthCents;
+  const companyNetProfitCents = operatingProfitMonthCents - totalFixedCents;
+
+  // Si aún no hay entregas este mes, usar la contribución promedio de los últimos 30 días para estimar el punto de equilibrio
+  const fallbackOrders = Number(fallback30dRow?.delivered_orders ?? 0);
+  const fallbackContrib = Number(fallback30dRow?.contribution_cents ?? 0);
+  const avgContributionPerOrderCents =
+    deliveredOrdersMonth > 0
+      ? Math.round(contributionMonthCents / deliveredOrdersMonth)
+      : fallbackOrders > 0
+        ? Math.round(fallbackContrib / fallbackOrders)
+        : 0;
+
+  const unitOperatingProfitCents =
+    deliveredOrdersMonth > 0
+      ? Math.round(operatingProfitMonthCents / deliveredOrdersMonth)
+      : avgContributionPerOrderCents;
+
+  const breakevenOrdersNeeded =
+    totalFixedCents > 0 && unitOperatingProfitCents > 0
+      ? Math.ceil(totalFixedCents / unitOperatingProfitCents)
+      : null;
+  const ordersRemainingForBreakeven =
+    breakevenOrdersNeeded != null
+      ? Math.max(0, breakevenOrdersNeeded - deliveredOrdersMonth)
+      : null;
+  const breakevenProgressPct =
+    totalFixedCents > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round((operatingProfitMonthCents / totalFixedCents) * 1000) / 10
+          )
+        )
+      : null;
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    period_month: periodMonth,
+    previous_month: previousMonth,
+    previous_month_recurring_count: Number(prevRecurringRow?.cnt ?? 0),
+    expenses,
+    summary: {
+      total_fixed_expenses_cents: totalFixedCents,
+      delivered_orders_month: deliveredOrdersMonth,
+      contribution_margin_month_cents: contributionMonthCents,
+      marketing_spend_cents: marketingSpendCents,
+      return_shipping_loss_cents: returnLossMonthCents,
+      operating_profit_month_cents: operatingProfitMonthCents,
+      company_net_profit_cents: companyNetProfitCents,
+      avg_contribution_per_order_cents: avgContributionPerOrderCents,
+      unit_operating_profit_cents: unitOperatingProfitCents,
+      breakeven_orders_needed: breakevenOrdersNeeded,
+      orders_remaining_for_breakeven: ordersRemainingForBreakeven,
+      breakeven_progress_pct: breakevenProgressPct,
+    },
+  });
+});
+
+profitabilityRoutes.post('/expenses', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => null);
+  const parsed = createExpenseSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Datos de gasto fijo inválidos.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const d = parsed.data;
+  const id = createId('exp');
+  await c.env.DB.prepare(
+    `INSERT INTO business_fixed_expenses (
+       id, tenant_id, period_month, category, name, amount_cents, recurring, notes, created_by_user_id
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      tenantId,
+      d.period_month,
+      d.category.trim(),
+      d.name.trim(),
+      d.amount_cents,
+      d.recurring ? 1 : 0,
+      d.notes.trim(),
+      user.userId
+    )
+    .run();
+
+  const created = await c.env.DB.prepare(
+    'SELECT * FROM business_fixed_expenses WHERE id = ?'
+  )
+    .bind(id)
+    .first<Record<string, unknown>>();
+
+  return c.json(
+    {
+      expense: created
+        ? {
+            id: String(created.id),
+            period_month: String(created.period_month),
+            category: String(created.category),
+            name: String(created.name),
+            amount_cents: Number(created.amount_cents ?? 0),
+            recurring: Number(created.recurring ?? 1) === 1,
+            notes: String(created.notes ?? ''),
+            created_at: String(created.created_at),
+          }
+        : null,
+    },
+    201
+  );
+});
+
+profitabilityRoutes.patch('/expenses/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchExpenseSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Datos de gasto fijo inválidos.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM business_fixed_expenses WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .first<Record<string, unknown>>();
+  if (!existing) {
+    return c.json({ error: 'Gasto fijo no encontrado.' }, 404);
+  }
+
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE business_fixed_expenses
+     SET period_month = ?, category = ?, name = ?, amount_cents = ?,
+         recurring = ?, notes = ?, updated_at = datetime('now')
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(
+      d.period_month ?? existing.period_month,
+      d.category !== undefined ? d.category.trim() : existing.category,
+      d.name !== undefined ? d.name.trim() : existing.name,
+      d.amount_cents ?? existing.amount_cents,
+      d.recurring !== undefined ? (d.recurring ? 1 : 0) : existing.recurring,
+      d.notes !== undefined ? d.notes.trim() : existing.notes,
+      id,
+      tenantId
+    )
+    .run();
+
+  return c.json({ ok: true, id });
+});
+
+profitabilityRoutes.delete('/expenses/:id', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const id = c.req.param('id');
+  const res = await c.env.DB.prepare(
+    'DELETE FROM business_fixed_expenses WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .run();
+  if ((res.meta.changes ?? 0) === 0) {
+    return c.json({ error: 'Gasto fijo no encontrado.' }, 404);
+  }
+  return c.json({ ok: true, id });
+});
+
+profitabilityRoutes.post(
+  '/expenses/duplicate-previous',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = duplicateExpensesSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message || 'Mes destino inválido.' },
+        400
+      );
+    }
+
+    const targetMonth = parsed.data.target_month;
+    const sourceMonth = getPreviousMonth(targetMonth);
+
+    const [prevRes, currentRes] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT category, name, amount_cents, notes
+         FROM business_fixed_expenses
+         WHERE tenant_id = ? AND period_month = ? AND recurring = 1`
+      )
+        .bind(tenantId, sourceMonth)
+        .all<{
+          category: string;
+          name: string;
+          amount_cents: number;
+          notes: string;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT category, name
+         FROM business_fixed_expenses
+         WHERE tenant_id = ? AND period_month = ?`
+      )
+        .bind(tenantId, targetMonth)
+        .all<{ category: string; name: string }>(),
+    ]);
+
+    const existingKeys = new Set(
+      currentRes.results.map(
+        (r) => `${r.category.trim().toLowerCase()}::${r.name.trim().toLowerCase()}`
+      )
+    );
+
+    const toInsert = prevRes.results.filter(
+      (r) =>
+        !existingKeys.has(
+          `${r.category.trim().toLowerCase()}::${r.name.trim().toLowerCase()}`
+        )
+    );
+
+    if (toInsert.length > 0) {
+      await c.env.DB.batch(
+        toInsert.map((r) =>
+          c.env.DB.prepare(
+            `INSERT INTO business_fixed_expenses (
+               id, tenant_id, period_month, category, name, amount_cents, recurring, notes, created_by_user_id
+             ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+          ).bind(
+            createId('exp'),
+            tenantId,
+            targetMonth,
+            r.category,
+            r.name,
+            r.amount_cents,
+            r.notes,
+            user.userId
+          )
+        )
+      );
+    }
+
+    return c.json({
+      ok: true,
+      source_month: sourceMonth,
+      target_month: targetMonth,
+      copied_count: toInsert.length,
+    });
+  }
+);

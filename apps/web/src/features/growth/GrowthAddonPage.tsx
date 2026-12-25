@@ -184,6 +184,36 @@ export const GrowthAddonPage: React.FC = () => {
     },
   });
 
+  const refreshRecsMutation = useMutation({
+    mutationFn: apiClient.refreshGrowthRecommendations,
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['growth-recommendations'] });
+      qc.invalidateQueries({ queryKey: ['growth-recommendations-count'] });
+      const totalDetected =
+        res.p1_cpa_alerts +
+        res.p2_return_alerts +
+        res.p3_stock_alerts +
+        res.p4_scale_alerts;
+      toast({
+        title:
+          res.generated_count > 0
+            ? `${res.generated_count} nueva(s) alerta(s) generadas con datos reales`
+            : totalDetected > 0
+              ? `Alertas actualizadas (${totalDetected} activas verificadas)`
+              : 'Análisis completado sin alertas críticas',
+        description: `P1 CPA: ${res.p1_cpa_alerts} · P2 Devoluciones: ${res.p2_return_alerts} · P3 Stock: ${res.p3_stock_alerts} · P4 Escala: ${res.p4_scale_alerts}`,
+        variant: res.generated_count > 0 ? 'success' : 'info',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo ejecutar el análisis',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
   const creativeMutation = useMutation({
     mutationFn: ({
       id,
@@ -871,10 +901,18 @@ export const GrowthAddonPage: React.FC = () => {
 
         {/* Cohortes LTA (paridad 07_mod4_ganancias_producto_lta.png) */}
         <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-100">
-              Valor Acumulado por Cliente — Cohortes LTA (30, 60, 90 y 180 días)
-            </h2>
+          <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-semibold text-slate-100">
+                Valor Acumulado por Cliente — Cohortes LTA (30, 60, 90 y 180 días)
+              </h2>
+              {overviewData?.cohorts_source === 'crm-live' && (
+                <StatusBadge
+                  label="Calculado desde ventas reales del CRM"
+                  variant="emerald"
+                />
+              )}
+            </div>
             <span className="text-[11px] text-slate-400">
               {cohorts.length} cohorte(s)
             </span>
@@ -980,7 +1018,26 @@ export const GrowthAddonPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 self-start">
+          <div className="flex items-center gap-2 flex-wrap self-start">
+            {canManage && (
+              <button
+                type="button"
+                disabled={refreshRecsMutation.isPending}
+                onClick={() => refreshRecsMutation.mutate()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    refreshRecsMutation.isPending ? 'animate-spin' : ''
+                  }`}
+                />
+                {refreshRecsMutation.isPending
+                  ? 'Analizando...'
+                  : 'Analizar con datos reales'}
+              </button>
+            )}
+
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
             {(
               [
                 { id: 'all', label: `Todas (${allRecs.length})` },
@@ -1006,6 +1063,7 @@ export const GrowthAddonPage: React.FC = () => {
                 {f.label}
               </button>
             ))}
+            </div>
           </div>
         </div>
 

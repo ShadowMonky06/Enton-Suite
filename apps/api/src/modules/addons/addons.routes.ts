@@ -19,6 +19,10 @@ import {
   verifyMetaPixelConnection,
 } from '../../lib/meta-growth';
 import {
+  computeRealCohortsLta,
+  syncProfitabilityRecommendations,
+} from '../../lib/profitability-insights';
+import {
   requireAddonOrExtension,
   requireAuth,
   requireOwnerOrAgency,
@@ -471,7 +475,7 @@ addonsRoutes.get(
     const tenantId = c.get('tenantId');
     const channel = c.req.query('channel') || 'ALL';
 
-    const [tenantRow, econRes, goalRow, cohortsRes, capiRow, recsCountRow] =
+    const [tenantRow, econRes, goalRow, cohortsRes, capiRow, recsCountRow, realCohorts] =
       await Promise.all([
         c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
           .bind(tenantId)
@@ -511,6 +515,7 @@ addonsRoutes.get(
         )
           .bind(tenantId)
           .first<{ cnt: number }>(),
+        computeRealCohortsLta(c.env.DB, tenantId, channel),
       ]);
 
     const computed = computeProductEconomicsSummary(econRes.results);
@@ -559,7 +564,7 @@ addonsRoutes.get(
       };
     }
 
-    const cohorts = cohortsRes.results.map((r) => {
+    const tableCohorts = cohortsRes.results.map((r) => {
       const avgCpa = Number(r.avg_cpa ?? 0);
       const lta90 = Number(r.lta_90d ?? 0);
       return {
@@ -578,8 +583,12 @@ addonsRoutes.get(
       };
     });
 
+    const useRealCohorts = realCohorts.length > 0;
+    const cohorts = useRealCohorts ? realCohorts : tableCohorts;
+
     return c.json({
       source: 'enton-suite-native',
+      cohorts_source: useRealCohorts ? 'crm-live' : 'table',
       currency: tenantRow?.currency ?? 'USD',
       channel,
       summary,
@@ -1662,6 +1671,20 @@ addonsRoutes.get(
     return c.json({
       source: 'enton-suite-native',
       recommendations: recs,
+    });
+  }
+);
+
+addonsRoutes.post(
+  '/growth/recommendations/refresh',
+  requireGrowthAccess('addon_growth_recommendations'),
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const summary = await syncProfitabilityRecommendations(c.env.DB, tenantId);
+    return c.json({
+      ok: true,
+      ...summary,
     });
   }
 );

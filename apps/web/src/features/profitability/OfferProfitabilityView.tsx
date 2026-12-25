@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowRight,
+  Building2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -33,6 +34,7 @@ const STATUS_META = {
 
 interface OfferProfitabilityViewProps {
   onOpenTaxModal: () => void;
+  onOpenExpensesModal?: () => void;
   onGoToOffers: () => void;
   onGoToProducts: () => void;
   onGoToFulfillment?: () => void;
@@ -40,6 +42,7 @@ interface OfferProfitabilityViewProps {
 
 export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
   onOpenTaxModal,
+  onOpenExpensesModal,
   onGoToOffers,
   onGoToProducts,
   onGoToFulfillment,
@@ -68,6 +71,7 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
     tax_config: tax,
     summary,
     fulfillment_summary: fulfill,
+    fixed_expenses_summary: fixedExp,
     by_offer: byOffer,
     ad_to_offers: adToOffers,
     growth_integration: growth,
@@ -244,6 +248,126 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
           icon={<TrendingUp className="h-4 w-4" />}
         />
       </div>
+
+      {/* Punto de Equilibrio y Utilidad Neta de Empresa (Gastos Fijos mensuales) */}
+      {fixedExp && (
+        fixedExp.total_fixed_expenses_cents > 0 ? (
+          <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Building2 className="h-4 w-4 text-indigo-400 shrink-0" />
+                <h2 className="text-xs font-semibold text-slate-100">
+                  Punto de Equilibrio y Utilidad de Empresa ({fixedExp.period_month})
+                </h2>
+                <StatusBadge
+                  label={
+                    fixedExp.orders_remaining_for_breakeven === 0 &&
+                    fixedExp.breakeven_orders_needed != null
+                      ? 'Punto de equilibrio superado'
+                      : fixedExp.breakeven_orders_needed != null
+                        ? `Faltan ${fixedExp.orders_remaining_for_breakeven} entregas`
+                        : 'En curso'
+                  }
+                  variant={
+                    fixedExp.orders_remaining_for_breakeven === 0 &&
+                    fixedExp.breakeven_orders_needed != null
+                      ? 'emerald'
+                      : 'amber'
+                  }
+                />
+              </div>
+
+              {onOpenExpensesModal && (
+                <button
+                  type="button"
+                  onClick={onOpenExpensesModal}
+                  className="text-xs text-indigo-400 hover:underline font-semibold self-start sm:self-auto"
+                >
+                  Editar gastos fijos ({fixedExp.expenses_count}) →
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs tabular-nums">
+              <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800">
+                <span className="text-[11px] text-slate-400">
+                  Gastos Fijos ({fixedExp.period_month})
+                </span>
+                <p className="text-sm font-bold text-amber-300 mt-0.5">
+                  {formatMoneyFromCents(
+                    fixedExp.total_fixed_expenses_cents,
+                    currency
+                  )}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800">
+                <span className="text-[11px] text-slate-400">
+                  Meta Punto de Equilibrio
+                </span>
+                <p className="text-sm font-bold text-slate-100 mt-0.5">
+                  {fixedExp.breakeven_orders_needed != null
+                    ? `${fixedExp.delivered_orders_count} / ${fixedExp.breakeven_orders_needed} ventas entregadas`
+                    : `${fixedExp.delivered_orders_count} ventas entregadas`}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800">
+                <span className="text-[11px] text-slate-400">
+                  Utilidad Neta de Empresa (después de fijos)
+                </span>
+                <p
+                  className={`text-sm font-bold mt-0.5 ${
+                    fixedExp.company_net_profit_cents >= 0
+                      ? 'text-emerald-400'
+                      : 'text-rose-400'
+                  }`}
+                >
+                  {formatMoneyFromCents(
+                    fixedExp.company_net_profit_cents,
+                    currency
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                <span>Cobertura de gastos fijos del periodo</span>
+                <strong className="text-slate-200">
+                  {fixedExp.breakeven_progress_pct ?? 0}%
+                </strong>
+              </div>
+              <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    (fixedExp.breakeven_progress_pct ?? 0) >= 100
+                      ? 'bg-emerald-500'
+                      : 'bg-indigo-500'
+                  }`}
+                  style={{
+                    width: `${Math.max(fixedExp.breakeven_progress_pct ?? 0, 2)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </section>
+        ) : (
+          onOpenExpensesModal && (
+            <div className="px-4 py-2.5 rounded-xl bg-slate-900/70 border border-dashed border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-400 flex items-center gap-2">
+                <Building2 className="h-3.5 w-3.5 text-indigo-400" />
+                ¿Quieres ver tu <strong className="text-slate-200">Punto de Equilibrio</strong> y Utilidad Neta real de empresa? Carga tus gastos fijos de {fixedExp.period_month} una vez al mes.
+              </span>
+              <button
+                type="button"
+                onClick={onOpenExpensesModal}
+                className="text-indigo-400 hover:underline font-semibold"
+              >
+                Cargar gastos fijos →
+              </button>
+            </div>
+          )
+        )
+      )}
 
       {/* Cinta resumida de Entregas / Devoluciones cuando hay pedidos en tránsito o devueltos */}
       {fulfill &&

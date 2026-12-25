@@ -12,6 +12,7 @@ import {
   Download,
   Flame,
   MessageSquareWarning,
+  Package,
   Printer,
   Target,
   TrendingUp,
@@ -399,6 +400,166 @@ export const ReportsPage: React.FC = () => {
                   sublabel={`${dailyData.kpis.tasks_overdue_count} vencidas`}
                 />
               </div>
+
+              {/* Rentabilidad Operativa del Día + Alertas de Stock por Variante */}
+              {dailyData.profitability_today?.enabled && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {dailyData.profitability_today.can_see_financials && (
+                    <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+                          <TrendingUp className="h-4 w-4 text-emerald-400" />
+                          Rentabilidad Operativa del Día ({dailyData.date})
+                        </h2>
+                        <Link
+                          to="/profitability"
+                          className="text-xs text-indigo-400 hover:underline font-medium"
+                        >
+                          Ver módulo →
+                        </Link>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs tabular-nums">
+                        <div className="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+                          <p className="text-[10px] text-slate-400">
+                            Utilidad Operativa
+                          </p>
+                          <p
+                            className={`text-sm font-bold mt-0.5 ${
+                              (dailyData.profitability_today
+                                .net_operating_profit_cents ?? 0) >= 0
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
+                            }`}
+                          >
+                            {formatMoneyFromCents(
+                              dailyData.profitability_today
+                                .net_operating_profit_cents ?? 0,
+                              dailyData.currency
+                            )}
+                          </p>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+                          <p className="text-[10px] text-slate-400">
+                            Entreg. / Devueltos
+                          </p>
+                          <p className="text-sm font-bold text-slate-100 mt-0.5">
+                            {dailyData.profitability_today.delivered_count} /{' '}
+                            <span
+                              className={
+                                dailyData.profitability_today.returned_count > 0
+                                  ? 'text-rose-400'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              {dailyData.profitability_today.returned_count}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+                          <p className="text-[10px] text-slate-400">
+                            Costo SKU (COGS)
+                          </p>
+                          <p className="text-sm font-semibold text-slate-200 mt-0.5">
+                            {formatMoneyFromCents(
+                              dailyData.profitability_today.cogs_net_cents ?? 0,
+                              dailyData.currency
+                            )}
+                          </p>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+                          <p className="text-[10px] text-slate-400">
+                            IGV Neto SUNAT
+                          </p>
+                          <p className="text-sm font-semibold text-amber-300 mt-0.5">
+                            {formatMoneyFromCents(
+                              dailyData.profitability_today
+                                .igv_net_payable_cents ?? 0,
+                              dailyData.currency
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      {(dailyData.profitability_today
+                        .return_shipping_loss_cents ?? 0) > 0 && (
+                        <p className="text-[11px] text-rose-300 tabular-nums">
+                          Incluye{' '}
+                          <strong>
+                            {formatMoneyFromCents(
+                              dailyData.profitability_today
+                                .return_shipping_loss_cents ?? 0,
+                              dailyData.currency
+                            )}
+                          </strong>{' '}
+                          en flete perdido por devoluciones del día.
+                        </p>
+                      )}
+                    </section>
+                  )}
+
+                  <section
+                    className={`rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3 ${
+                      dailyData.profitability_today.can_see_financials
+                        ? ''
+                        : 'lg:col-span-2'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+                        <Package className="h-4 w-4 text-amber-400" />
+                        Alertas de Stock Bajo por Variante (
+                        {dailyData.profitability_today.low_stock_variants.length})
+                      </h2>
+                      <Link
+                        to="/profitability/products"
+                        className="text-xs text-indigo-400 hover:underline font-medium"
+                      >
+                        Reponer stock →
+                      </Link>
+                    </div>
+
+                    {dailyData.profitability_today.low_stock_variants.length ===
+                    0 ? (
+                      <p className="text-xs text-emerald-400/90 py-2">
+                        Todas las variantes con inventario controlado están sobre su mínimo.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dailyData.profitability_today.low_stock_variants.map(
+                          (v) => (
+                            <div
+                              key={v.id}
+                              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/75 border border-slate-800 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono text-[11px] text-indigo-300 mr-1.5">
+                                  {v.sku}
+                                </span>
+                                <span className="text-slate-200 font-medium">
+                                  {v.product_name} · {v.variant_label}
+                                </span>
+                              </div>
+                              <span
+                                className={`shrink-0 font-bold tabular-nums ${
+                                  v.stock_qty <= 0
+                                    ? 'text-rose-400'
+                                    : 'text-amber-300'
+                                }`}
+                              >
+                                {v.stock_qty} disp.{' '}
+                                <span className="text-[10px] font-normal text-slate-500">
+                                  (mín. {v.low_stock_threshold})
+                                </span>
+                              </span>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
 
               {/* Desglose diario por asesor */}
               <div className="rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Building2,
   Package,
   PieChart,
   Receipt,
@@ -14,6 +15,7 @@ import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import { getTenantEnabledModules } from '../../lib/modules';
 import { ProfitabilityTaxConfig } from '../../types/api';
+import { FixedExpensesModal } from './FixedExpensesModal';
 import { FulfillmentQueueView } from './FulfillmentQueueView';
 import { OfferProfitabilityView } from './OfferProfitabilityView';
 import { OffersBuilderView } from './OffersBuilderView';
@@ -53,6 +55,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
 
   const [embeddedTab, setEmbeddedTab] = useState<ProfitabilityTab>('overview');
   const [taxModalOpen, setTaxModalOpen] = useState(false);
+  const [expensesModalOpen, setExpensesModalOpen] = useState(false);
 
   const activeTab: ProfitabilityTab = embeddedInGrowth
     ? embeddedTab
@@ -122,15 +125,25 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
 
         <div className="flex items-center gap-2 flex-wrap">
           {canManage && (
-            <button
-              type="button"
-              onClick={() => setTaxModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs font-medium text-slate-200 transition-colors"
-            >
-              <Receipt className="h-3.5 w-3.5 text-amber-400" />
-              Régimen e IGV
-              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setExpensesModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs font-medium text-slate-200 transition-colors"
+              >
+                <Building2 className="h-3.5 w-3.5 text-indigo-400" />
+                Gastos Fijos
+              </button>
+              <button
+                type="button"
+                onClick={() => setTaxModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs font-medium text-slate-200 transition-colors"
+              >
+                <Receipt className="h-3.5 w-3.5 text-amber-400" />
+                Régimen e IGV
+                <Settings2 className="h-3.5 w-3.5 text-slate-500" />
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -208,6 +221,9 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
       ) : (
         <OfferProfitabilityView
           onOpenTaxModal={() => setTaxModalOpen(true)}
+          onOpenExpensesModal={
+            canManage ? () => setExpensesModalOpen(true) : undefined
+          }
           onGoToOffers={() => switchTab('offers')}
           onGoToProducts={() => switchTab('products')}
           onGoToFulfillment={() => switchTab('fulfillment')}
@@ -220,6 +236,12 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
         config={taxConfig}
         currency={currency}
         growthActive={growthActive}
+      />
+
+      <FixedExpensesModal
+        open={expensesModalOpen}
+        onClose={() => setExpensesModalOpen(false)}
+        currency={currency}
       />
     </div>
   );

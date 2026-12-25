@@ -154,6 +154,17 @@ reportsRoutes.get('/daily', async (c) => {
   const repFilterConv = repRestricted ? ' AND assigned_to_user_id = ?' : '';
   const repParam = repRestricted ? [user.userId] : [];
 
+  const enabledMods = c.get('tenantEnabledModules') ?? [];
+  const activeAddons = c.get('tenantActiveAddons') ?? [];
+  const activeExts = c.get('tenantActiveExtensions') ?? [];
+  const profitabilityEnabled =
+    user.role === 'AGENCY_ADMIN' ||
+    enabledMods.includes('profitability') ||
+    activeAddons.includes('addon_profitability') ||
+    activeExts.includes('ext_entongrowth');
+  const canSeeProfit =
+    user.role === 'AGENCY_ADMIN' || user.role === 'CLIENT_OWNER';
+
   const [
     tenantRow,
     leadsBySourceRes,
@@ -173,6 +184,9 @@ reportsRoutes.get('/daily', async (c) => {
     repDealsWonRes,
     repPaymentsRes,
     wonDealsListRes,
+    profitDeliveredRow,
+    profitReturnedRow,
+    lowStockVariantsRes,
   ] = await Promise.all([
     c.env.DB.prepare(
       'SELECT id, name, currency, logo_url, brand_primary, brand_secondary FROM tenants WHERE id = ?'
@@ -371,6 +385,77 @@ reportsRoutes.get('/daily', async (c) => {
     )
       .bind(tenantId, targetDate, ...repParam)
       .all(),
+    profitabilityEnabled
+      ? c.env.DB.prepare(
+          `SELECT COUNT(*) AS delivered_count,
+                  COALESCE(SUM(dos.gross_revenue_cents), 0) AS gross_revenue_cents,
+                  COALESCE(SUM(dos.net_revenue_cents), 0) AS net_revenue_cents,
+                  COALESCE(SUM(dos.igv_net_payable_cents), 0) AS igv_net_payable_cents,
+                  COALESCE(SUM(dos.cogs_net_cents), 0) AS cogs_net_cents,
+                  COALESCE(SUM(dos.shipping_cents), 0) AS shipping_cents,
+                  COALESCE(SUM(dos.commission_cents), 0) AS commission_cents,
+                  COALESCE(SUM(dos.contribution_margin_cents), 0) AS contribution_margin_cents
+           FROM deal_offer_sales dos
+           JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+           WHERE dos.tenant_id = ?
+             AND d.deleted_at IS NULL
+             AND d.status = 'won'
+             AND dos.fulfillment_status = 'delivered'
+             AND substr(COALESCE(dos.delivered_at, dos.sold_at), 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
+        )
+          .bind(tenantId, targetDate, ...repParam)
+          .first<{
+            delivered_count: number;
+            gross_revenue_cents: number;
+            net_revenue_cents: number;
+            igv_net_payable_cents: number;
+            cogs_net_cents: number;
+            shipping_cents: number;
+            commission_cents: number;
+            contribution_margin_cents: number;
+          }>()
+      : Promise.resolve(null),
+    profitabilityEnabled
+      ? c.env.DB.prepare(
+          `SELECT COUNT(*) AS returned_count,
+                  COALESCE(SUM(dos.return_shipping_loss_cents), 0) AS return_shipping_loss_cents
+           FROM deal_offer_sales dos
+           JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+           WHERE dos.tenant_id = ?
+             AND d.deleted_at IS NULL
+             AND dos.fulfillment_status = 'returned'
+             AND substr(COALESCE(dos.returned_at, dos.sold_at), 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
+        )
+          .bind(tenantId, targetDate, ...repParam)
+          .first<{
+            returned_count: number;
+            return_shipping_loss_cents: number;
+          }>()
+      : Promise.resolve(null),
+    profitabilityEnabled
+      ? c.env.DB.prepare(
+          `SELECT pv.id, pv.sku, pv.variant_label, pv.stock_qty, pv.low_stock_threshold,
+                  p.name AS product_name
+           FROM product_variants pv
+           JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+           WHERE pv.tenant_id = ?
+             AND p.active = 1
+             AND pv.active = 1
+             AND p.track_inventory = 1
+             AND pv.stock_qty <= pv.low_stock_threshold
+           ORDER BY pv.stock_qty ASC, pv.sku ASC
+           LIMIT 5`
+        )
+          .bind(tenantId)
+          .all<{
+            id: string;
+            sku: string;
+            variant_label: string;
+            stock_qty: number;
+            low_stock_threshold: number;
+            product_name: string;
+          }>()
+      : Promise.resolve({ results: [] }),
   ]);
 
   const leadsMap = new Map(repLeadsRes.results.map((r) => [r.user_id, Number(r.count)]));
@@ -434,6 +519,73 @@ reportsRoutes.get('/daily', async (c) => {
     `• Tareas completadas hoy: *${Number(tasksRow?.tasks_completed_today ?? 0)}* (Vencidas acumuladas: ${Number(tasksRow?.tasks_overdue_count ?? 0)})`,
   ];
 
+  const profDeliveredCount = Number(profitDeliveredRow?.delivered_count ?? 0);
+  const profReturnedCount = Number(profitReturnedRow?.returned_count ?? 0);
+  const profGrossCents = Number(profitDeliveredRow?.gross_revenue_cents ?? 0);
+  const profNetRevCents = Number(profitDeliveredRow?.net_revenue_cents ?? 0);
+  const profIgvNetCents = Number(profitDeliveredRow?.igv_net_payable_cents ?? 0);
+  const profCogsNetCents = Number(profitDeliveredRow?.cogs_net_cents ?? 0);
+  const profShippingCents = Number(profitDeliveredRow?.shipping_cents ?? 0);
+  const profCommissionCents = Number(profitDeliveredRow?.commission_cents ?? 0);
+  const profContribCents = Number(
+    profitDeliveredRow?.contribution_margin_cents ?? 0
+  );
+  const profReturnLossCents = Number(
+    profitReturnedRow?.return_shipping_loss_cents ?? 0
+  );
+  const profNetOperatingCents = profContribCents - profReturnLossCents;
+  const lowStockVariants = (lowStockVariantsRes.results ?? []).map((v) => ({
+    id: v.id,
+    sku: v.sku,
+    product_name: v.product_name,
+    variant_label: v.variant_label,
+    stock_qty: Number(v.stock_qty ?? 0),
+    low_stock_threshold: Number(v.low_stock_threshold ?? 5),
+  }));
+
+  const profitabilityToday = profitabilityEnabled
+    ? {
+        enabled: true,
+        can_see_financials: canSeeProfit,
+        delivered_count: profDeliveredCount,
+        returned_count: profReturnedCount,
+        gross_revenue_cents: canSeeProfit ? profGrossCents : null,
+        net_revenue_cents: canSeeProfit ? profNetRevCents : null,
+        igv_net_payable_cents: canSeeProfit ? profIgvNetCents : null,
+        cogs_net_cents: canSeeProfit ? profCogsNetCents : null,
+        shipping_cents: canSeeProfit ? profShippingCents : null,
+        commission_cents: canSeeProfit ? profCommissionCents : null,
+        return_shipping_loss_cents: canSeeProfit ? profReturnLossCents : null,
+        contribution_margin_cents: canSeeProfit ? profContribCents : null,
+        net_operating_profit_cents: canSeeProfit ? profNetOperatingCents : null,
+        low_stock_variants: lowStockVariants,
+      }
+    : null;
+
+  if (
+    profitabilityEnabled &&
+    canSeeProfit &&
+    (profDeliveredCount > 0 || profReturnedCount > 0)
+  ) {
+    summaryLines.push(
+      '',
+      '💰 *Rentabilidad operativa del día:*',
+      `• Pedidos entregados: *${profDeliveredCount}* · Devueltos: *${profReturnedCount}*`,
+      `• Utilidad operativa neta (post-IGV y costos): *${formatMoneyPlain(profNetOperatingCents, currency)}* (IGV neto: ${formatMoneyPlain(profIgvNetCents, currency)} · Costo SKU: ${formatMoneyPlain(profCogsNetCents, currency)}${profReturnLossCents > 0 ? ` · Flete perdido: ${formatMoneyPlain(profReturnLossCents, currency)}` : ''})`
+    );
+  }
+
+  if (profitabilityEnabled && lowStockVariants.length > 0) {
+    summaryLines.push(
+      '',
+      '⚠️ *Variantes con stock bajo:*',
+      ...lowStockVariants.map(
+        (v) =>
+          `- ${v.product_name} · ${v.variant_label} (${v.sku}): *${v.stock_qty} disp.* (mín. ${v.low_stock_threshold})`
+      )
+    );
+  }
+
   if (byRep.length > 0) {
     summaryLines.push('', '👥 *Resumen por asesor:*');
     for (const r of byRep) {
@@ -471,6 +623,7 @@ reportsRoutes.get('/daily', async (c) => {
       payments_collected_count: Number(paymentsRow?.count ?? 0),
       payments_collected_cents: collectedCents,
     },
+    profitability_today: profitabilityToday,
     leads_by_source: leadsBySourceRes.results,
     lost_reasons_today: lostReasonsTodayRes.results,
     won_deals_today: wonDealsListRes.results,

@@ -823,6 +823,7 @@ export interface GrowthMetaAdsSyncResponse {
 
 export interface GrowthOverviewResponse {
   source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  cohorts_source?: 'crm-live' | 'table';
   currency?: string;
   channel: string;
   summary: {
@@ -1021,6 +1022,30 @@ export interface Appointment {
   notes: string;
 }
 
+export interface DailyReportProfitability {
+  enabled: boolean;
+  can_see_financials: boolean;
+  delivered_count: number;
+  returned_count: number;
+  gross_revenue_cents: number | null;
+  net_revenue_cents: number | null;
+  igv_net_payable_cents: number | null;
+  cogs_net_cents: number | null;
+  shipping_cents: number | null;
+  commission_cents: number | null;
+  return_shipping_loss_cents: number | null;
+  contribution_margin_cents: number | null;
+  net_operating_profit_cents: number | null;
+  low_stock_variants: Array<{
+    id: string;
+    sku: string;
+    product_name: string;
+    variant_label: string;
+    stock_qty: number;
+    low_stock_threshold: number;
+  }>;
+}
+
 export interface DailyReportResponse {
   date: string;
   currency: string;
@@ -1049,6 +1074,7 @@ export interface DailyReportResponse {
     payments_collected_count: number;
     payments_collected_cents: number;
   };
+  profitability_today?: DailyReportProfitability | null;
   leads_by_source: Array<{ source: string; count: number }>;
   lost_reasons_today: Array<{ reason: string; count: number; lost_cents: number }>;
   won_deals_today: Array<{
@@ -1542,6 +1568,18 @@ export interface ProfitabilityOverviewResponse {
     return_shipping_loss_cents: number;
     delivery_rate_pct: number | null;
   };
+  fixed_expenses_summary?: {
+    period_month: string;
+    expenses_count: number;
+    total_fixed_expenses_cents: number;
+    company_net_profit_cents: number;
+    avg_contribution_per_order_cents: number;
+    unit_operating_profit_cents: number;
+    delivered_orders_count: number;
+    breakeven_orders_needed: number | null;
+    orders_remaining_for_breakeven: number | null;
+    breakeven_progress_pct: number | null;
+  };
   by_offer: ProfitabilityOfferRow[];
   ad_to_offers: AdToOfferRow[];
   recent_sales: Array<{
@@ -1590,6 +1628,8 @@ export interface FulfillmentItem {
   quantity_packs: number;
   total_units: number;
   gross_revenue_cents: number;
+  paid_cents?: number;
+  balance_due_cents?: number;
   shipping_cents: number;
   actual_shipping_cents: number | null;
   return_shipping_loss_cents: number;
@@ -1620,7 +1660,42 @@ export interface FulfillmentQueueResponse {
     returned: number;
     return_shipping_loss_cents: number;
     in_transit_revenue_cents: number;
+    delivered_unpaid_count?: number;
+    delivered_unpaid_cents?: number;
     delivery_rate_pct: number | null;
   };
   items: FulfillmentItem[];
+}
+
+export interface FixedExpense {
+  id: string;
+  period_month: string;
+  category: string;
+  name: string;
+  amount_cents: number;
+  recurring: boolean;
+  notes: string;
+  created_at: string;
+}
+
+export interface FixedExpensesResponse {
+  currency: string;
+  period_month: string;
+  previous_month: string;
+  previous_month_recurring_count: number;
+  expenses: FixedExpense[];
+  summary: {
+    total_fixed_expenses_cents: number;
+    delivered_orders_month: number;
+    contribution_margin_month_cents: number;
+    marketing_spend_cents: number;
+    return_shipping_loss_cents: number;
+    operating_profit_month_cents: number;
+    company_net_profit_cents: number;
+    avg_contribution_per_order_cents: number;
+    unit_operating_profit_cents: number;
+    breakeven_orders_needed: number | null;
+    orders_remaining_for_breakeven: number | null;
+    breakeven_progress_pct: number | null;
+  };
 }

@@ -8,6 +8,7 @@ import { decryptSecret, resolveSecretKeyMaterial } from './crypto';
 import { createId } from './ids';
 import { apiLogger } from './logger';
 import { META_GRAPH_BASE } from './meta-constants';
+import { syncProfitabilityRecommendations } from './profitability-insights';
 
 export const META_GROWTH_GRAPH_BASE = META_GRAPH_BASE;
 
@@ -683,6 +684,15 @@ export async function syncTenantMetaAds(params: {
 
   if (stmts.length > 0) {
     await db.batch(stmts);
+  }
+
+  // Cruzar inmediatamente con ventas reales de Rentabilidad (IGV, COGS, devoluciones, stock) para generar alertas P1–P4
+  const profitInsights = await syncProfitabilityRecommendations(
+    db,
+    tenantId
+  ).catch(() => null);
+  if (profitInsights) {
+    recsGenerated += profitInsights.generated_count;
   }
 
   apiLogger.info('GROWTH', 'META_ADS_SYNCED', {
