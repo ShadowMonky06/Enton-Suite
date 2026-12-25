@@ -22,6 +22,8 @@ export type NichePreset =
   | 'retail'
   | 'custom';
 
+export type CapiPurchaseTrigger = 'on_won' | 'on_delivered';
+
 export interface TaxConfig {
   tax_regime: TaxRegime;
   igv_rate_pct: number;
@@ -31,6 +33,8 @@ export interface TaxConfig {
   require_offer_on_won: boolean;
   niche_preset: NichePreset;
   manual_ad_spend_cents: number;
+  auto_deliver_on_won: boolean;
+  capi_purchase_trigger: CapiPurchaseTrigger;
 }
 
 export interface OfferTierRule {
@@ -222,12 +226,14 @@ export async function loadTenantTaxConfig(
   const row = await db
     .prepare(
       `SELECT tax_regime, igv_rate_pct, prices_include_igv, costs_include_igv,
-              tax_configured, require_offer_on_won, niche_preset, manual_ad_spend_cents
+              tax_configured, require_offer_on_won, niche_preset, manual_ad_spend_cents,
+              auto_deliver_on_won, capi_purchase_trigger
        FROM tenant_settings WHERE tenant_id = ?`
     )
     .bind(tenantId)
     .first<Record<string, unknown>>();
 
+  const rawTrigger = String(row?.capi_purchase_trigger ?? 'on_won');
   return {
     tax_regime: normalizeTaxRegime(row?.tax_regime as string | undefined),
     igv_rate_pct: Number(row?.igv_rate_pct ?? 18),
@@ -237,5 +243,8 @@ export async function loadTenantTaxConfig(
     require_offer_on_won: Number(row?.require_offer_on_won ?? 1) === 1,
     niche_preset: normalizeNichePreset(row?.niche_preset as string | undefined),
     manual_ad_spend_cents: Number(row?.manual_ad_spend_cents ?? 0),
+    auto_deliver_on_won: Number(row?.auto_deliver_on_won ?? 1) === 1,
+    capi_purchase_trigger:
+      rawTrigger === 'on_delivered' ? 'on_delivered' : 'on_won',
   };
 }

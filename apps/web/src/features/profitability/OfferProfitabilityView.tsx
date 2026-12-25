@@ -35,12 +35,14 @@ interface OfferProfitabilityViewProps {
   onOpenTaxModal: () => void;
   onGoToOffers: () => void;
   onGoToProducts: () => void;
+  onGoToFulfillment?: () => void;
 }
 
 export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
   onOpenTaxModal,
   onGoToOffers,
   onGoToProducts,
+  onGoToFulfillment,
 }) => {
   const [range, setRange] = useState<'today' | '7d' | 'this_month' | '30d' | 'all'>(
     '30d'
@@ -65,6 +67,7 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
     currency,
     tax_config: tax,
     summary,
+    fulfillment_summary: fulfill,
     by_offer: byOffer,
     ad_to_offers: adToOffers,
     growth_integration: growth,
@@ -241,6 +244,66 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
           icon={<TrendingUp className="h-4 w-4" />}
         />
       </div>
+
+      {/* Cinta resumida de Entregas / Devoluciones cuando hay pedidos en tránsito o devueltos */}
+      {fulfill &&
+        (fulfill.pending_count > 0 ||
+          fulfill.shipped_count > 0 ||
+          fulfill.returned_count > 0) && (
+          <div className="px-4 py-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-4 tabular-nums text-slate-300">
+              {fulfill.delivery_rate_pct != null && (
+                <span>
+                  Tasa de entrega:{' '}
+                  <strong
+                    className={
+                      fulfill.delivery_rate_pct >= 80
+                        ? 'text-emerald-400'
+                        : 'text-amber-300'
+                    }
+                  >
+                    {fulfill.delivery_rate_pct}%
+                  </strong>
+                </span>
+              )}
+              {(fulfill.pending_count > 0 || fulfill.shipped_count > 0) && (
+                <span>
+                  En tránsito:{' '}
+                  <strong className="text-sky-300">
+                    {fulfill.pending_count + fulfill.shipped_count} pedido(s) (
+                    {formatMoneyFromCents(
+                      fulfill.in_transit_revenue_cents,
+                      currency
+                    )}
+                    )
+                  </strong>
+                </span>
+              )}
+              {fulfill.returned_count > 0 && (
+                <span>
+                  Devueltos:{' '}
+                  <strong className="text-rose-400">
+                    {fulfill.returned_count} · flete perdido{' '}
+                    {formatMoneyFromCents(
+                      fulfill.return_shipping_loss_cents,
+                      currency
+                    )}
+                  </strong>
+                </span>
+              )}
+            </div>
+            {onGoToFulfillment && (
+              <button
+                type="button"
+                onClick={onGoToFulfillment}
+                className="text-indigo-400 hover:underline font-semibold inline-flex items-center gap-1"
+              >
+                Gestionar entregas
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
 
       {/* Tabla Principal: Rentabilidad por Oferta */}
       <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 overflow-hidden">
@@ -605,7 +668,8 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
                   <th className="px-4 py-3">Anuncio (ctwa_ad_id)</th>
                   <th className="px-3 py-3 text-right">Gasto</th>
                   <th className="px-3 py-3 text-right">Leads / CPL</th>
-                  <th className="px-3 py-3 text-right">Ventas / CPA Real</th>
+                  <th className="px-3 py-3 text-right">Entregados / CPA</th>
+                  <th className="px-3 py-3 text-right">% Entrega</th>
                   <th className="px-3 py-3">Ofertas vendidas de verdad</th>
                   <th className="px-4 py-3 text-right">Utilidad Neta</th>
                 </tr>
@@ -634,7 +698,7 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums text-slate-200">
                       <span className="font-semibold">
-                        {ad.won_deals_count} venta(s)
+                        {ad.won_deals_count} entreg.
                       </span>
                       <span className="block text-[10px] text-indigo-300">
                         CPA:{' '}
@@ -642,6 +706,30 @@ export const OfferProfitabilityView: React.FC<OfferProfitabilityViewProps> = ({
                           ? formatMoneyFromCents(ad.cpa_cents, currency)
                           : '—'}
                       </span>
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums">
+                      {ad.delivery_rate_pct != null ? (
+                        <>
+                          <span
+                            className={`font-semibold ${
+                              ad.delivery_rate_pct >= 80
+                                ? 'text-emerald-400'
+                                : ad.delivery_rate_pct >= 65
+                                  ? 'text-amber-300'
+                                  : 'text-rose-400'
+                            }`}
+                          >
+                            {ad.delivery_rate_pct}%
+                          </span>
+                          {(ad.returned_deals_count ?? 0) > 0 && (
+                            <span className="block text-[10px] text-rose-400">
+                              {ad.returned_deals_count} dev.
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
                     </td>
                     <td className="px-3 py-3">
                       {ad.offers_sold.length === 0 ? (

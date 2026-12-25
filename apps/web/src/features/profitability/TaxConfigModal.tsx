@@ -45,6 +45,12 @@ export const TaxConfigModal: React.FC<TaxConfigModalProps> = ({
   const [requireOfferOnWon, setRequireOfferOnWon] = useState(
     config.require_offer_on_won
   );
+  const [autoDeliverOnWon, setAutoDeliverOnWon] = useState(
+    config.auto_deliver_on_won ?? true
+  );
+  const [capiTrigger, setCapiTrigger] = useState<'on_won' | 'on_delivered'>(
+    config.capi_purchase_trigger ?? 'on_won'
+  );
   const [nichePreset, setNichePreset] = useState<NichePreset>(
     config.niche_preset
   );
@@ -61,6 +67,8 @@ export const TaxConfigModal: React.FC<TaxConfigModalProps> = ({
     setPricesIncludeIgv(config.prices_include_igv);
     setCostsIncludeIgv(config.costs_include_igv);
     setRequireOfferOnWon(config.require_offer_on_won);
+    setAutoDeliverOnWon(config.auto_deliver_on_won ?? true);
+    setCapiTrigger(config.capi_purchase_trigger ?? 'on_won');
     setNichePreset(config.niche_preset);
     setManualSpend(
       config.manual_ad_spend_cents > 0
@@ -102,6 +110,8 @@ export const TaxConfigModal: React.FC<TaxConfigModalProps> = ({
         prices_include_igv: pricesIncludeIgv,
         costs_include_igv: costsIncludeIgv,
         require_offer_on_won: requireOfferOnWon,
+        auto_deliver_on_won: autoDeliverOnWon,
+        capi_purchase_trigger: autoDeliverOnWon ? 'on_won' : capiTrigger,
         niche_preset: nichePreset,
         manual_ad_spend_cents: growthActive
           ? undefined
@@ -112,6 +122,7 @@ export const TaxConfigModal: React.FC<TaxConfigModalProps> = ({
       qc.invalidateQueries({ queryKey: ['profitability-offers'] });
       qc.invalidateQueries({ queryKey: ['profitability-products'] });
       qc.invalidateQueries({ queryKey: ['profitability-config'] });
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
       qc.invalidateQueries({ queryKey: ['workspace-config'] });
       toast({
         title: 'Configuración fiscal y de rentabilidad guardada',
@@ -328,6 +339,64 @@ export const TaxConfigModal: React.FC<TaxConfigModalProps> = ({
               </span>
             </label>
           </div>
+        </div>
+
+        {/* 4. Flujo de Entregas (Contraentrega / Envíos) y Disparo de Meta CAPI Purchase */}
+        <div className="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoDeliverOnWon}
+              onChange={(e) => setAutoDeliverOnWon(e.target.checked)}
+              className="mt-0.5 rounded border-slate-700 bg-slate-900 text-indigo-500"
+            />
+            <span className="text-xs text-slate-200 leading-snug">
+              <strong>Marcar como Entregado automáticamente al pasar a Ganado</strong>
+              <span className="block text-[11px] text-slate-400 mt-0.5">
+                Déjalo activo para servicios, digitales o pago 100% adelantado. Desactívalo si manejas envíos físicos / contraentrega para confirmar entrega o devolución en 1 clic.
+              </span>
+            </span>
+          </label>
+
+          {!autoDeliverOnWon && (
+            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+              <span className="block text-[11px] font-semibold text-emerald-300">
+                Momento de envío del evento Meta CAPI «Purchase»
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(
+                  [
+                    {
+                      id: 'on_delivered',
+                      label: 'Solo al confirmar Entregado (recomendado COD)',
+                      desc: 'Evita entrenar el algoritmo de Meta con pedidos que luego rechazan la contraentrega.',
+                    },
+                    {
+                      id: 'on_won',
+                      label: 'Inmediatamente al cerrar Ganado',
+                      desc: 'Envía el Purchase en cuanto el asesor cierra el pedido en el chat o embudo.',
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCapiTrigger(opt.id)}
+                    className={`p-2.5 rounded-lg border text-left transition-colors ${
+                      capiTrigger === opt.id
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-slate-100'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <p className="text-[11px] font-semibold">{opt.label}</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                      {opt.desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Gasto manual opcional solo cuando EntonGrowth NO está activo */}

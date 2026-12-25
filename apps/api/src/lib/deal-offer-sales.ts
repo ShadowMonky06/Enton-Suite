@@ -474,6 +474,12 @@ export async function prepareWonSaleStatements(params: {
       .join(', ');
     summaryLines.push(`${line.quantity_packs}× ${offer.name}: ${variantSummary}`);
 
+    const initialFulfillmentStatus = taxConfig.auto_deliver_on_won
+      ? 'delivered'
+      : 'pending';
+    const initialDeliveredAt =
+      initialFulfillmentStatus === 'delivered' ? soldAt : null;
+
     statements.push(
       db
         .prepare(
@@ -486,9 +492,9 @@ export async function prepareWonSaleStatements(params: {
              cogs_gross_cents, cogs_net_cents,
              shipping_cents, commission_cents, contribution_margin_cents,
              tax_regime_snapshot, igv_rate_snapshot, costs_include_igv_snapshot,
-             fulfillment_status, stock_deducted,
+             fulfillment_status, delivered_at, stock_deducted,
              ctwa_ad_id_snapshot, utm_campaign_snapshot, source_snapshot, sold_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'delivered', ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           saleId,
@@ -513,6 +519,8 @@ export async function prepareWonSaleStatements(params: {
           taxConfig.tax_regime,
           taxConfig.igv_rate_pct,
           taxConfig.costs_include_igv ? 1 : 0,
+          initialFulfillmentStatus,
+          initialDeliveredAt,
           deductStock ? 1 : 0,
           contactAttr?.ctwa_ad_id?.trim() || null,
           contactAttr?.utm_campaign?.trim() || null,
@@ -662,6 +670,104 @@ export async function buildRevertStockStatementsForDeal(
       )
       .bind(tenantId, dealId)
   );
+
+  for (const prodId of touchedProducts) {
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE products
+           SET stock_qty = COALESCE((
+                 SELECT SUM(stock_qty) FROM product_variants
+                 WHERE product_id = ? AND tenant_id = ? AND active = 1
+               ), 0),
+               updated_at = datetime('now')
+           WHERE id = ? AND tenant_id = ?`
+        )
+        .bind(prodId, tenantId, prodId, tenantId)
+    );
+  }
+
+  return stmts;
+}
+
+/**
+ * Restaura o vuelve a descontar stock de las variantes exactas de una venta de oferta
+ * al marcarla como `returned` (devuelve stock) o recuperarla de `returned` a `shipped/delivered`.
+ */
+export async function buildFulfillmentStockToggleStatements(
+  db: D1Database,
+  tenantId: string,
+  saleId: string,
+  mode: 'restore' | 'deduct'
+): Promise<D1PreparedStatement[]> {
+  const { results: rows } = await db
+    .prepare(
+      `SELECT dosv.id, dosv.product_id, dosv.variant_id, dosv.quantity, dosv.stock_deducted,
+              COALESCE(p.track_inventory, 1) AS track_inventory
+       FROM deal_offer_sale_variants dosv
+       LEFT JOIN products p ON p.id = dosv.product_id AND p.tenant_id = dosv.tenant_id
+       WHERE dosv.tenant_id = ? AND dosv.deal_offer_sale_id = ?`
+    )
+    .bind(tenantId, saleId)
+    .all<{
+      id: string;
+      product_id: string | null;
+      variant_id: string | null;
+      quantity: number;
+      stock_deducted: number;
+      track_inventory: number;
+    }>();
+
+  const stmts: D1PreparedStatement[] = [];
+  const touchedProducts = new Set<string>();
+
+  for (const row of rows) {
+    if (mode === 'restore' && Number(row.stock_deducted) === 1) {
+      if (row.variant_id) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE product_variants
+               SET stock_qty = stock_qty + ?, updated_at = datetime('now')
+               WHERE id = ? AND tenant_id = ?`
+            )
+            .bind(row.quantity, row.variant_id, tenantId)
+        );
+      }
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE deal_offer_sale_variants SET stock_deducted = 0 WHERE id = ? AND tenant_id = ?`
+          )
+          .bind(row.id, tenantId)
+      );
+      if (row.product_id) touchedProducts.add(row.product_id);
+    } else if (
+      mode === 'deduct' &&
+      Number(row.stock_deducted) === 0 &&
+      Number(row.track_inventory) === 1
+    ) {
+      if (row.variant_id) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE product_variants
+               SET stock_qty = stock_qty - ?, updated_at = datetime('now')
+               WHERE id = ? AND tenant_id = ?`
+            )
+            .bind(row.quantity, row.variant_id, tenantId)
+        );
+      }
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE deal_offer_sale_variants SET stock_deducted = 1 WHERE id = ? AND tenant_id = ?`
+          )
+          .bind(row.id, tenantId)
+      );
+      if (row.product_id) touchedProducts.add(row.product_id);
+    }
+  }
 
   for (const prodId of touchedProducts) {
     stmts.push(

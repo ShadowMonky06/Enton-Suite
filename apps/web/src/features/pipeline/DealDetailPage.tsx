@@ -519,9 +519,13 @@ export const DealDetailPage: React.FC = () => {
                         {os.quantity_packs}× {os.offer_name_snapshot}
                       </span>
                       <span className="tabular-nums text-[11px] text-emerald-400 font-semibold">
-                        PVP {formatMoneyFromCents(os.gross_revenue_cents, deal.currency)} · COGS{' '}
-                        {formatMoneyFromCents(os.cogs_gross_cents, deal.currency)} · Margen{' '}
-                        {formatMoneyFromCents(os.contribution_margin_cents, deal.currency)}
+                        PVP {formatMoneyFromCents(os.gross_revenue_cents, deal.currency)}
+                        {canDeletePayments && (
+                          <>
+                            {' '}· COGS {formatMoneyFromCents(os.cogs_gross_cents, deal.currency)} · Margen{' '}
+                            {formatMoneyFromCents(os.contribution_margin_cents, deal.currency)}
+                          </>
+                        )}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">

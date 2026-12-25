@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  ShoppingBag,
   Sparkles,
   UserRound,
   X,
@@ -30,7 +31,7 @@ import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { apiClient } from '../../lib/apiClient';
+import { apiClient, ApiError } from '../../lib/apiClient';
 import {
   formatDateTime,
   formatMoneyFromCents,
@@ -38,6 +39,7 @@ import {
   LIFECYCLE_META,
   SOURCE_LABELS,
 } from '../../lib/formatters';
+import { getTenantEnabledModules } from '../../lib/modules';
 import {
   ConversationDetail,
   ConversationStatus,
@@ -47,7 +49,13 @@ import {
   MediaFileSummary,
   MetaWhatsAppTemplate,
   QuickReply,
+  WonSalePayload,
 } from '../../types/api';
+import {
+  WonOfferSaleModal,
+  WonSalePaymentExtras,
+} from '../profitability/WonOfferSaleModal';
+import { InboxStockHelperCard } from './InboxStockHelperCard';
 
 function formatWindowRemaining(minutes: number): string {
   if (minutes <= 0) return 'Expirada';
@@ -179,6 +187,21 @@ export const InboxPage: React.FC = () => {
   const [quickDealOpen, setQuickDealOpen] = useState(false);
   const [quickDealTitle, setQuickDealTitle] = useState('');
   const [quickDealAmount, setQuickDealAmount] = useState('');
+
+  // Cierre directo con Oferta + Variantes + Voucher desde el chat
+  const [pendingInboxWon, setPendingInboxWon] = useState<{
+    dealId: string | null;
+    dealTitle: string;
+    stageId: string;
+  } | null>(null);
+  const profitabilityEnabled = getTenantEnabledModules(activeTenant).has(
+    'profitability'
+  );
+
+  const { data: workspaceConfig } = useQuery({
+    queryKey: ['workspace-config'],
+    queryFn: apiClient.getWorkspaceConfig,
+  });
 
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
@@ -596,14 +619,89 @@ export const InboxPage: React.FC = () => {
   });
 
   const moveDealMutation = useMutation({
-    mutationFn: ({ dealId, stageId }: { dealId: string; stageId: string }) =>
-      apiClient.moveDeal(dealId, { stage_id: stageId, position: 0 }),
-    onSuccess: () => {
+    mutationFn: async ({
+      dealId,
+      stageId,
+      wonSale,
+      payment,
+      dealTitleForCreate,
+    }: {
+      dealId: string | null;
+      stageId: string;
+      wonSale?: WonSalePayload;
+      payment?: WonSalePaymentExtras;
+      dealTitleForCreate?: string;
+    }) => {
+      let targetDealId = dealId;
+      if (!targetDealId && detail) {
+        const created = await apiClient.createDeal({
+          title:
+            dealTitleForCreate ||
+            `Venta WhatsApp · ${detail.crm_context.contact.first_name}`,
+          primary_contact_id: detail.crm_context.contact.id,
+          company_id: detail.crm_context.contact.company_id ?? null,
+          amount_cents: 0,
+          source: detail.crm_context.contact.source,
+        });
+        targetDealId = created.deal.id;
+      }
+      const res = await apiClient.moveDeal(targetDealId!, {
+        stage_id: stageId,
+        position: 0,
+        won_sale: wonSale,
+      });
+      if (payment?.recordPayment && payment.amount_cents > 0) {
+        await apiClient.addDealPayment(targetDealId!, {
+          amount_cents: payment.amount_cents,
+          payment_method: payment.payment_method,
+          reference_code: payment.reference_code,
+          voucher_media_id: payment.voucher_media_id,
+          notes: 'Registrado al cerrar venta desde Bandeja WhatsApp',
+        });
+      }
+      return res;
+    },
+    onSuccess: (_res, vars) => {
+      setPendingInboxWon(null);
       qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
       qc.invalidateQueries({ queryKey: ['deals'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       qc.invalidateQueries({ queryKey: ['growth-capi'] });
       qc.invalidateQueries({ queryKey: ['growth-overview'] });
+      qc.invalidateQueries({ queryKey: ['profitability-overview'] });
+      qc.invalidateQueries({ queryKey: ['profitability-products'] });
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
+      if (vars.wonSale) {
+        toast({
+          title: 'Venta cerrada y stock descontado',
+          description: vars.payment?.recordPayment
+            ? 'Oferta, variantes y pago/voucher registrados desde el chat.'
+            : 'Oferta y variantes registradas desde el chat.',
+          variant: 'success',
+        });
+      }
+    },
+    onError: (err, vars) => {
+      if (
+        err instanceof ApiError &&
+        (err.body as { code?: string } | undefined)?.code ===
+          'OFFER_REQUIRED_ON_WON' &&
+        detail
+      ) {
+        const dl = detail.crm_context.deals.find((d) => d.id === vars.dealId);
+        setPendingInboxWon({
+          dealId: vars.dealId,
+          dealTitle:
+            dl?.title || `Venta · ${detail.crm_context.contact.first_name}`,
+          stageId: vars.stageId,
+        });
+        return;
+      }
+      toast({
+        title: 'No se pudo actualizar la oportunidad',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
     },
   });
 
@@ -1464,9 +1562,26 @@ export const InboxPage: React.FC = () => {
                 </div>
               )}
 
+              {/* Stock rápido por variante (solo cuando Rentabilidad está activo) */}
+              {profitabilityEnabled && (
+                <InboxStockHelperCard
+                  currency={currency}
+                  onInsertText={(text) => {
+                    setComposerMode('outbound');
+                    setDraftBody((prev) =>
+                      prev.trim() ? `${prev.trim()}\n${text}` : text
+                    );
+                    toast({
+                      title: 'Texto insertado en el compositor',
+                      variant: 'info',
+                    });
+                  }}
+                />
+              )}
+
               {/* Oportunidades con cambio rápido de etapa */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                     Oportunidades ({detail.crm_context.deals.length})
                   </p>
@@ -1486,6 +1601,35 @@ export const InboxPage: React.FC = () => {
                     Crear
                   </button>
                 </div>
+
+                {profitabilityEnabled &&
+                  (workspaceConfig?.active_offers_count ?? 0) > 0 && (() => {
+                    const wonStage = detail.crm_context.stages.find(
+                      (s) => s.stage_type === 'won'
+                    );
+                    if (!wonStage) return null;
+                    const openDeal =
+                      detail.crm_context.deals.find((d) => d.status === 'open') ??
+                      null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingInboxWon({
+                            dealId: openDeal?.id ?? null,
+                            dealTitle:
+                              openDeal?.title ||
+                              `Venta · ${detail.crm_context.contact.first_name}`,
+                            stageId: wonStage.id,
+                          })
+                        }
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-semibold text-emerald-300 transition-colors"
+                      >
+                        <ShoppingBag className="h-3.5 w-3.5" />
+                        Cerrar venta con oferta aquí
+                      </button>
+                    );
+                  })()}
 
                 {detail.crm_context.deals.length === 0 ? (
                   <p className="text-xs text-slate-500">
@@ -1515,12 +1659,28 @@ export const InboxPage: React.FC = () => {
                         </label>
                         <select
                           value={dl.stage_id}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextStageId = e.target.value;
+                            const targetStg = detail.crm_context.stages.find(
+                              (s) => s.id === nextStageId
+                            );
+                            if (
+                              targetStg?.stage_type === 'won' &&
+                              workspaceConfig?.require_offer_on_won_active &&
+                              Number(dl.offer_sales_count ?? 0) === 0
+                            ) {
+                              setPendingInboxWon({
+                                dealId: dl.id,
+                                dealTitle: dl.title,
+                                stageId: nextStageId,
+                              });
+                              return;
+                            }
                             moveDealMutation.mutate({
                               dealId: dl.id,
-                              stageId: e.target.value,
-                            })
-                          }
+                              stageId: nextStageId,
+                            });
+                          }}
                           className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-100"
                         >
                           {detail.crm_context.stages.map((stg) => (
@@ -1874,6 +2034,34 @@ export const InboxPage: React.FC = () => {
           );
         })()}
       </Modal>
+
+      <WonOfferSaleModal
+        open={Boolean(pendingInboxWon)}
+        onClose={() => setPendingInboxWon(null)}
+        dealTitle={pendingInboxWon?.dealTitle ?? ''}
+        currency={currency}
+        submitting={moveDealMutation.isPending}
+        showPaymentCapture
+        onInsertSummaryToChat={(summaryText) => {
+          setComposerMode('outbound');
+          setDraftBody(summaryText);
+          toast({
+            title: 'Resumen pegado en el compositor',
+            description: 'Puedes enviarlo por WhatsApp al cliente.',
+            variant: 'info',
+          });
+        }}
+        onConfirm={(wonSale, payment) => {
+          if (!pendingInboxWon) return;
+          moveDealMutation.mutate({
+            dealId: pendingInboxWon.dealId,
+            stageId: pendingInboxWon.stageId,
+            dealTitleForCreate: pendingInboxWon.dealTitle,
+            wonSale,
+            payment,
+          });
+        }}
+      />
     </div>
   );
 };

@@ -7,18 +7,20 @@ import {
   Receipt,
   Settings2,
   Tag,
+  Truck,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import { getTenantEnabledModules } from '../../lib/modules';
 import { ProfitabilityTaxConfig } from '../../types/api';
+import { FulfillmentQueueView } from './FulfillmentQueueView';
 import { OfferProfitabilityView } from './OfferProfitabilityView';
 import { OffersBuilderView } from './OffersBuilderView';
 import { ProductsVariantsView } from './ProductsVariantsView';
 import { TaxConfigModal } from './TaxConfigModal';
 
-type ProfitabilityTab = 'overview' | 'offers' | 'products';
+type ProfitabilityTab = 'overview' | 'offers' | 'products' | 'fulfillment';
 
 const DEFAULT_TAX_CONFIG: ProfitabilityTaxConfig = {
   tax_regime: 'MYPE',
@@ -29,6 +31,8 @@ const DEFAULT_TAX_CONFIG: ProfitabilityTaxConfig = {
   require_offer_on_won: true,
   niche_preset: 'fashion',
   manual_ad_spend_cents: 0,
+  auto_deliver_on_won: true,
+  capi_purchase_trigger: 'on_won',
 };
 
 /**
@@ -56,7 +60,9 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
       ? 'products'
       : location.pathname.includes('/profitability/offers')
         ? 'offers'
-        : 'overview';
+        : location.pathname.includes('/profitability/fulfillment')
+          ? 'fulfillment'
+          : 'overview';
 
   const switchTab = (tab: ProfitabilityTab) => {
     if (embeddedInGrowth) {
@@ -65,6 +71,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
     }
     if (tab === 'overview') navigate('/profitability');
     else if (tab === 'offers') navigate('/profitability/offers');
+    else if (tab === 'fulfillment') navigate('/profitability/fulfillment');
     else navigate('/profitability/products');
   };
 
@@ -72,6 +79,15 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
     queryKey: ['profitability-config'],
     queryFn: apiClient.getProfitabilityConfig,
   });
+
+  const { data: fulfillCountsData } = useQuery({
+    queryKey: ['profitability-fulfillment', 'all', ''],
+    queryFn: () => apiClient.getProfitabilityFulfillment({ status: 'all' }),
+    staleTime: 30_000,
+  });
+  const pendingShipBadge =
+    (fulfillCountsData?.counts.pending ?? 0) +
+    (fulfillCountsData?.counts.shipped ?? 0);
 
   const currency = cfgData?.currency || activeTenant?.currency || 'PEN';
   const taxConfig = cfgData?.config ?? DEFAULT_TAX_CONFIG;
@@ -141,6 +157,11 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
               label: 'Productos y Variantes',
               icon: Package,
             },
+            {
+              id: 'fulfillment',
+              label: 'Entregas',
+              icon: Truck,
+            },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -159,6 +180,11 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
             >
               <Icon className="h-3.5 w-3.5" />
               {tab.label}
+              {tab.id === 'fulfillment' && pendingShipBadge > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/25 text-amber-200 border border-amber-400/40 leading-none">
+                  {pendingShipBadge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -173,11 +199,18 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
           taxConfig={taxConfig}
           onGoToProducts={() => switchTab('products')}
         />
+      ) : activeTab === 'fulfillment' ? (
+        <FulfillmentQueueView
+          currency={currency}
+          taxConfig={taxConfig}
+          onOpenTaxModal={() => setTaxModalOpen(true)}
+        />
       ) : (
         <OfferProfitabilityView
           onOpenTaxModal={() => setTaxModalOpen(true)}
           onGoToOffers={() => switchTab('offers')}
           onGoToProducts={() => switchTab('products')}
+          onGoToFulfillment={() => switchTab('fulfillment')}
         />
       )}
 

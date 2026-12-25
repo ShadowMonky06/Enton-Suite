@@ -74,6 +74,7 @@ export const LoginPage: React.FC = () => {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [pastedTrimNotice, setPastedTrimNotice] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberAccount, setRememberAccount] = useState(true);
   const [rememberedAccounts, setRememberedAccounts] = useState<
@@ -350,7 +351,19 @@ export const LoginPage: React.FC = () => {
                     required
                     autoComplete="current-password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (pastedTrimNotice) setPastedTrimNotice(false);
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData('text');
+                      const trimmed = pasted.trim();
+                      if (pasted && trimmed !== pasted) {
+                        e.preventDefault();
+                        setPassword(trimmed);
+                        setPastedTrimNotice(true);
+                      }
+                    }}
                     placeholder="Ingresa tu contraseña"
                     className="bg-transparent text-sm sm:text-xs text-slate-100 placeholder:text-slate-500 w-full focus:outline-none"
                   />
@@ -371,6 +384,25 @@ export const LoginPage: React.FC = () => {
                     )}
                   </button>
                 </div>
+                {password.length > 0 && password !== password.trim() && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[11px] text-amber-200">
+                    <span>
+                      Tu contraseña tiene un espacio al inicio o al final.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPassword((p) => p.trim())}
+                      className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 font-semibold text-amber-100 shrink-0"
+                    >
+                      Quitar espacios
+                    </button>
+                  </div>
+                )}
+                {pastedTrimNotice && (
+                  <p className="text-[11px] text-emerald-300">
+                    Eliminamos espacios accidentales al inicio/final de la contraseña pegada.
+                  </p>
+                )}
               </div>
 
               <label className="flex items-center gap-2.5 py-0.5 text-xs text-slate-400 cursor-pointer select-none">

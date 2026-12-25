@@ -1242,6 +1242,8 @@ export type NichePreset =
   | 'retail'
   | 'custom';
 
+export type CapiPurchaseTrigger = 'on_won' | 'on_delivered';
+
 export interface ProfitabilityTaxConfig {
   tax_regime: TaxRegime;
   igv_rate_pct: number;
@@ -1251,6 +1253,8 @@ export interface ProfitabilityTaxConfig {
   require_offer_on_won: boolean;
   niche_preset: NichePreset;
   manual_ad_spend_cents: number;
+  auto_deliver_on_won?: boolean;
+  capi_purchase_trigger?: CapiPurchaseTrigger;
 }
 
 export interface ProductVariant {
@@ -1422,6 +1426,10 @@ export interface ProfitabilityOfferRow {
   max_cpa_cents: number;
   attributed_marketing_spend_cents: number;
   real_cpa_cents: number;
+  return_shipping_loss_cents?: number;
+  returned_count?: number;
+  in_transit_count?: number;
+  delivery_rate_pct?: number | null;
   net_profit_cents: number;
   net_margin_pct: number;
   status: 'star' | 'profitable' | 'tight' | 'loss';
@@ -1449,6 +1457,10 @@ export interface AdToOfferRow {
   leads_count: number;
   cpl_cents: number;
   won_deals_count: number;
+  returned_deals_count?: number;
+  in_transit_deals_count?: number;
+  delivery_rate_pct?: number | null;
+  return_shipping_loss_cents?: number;
   cpa_cents: number;
   conversion_rate_pct: number;
   gross_revenue_cents: number;
@@ -1506,6 +1518,7 @@ export interface ProfitabilityOverviewResponse {
     cogs_gross_cents: number;
     cogs_net_cents: number;
     shipping_cents: number;
+    return_shipping_loss_cents?: number;
     commission_cents: number;
     contribution_margin_cents: number;
     marketing_spend_cents: number;
@@ -1519,6 +1532,15 @@ export interface ProfitabilityOverviewResponse {
     net_margin_pct: number;
     roas: number;
     poas: number;
+  };
+  fulfillment_summary?: {
+    pending_count: number;
+    shipped_count: number;
+    delivered_count: number;
+    returned_count: number;
+    in_transit_revenue_cents: number;
+    return_shipping_loss_cents: number;
+    delivery_rate_pct: number | null;
   };
   by_offer: ProfitabilityOfferRow[];
   ad_to_offers: AdToOfferRow[];
@@ -1550,4 +1572,55 @@ export interface ProfitabilityOverviewResponse {
       unit_cost_cents: number;
     }>;
   }>;
+}
+
+export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'returned';
+
+export interface FulfillmentItem {
+  id: string;
+  deal_id: string;
+  deal_title: string;
+  contact_name: string | null;
+  contact_phone: string | null;
+  contact_city: string | null;
+  owner_name: string | null;
+  offer_code: string;
+  offer_name: string;
+  offer_type: OfferType;
+  quantity_packs: number;
+  total_units: number;
+  gross_revenue_cents: number;
+  shipping_cents: number;
+  actual_shipping_cents: number | null;
+  return_shipping_loss_cents: number;
+  return_reason: string | null;
+  fulfillment_status: FulfillmentStatus;
+  capi_dispatched: boolean;
+  ctwa_ad_id: string | null;
+  sold_at: string;
+  delivered_at: string | null;
+  returned_at: string | null;
+  variants: Array<{
+    id: string;
+    sku: string;
+    product_name: string;
+    variant_label: string;
+    quantity: number;
+    stock_deducted: boolean;
+  }>;
+}
+
+export interface FulfillmentQueueResponse {
+  currency: string;
+  tax_config: ProfitabilityTaxConfig;
+  counts: {
+    pending: number;
+    shipped: number;
+    delivered: number;
+    returned: number;
+    return_shipping_loss_cents: number;
+    in_transit_revenue_cents: number;
+    delivery_rate_pct: number | null;
+  };
+  items: FulfillmentItem[];
 }

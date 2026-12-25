@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { recordAuditLog } from '../../lib/audit';
+import { dispatchDealPurchaseCapi } from '../../lib/deal-capi';
+import { buildFulfillmentStockToggleStatements } from '../../lib/deal-offer-sales';
 import { createId, slugify } from '../../lib/ids';
 import {
   computeSaleFinancials,
@@ -27,6 +29,15 @@ const taxConfigPatchSchema = z.object({
     .enum(['fashion', 'beauty', 'food', 'services', 'retail', 'custom'])
     .optional(),
   manual_ad_spend_cents: z.number().int().nonnegative().optional(),
+  auto_deliver_on_won: z.boolean().optional(),
+  capi_purchase_trigger: z.enum(['on_won', 'on_delivered']).optional(),
+});
+
+const patchFulfillmentSchema = z.object({
+  status: z.enum(['pending', 'shipped', 'delivered', 'returned']),
+  actual_shipping_cents: z.number().int().nonnegative().nullable().optional(),
+  return_shipping_loss_cents: z.number().int().nonnegative().optional(),
+  return_reason: z.string().max(200).nullable().optional(),
 });
 
 const variantInputSchema = z.object({
@@ -281,13 +292,20 @@ profitabilityRoutes.patch('/config', requireOwnerOrAgency, async (c) => {
     d.manual_ad_spend_cents !== undefined
       ? d.manual_ad_spend_cents
       : current.manual_ad_spend_cents;
+  const nextAutoDeliver =
+    d.auto_deliver_on_won !== undefined
+      ? d.auto_deliver_on_won
+      : current.auto_deliver_on_won;
+  const nextCapiTrigger =
+    d.capi_purchase_trigger ?? current.capi_purchase_trigger;
 
   await c.env.DB.prepare(
     `UPDATE tenant_settings
      SET tax_regime = ?, igv_rate_pct = ?, prices_include_igv = ?,
          costs_include_igv = ?, tax_configured = 1,
          require_offer_on_won = ?, niche_preset = ?,
-         manual_ad_spend_cents = ?, updated_at = datetime('now')
+         manual_ad_spend_cents = ?, auto_deliver_on_won = ?,
+         capi_purchase_trigger = ?, updated_at = datetime('now')
      WHERE tenant_id = ?`
   )
     .bind(
@@ -298,6 +316,8 @@ profitabilityRoutes.patch('/config', requireOwnerOrAgency, async (c) => {
       nextRequireOffer ? 1 : 0,
       nextNiche,
       nextManualSpend,
+      nextAutoDeliver ? 1 : 0,
+      nextCapiTrigger,
       tenantId
     )
     .run();
@@ -1394,6 +1414,7 @@ profitabilityRoutes.get('/overview', async (c) => {
     totalLeadsRow,
     activeOffersCountRow,
     productsCountRow,
+    allFulfillmentRes,
   ] = await Promise.all([
     c.env.DB.prepare('SELECT currency, name FROM tenants WHERE id = ?')
       .bind(tenantId)
@@ -1494,7 +1515,114 @@ profitabilityRoutes.get('/overview', async (c) => {
     )
       .bind(tenantId)
       .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      `SELECT dos.id, dos.deal_id, dos.offer_id, dos.offer_code_snapshot,
+              dos.fulfillment_status, dos.gross_revenue_cents,
+              dos.return_shipping_loss_cents,
+              COALESCE(dos.ctwa_ad_id_snapshot, ct.ctwa_ad_id) AS effective_ctwa_ad_id
+       FROM deal_offer_sales dos
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
+       WHERE dos.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND d.status = 'won'
+         AND dos.fulfillment_status != 'cancelled'
+         ${dateFilterSales}`
+    )
+      .bind(...salesBinds)
+      .all<{
+        id: string;
+        deal_id: string;
+        offer_id: string | null;
+        offer_code_snapshot: string;
+        fulfillment_status: 'pending' | 'shipped' | 'delivered' | 'returned';
+        gross_revenue_cents: number;
+        return_shipping_loss_cents: number;
+        effective_ctwa_ad_id: string | null;
+      }>(),
   ]);
+
+  // Métricas de Entregas / Devoluciones globales, por oferta y por anuncio ctwa_ad_id
+  let pendingCount = 0;
+  let shippedCount = 0;
+  let deliveredCount = 0;
+  let returnedCount = 0;
+  let inTransitRevenueCents = 0;
+  let totalReturnShippingLossCents = 0;
+
+  const fulfillmentByOffer = new Map<
+    string,
+    {
+      delivered: number;
+      returned: number;
+      in_transit: number;
+      return_loss_cents: number;
+    }
+  >();
+  const fulfillmentByAd = new Map<
+    string,
+    {
+      delivered_deals: Set<string>;
+      returned_deals: Set<string>;
+      in_transit_deals: Set<string>;
+      return_loss_cents: number;
+    }
+  >();
+
+  for (const r of allFulfillmentRes.results) {
+    const oKey = String(r.offer_id || r.offer_code_snapshot);
+    const oStat = fulfillmentByOffer.get(oKey) ?? {
+      delivered: 0,
+      returned: 0,
+      in_transit: 0,
+      return_loss_cents: 0,
+    };
+
+    const adId = r.effective_ctwa_ad_id?.trim() || null;
+    const adStat = adId
+      ? (fulfillmentByAd.get(adId) ?? {
+          delivered_deals: new Set<string>(),
+          returned_deals: new Set<string>(),
+          in_transit_deals: new Set<string>(),
+          return_loss_cents: 0,
+        })
+      : null;
+
+    if (r.fulfillment_status === 'pending') {
+      pendingCount++;
+      inTransitRevenueCents += Number(r.gross_revenue_cents ?? 0);
+      oStat.in_transit++;
+      adStat?.in_transit_deals.add(r.deal_id);
+    } else if (r.fulfillment_status === 'shipped') {
+      shippedCount++;
+      inTransitRevenueCents += Number(r.gross_revenue_cents ?? 0);
+      oStat.in_transit++;
+      adStat?.in_transit_deals.add(r.deal_id);
+    } else if (r.fulfillment_status === 'delivered') {
+      deliveredCount++;
+      oStat.delivered++;
+      adStat?.delivered_deals.add(r.deal_id);
+    } else if (r.fulfillment_status === 'returned') {
+      returnedCount++;
+      const loss = Number(r.return_shipping_loss_cents ?? 0);
+      totalReturnShippingLossCents += loss;
+      oStat.returned++;
+      oStat.return_loss_cents += loss;
+      if (adStat) {
+        adStat.returned_deals.add(r.deal_id);
+        adStat.return_loss_cents += loss;
+      }
+    }
+
+    fulfillmentByOffer.set(oKey, oStat);
+    if (adId && adStat) fulfillmentByAd.set(adId, adStat);
+  }
+
+  const resolvedFulfillmentCount = deliveredCount + returnedCount;
+  const globalDeliveryRatePct =
+    resolvedFulfillmentCount > 0
+      ? Math.round((deliveredCount / resolvedFulfillmentCount) * 1000) / 10
+      : null;
 
   const growthState: 'active' | 'quoted' | 'requested' | 'inactive' = growthActive
     ? 'active'
@@ -1820,8 +1948,20 @@ profitabilityRoutes.get('/overview', async (c) => {
   const byOffer = Array.from(offerAggMap.values())
     .map((agg) => {
       const dealsCount = agg.deal_ids.size;
+      const oFulfill = fulfillmentByOffer.get(agg.key);
+      const returnLossCents = oFulfill?.return_loss_cents ?? 0;
+      const resolvedOfferCnt =
+        (oFulfill?.delivered ?? 0) + (oFulfill?.returned ?? 0);
+      const offerDeliveryRatePct =
+        resolvedOfferCnt > 0
+          ? Math.round(((oFulfill?.delivered ?? 0) / resolvedOfferCnt) * 1000) /
+            10
+          : null;
+
       const netProfitCents =
-        agg.contribution_margin_cents - agg.attributed_marketing_spend_cents;
+        agg.contribution_margin_cents -
+        agg.attributed_marketing_spend_cents -
+        returnLossCents;
       const netMarginPct =
         agg.net_revenue_cents > 0
           ? Math.round((netProfitCents / agg.net_revenue_cents) * 1000) / 10
@@ -1873,6 +2013,10 @@ profitabilityRoutes.get('/overview', async (c) => {
         max_cpa_cents: maxCpaCents,
         attributed_marketing_spend_cents: agg.attributed_marketing_spend_cents,
         real_cpa_cents: realCpaCents,
+        return_shipping_loss_cents: returnLossCents,
+        returned_count: oFulfill?.returned ?? 0,
+        in_transit_count: oFulfill?.in_transit ?? 0,
+        delivery_rate_pct: offerDeliveryRatePct,
         net_profit_cents: netProfitCents,
         net_margin_pct: netMarginPct,
         status,
@@ -1954,7 +2098,17 @@ profitabilityRoutes.get('/overview', async (c) => {
         }
       }
 
-      const adNetProfit = adContribution - ad.spend_cents;
+      const adFulfill = fulfillmentByAd.get(ad.ad_id);
+      const adDeliveredCount = adFulfill?.delivered_deals.size ?? wonDealIds.length;
+      const adReturnedCount = adFulfill?.returned_deals.size ?? 0;
+      const adInTransitCount = adFulfill?.in_transit_deals.size ?? 0;
+      const adResolvedCount = adDeliveredCount + adReturnedCount;
+      const adDeliveryRatePct =
+        adResolvedCount > 0
+          ? Math.round((adDeliveredCount / adResolvedCount) * 1000) / 10
+          : null;
+      const adReturnLoss = adFulfill?.return_loss_cents ?? 0;
+      const adNetProfit = adContribution - ad.spend_cents - adReturnLoss;
       const roas =
         ad.spend_cents > 0
           ? Math.round((adGrossRev / ad.spend_cents) * 100) / 100
@@ -1973,6 +2127,10 @@ profitabilityRoutes.get('/overview', async (c) => {
         leads_count: leadsCount,
         cpl_cents: cplCents,
         won_deals_count: wonDealIds.length,
+        returned_deals_count: adReturnedCount,
+        in_transit_deals_count: adInTransitCount,
+        delivery_rate_pct: adDeliveryRatePct,
+        return_shipping_loss_cents: adReturnLoss,
         cpa_cents: cpaCents,
         conversion_rate_pct: convPct,
         gross_revenue_cents: adGrossRev,
@@ -1995,12 +2153,20 @@ profitabilityRoutes.get('/overview', async (c) => {
           .sort((a, b) => b.deals_count - a.deals_count),
       };
     })
-    .filter((a) => a.spend_cents > 0 || a.won_deals_count > 0 || a.leads_count > 0)
+    .filter(
+      (a) =>
+        a.spend_cents > 0 ||
+        a.won_deals_count > 0 ||
+        a.returned_deals_count > 0 ||
+        a.in_transit_deals_count > 0 ||
+        a.leads_count > 0
+    )
     .sort((a, b) => b.spend_cents - a.spend_cents || b.won_deals_count - a.won_deals_count);
 
   const totalDealsWon = salesByDeal.size;
   const totalLeads = Number(totalLeadsRow?.cnt ?? 0);
-  const netProfitGlobalCents = sumContribution - totalMarketingSpendCents;
+  const netProfitGlobalCents =
+    sumContribution - totalMarketingSpendCents - totalReturnShippingLossCents;
   const netMarginGlobalPct =
     sumNetRev > 0
       ? Math.round((netProfitGlobalCents / sumNetRev) * 1000) / 10
@@ -2072,6 +2238,7 @@ profitabilityRoutes.get('/overview', async (c) => {
       cogs_gross_cents: sumCogsGross,
       cogs_net_cents: sumCogsNet,
       shipping_cents: sumShipping,
+      return_shipping_loss_cents: totalReturnShippingLossCents,
       commission_cents: sumCommission,
       contribution_margin_cents: sumContribution,
       marketing_spend_cents: totalMarketingSpendCents,
@@ -2099,8 +2266,337 @@ profitabilityRoutes.get('/overview', async (c) => {
           ? Math.round((netProfitGlobalCents / totalMarketingSpendCents) * 100) / 100
           : 0,
     },
+    fulfillment_summary: {
+      pending_count: pendingCount,
+      shipped_count: shippedCount,
+      delivered_count: deliveredCount,
+      returned_count: returnedCount,
+      in_transit_revenue_cents: inTransitRevenueCents,
+      return_shipping_loss_cents: totalReturnShippingLossCents,
+      delivery_rate_pct: globalDeliveryRatePct,
+    },
     by_offer: byOffer,
     ad_to_offers: adToOffers,
     recent_sales: recentSales,
+  });
+});
+
+// ============================================================================
+// 5. FASE 2 LIVIANA: COLA DE ENTREGAS Y DEVOLUCIONES (1 CLIC) + CAPI AL ENTREGAR
+// ============================================================================
+
+profitabilityRoutes.get('/fulfillment', async (c) => {
+  const tenantId = c.get('tenantId');
+  const statusFilter = c.req.query('status') || 'all';
+  const q = c.req.query('q')?.trim().toLowerCase();
+
+  const [tenantRow, taxConfig, salesRes, varsRes] = await Promise.all([
+    c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ currency: string }>(),
+    loadTenantTaxConfig(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      `SELECT dos.*,
+              d.title AS deal_title,
+              d.currency AS deal_currency,
+              TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
+              ct.phone AS contact_phone,
+              ct.city AS contact_city,
+              COALESCE(dos.ctwa_ad_id_snapshot, ct.ctwa_ad_id) AS effective_ctwa_ad_id,
+              u.name AS owner_name
+       FROM deal_offer_sales dos
+       JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+       LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
+       LEFT JOIN users u ON u.id = d.owner_id
+       WHERE dos.tenant_id = ?
+         AND d.deleted_at IS NULL
+         AND d.status = 'won'
+         AND dos.fulfillment_status != 'cancelled'
+       ORDER BY CASE dos.fulfillment_status
+                  WHEN 'pending' THEN 0
+                  WHEN 'shipped' THEN 1
+                  WHEN 'delivered' THEN 2
+                  ELSE 3
+                END,
+                dos.sold_at DESC
+       LIMIT 200`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT * FROM deal_offer_sale_variants
+       WHERE tenant_id = ?
+       ORDER BY created_at ASC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+  ]);
+
+  const varsBySale = new Map<string, Array<Record<string, unknown>>>();
+  for (const v of varsRes.results) {
+    const sid = String(v.deal_offer_sale_id);
+    const list = varsBySale.get(sid) ?? [];
+    list.push({
+      id: v.id,
+      sku: String(v.sku_snapshot),
+      product_name: String(v.product_name_snapshot),
+      variant_label: String(v.variant_label_snapshot),
+      quantity: Number(v.quantity ?? 1),
+      stock_deducted: Number(v.stock_deducted ?? 0) === 1,
+    });
+    varsBySale.set(sid, list);
+  }
+
+  const counts = {
+    pending: 0,
+    shipped: 0,
+    delivered: 0,
+    returned: 0,
+    return_shipping_loss_cents: 0,
+    in_transit_revenue_cents: 0,
+  };
+
+  for (const r of salesRes.results) {
+    const st = String(r.fulfillment_status);
+    if (st === 'pending') {
+      counts.pending++;
+      counts.in_transit_revenue_cents += Number(r.gross_revenue_cents ?? 0);
+    } else if (st === 'shipped') {
+      counts.shipped++;
+      counts.in_transit_revenue_cents += Number(r.gross_revenue_cents ?? 0);
+    } else if (st === 'delivered') {
+      counts.delivered++;
+    } else if (st === 'returned') {
+      counts.returned++;
+      counts.return_shipping_loss_cents += Number(
+        r.return_shipping_loss_cents ?? 0
+      );
+    }
+  }
+
+  let items = salesRes.results.map((r) => ({
+    id: String(r.id),
+    deal_id: String(r.deal_id),
+    deal_title: String(r.deal_title ?? ''),
+    contact_name: String(r.contact_name ?? '').trim() || null,
+    contact_phone: r.contact_phone ? String(r.contact_phone) : null,
+    contact_city: r.contact_city ? String(r.contact_city) : null,
+    owner_name: r.owner_name ? String(r.owner_name) : null,
+    offer_code: String(r.offer_code_snapshot),
+    offer_name: String(r.offer_name_snapshot),
+    offer_type: String(r.offer_type_snapshot),
+    quantity_packs: Number(r.quantity_packs ?? 1),
+    total_units: Number(r.total_units ?? 1),
+    gross_revenue_cents: Number(r.gross_revenue_cents ?? 0),
+    shipping_cents: Number(r.shipping_cents ?? 0),
+    actual_shipping_cents:
+      r.actual_shipping_cents != null ? Number(r.actual_shipping_cents) : null,
+    return_shipping_loss_cents: Number(r.return_shipping_loss_cents ?? 0),
+    return_reason: r.return_reason ? String(r.return_reason) : null,
+    fulfillment_status: String(r.fulfillment_status) as
+      | 'pending'
+      | 'shipped'
+      | 'delivered'
+      | 'returned',
+    capi_dispatched: Number(r.capi_dispatched ?? 0) === 1,
+    ctwa_ad_id: r.effective_ctwa_ad_id ? String(r.effective_ctwa_ad_id) : null,
+    sold_at: String(r.sold_at),
+    delivered_at: r.delivered_at ? String(r.delivered_at) : null,
+    returned_at: r.returned_at ? String(r.returned_at) : null,
+    variants: varsBySale.get(String(r.id)) ?? [],
+  }));
+
+  if (
+    statusFilter === 'pending' ||
+    statusFilter === 'shipped' ||
+    statusFilter === 'delivered' ||
+    statusFilter === 'returned'
+  ) {
+    items = items.filter((i) => i.fulfillment_status === statusFilter);
+  }
+  if (q) {
+    items = items.filter((i) => {
+      const hay = `${i.deal_title} ${i.contact_name ?? ''} ${i.contact_phone ?? ''} ${i.offer_name} ${i.variants.map((v) => `${v.sku} ${v.variant_label}`).join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  const resolved = counts.delivered + counts.returned;
+  const deliveryRatePct =
+    resolved > 0 ? Math.round((counts.delivered / resolved) * 1000) / 10 : null;
+
+  return c.json({
+    currency: tenantRow?.currency ?? 'PEN',
+    tax_config: taxConfig,
+    counts: {
+      ...counts,
+      delivery_rate_pct: deliveryRatePct,
+    },
+    items,
+  });
+});
+
+profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const saleId = c.req.param('saleId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchFulfillmentSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Datos de estado de entrega inválidos.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const sale = await c.env.DB.prepare(
+    `SELECT * FROM deal_offer_sales WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(saleId, tenantId)
+    .first<Record<string, unknown>>();
+  if (!sale) {
+    return c.json({ error: 'Pedido de venta no encontrado.' }, 404);
+  }
+
+  const prevStatus = String(sale.fulfillment_status);
+  const nextStatus = parsed.data.status;
+  const taxConfig = await loadTenantTaxConfig(c.env.DB, tenantId);
+
+  const nextActualShipping =
+    parsed.data.actual_shipping_cents !== undefined
+      ? parsed.data.actual_shipping_cents
+      : sale.actual_shipping_cents != null
+        ? Number(sale.actual_shipping_cents)
+        : null;
+  const effectiveShipping =
+    nextActualShipping != null
+      ? nextActualShipping
+      : Number(sale.shipping_cents ?? 0);
+
+  // Recalcular margen de contribución si cambió el costo real de envío
+  const nextContribution =
+    Number(sale.net_revenue_cents ?? 0) -
+    Number(sale.cogs_net_cents ?? 0) -
+    effectiveShipping -
+    Number(sale.commission_cents ?? 0);
+
+  const nextReturnLoss =
+    nextStatus === 'returned'
+      ? parsed.data.return_shipping_loss_cents ??
+        Number(sale.return_shipping_loss_cents ?? 0)
+      : 0;
+  const nextReturnReason =
+    nextStatus === 'returned'
+      ? parsed.data.return_reason?.trim() ||
+        (sale.return_reason ? String(sale.return_reason) : null)
+      : null;
+
+  const nowSql = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const nextDeliveredAt =
+    nextStatus === 'delivered'
+      ? (sale.delivered_at ? String(sale.delivered_at) : nowSql)
+      : null;
+  const nextReturnedAt =
+    nextStatus === 'returned'
+      ? (sale.returned_at ? String(sale.returned_at) : nowSql)
+      : null;
+
+  // Toggle automático de stock por variante al marcar Devuelto o al recuperar un devuelto
+  let stockStmts: D1PreparedStatement[] = [];
+  if (nextStatus === 'returned' && prevStatus !== 'returned') {
+    stockStmts = await buildFulfillmentStockToggleStatements(
+      c.env.DB,
+      tenantId,
+      saleId,
+      'restore'
+    );
+  } else if (nextStatus !== 'returned' && prevStatus === 'returned') {
+    stockStmts = await buildFulfillmentStockToggleStatements(
+      c.env.DB,
+      tenantId,
+      saleId,
+      'deduct'
+    );
+  }
+
+  const nextStockDeducted = nextStatus === 'returned' ? 0 : 1;
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE deal_offer_sales
+       SET fulfillment_status = ?,
+           shipping_cents = ?,
+           actual_shipping_cents = ?,
+           contribution_margin_cents = ?,
+           return_shipping_loss_cents = ?,
+           return_reason = ?,
+           delivered_at = ?,
+           returned_at = ?,
+           stock_deducted = ?
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
+      nextStatus,
+      effectiveShipping,
+      nextActualShipping,
+      nextContribution,
+      nextReturnLoss,
+      nextReturnReason,
+      nextDeliveredAt,
+      nextReturnedAt,
+      nextStockDeducted,
+      saleId,
+      tenantId
+    ),
+    ...stockStmts,
+    c.env.DB.prepare(
+      `INSERT INTO activities (
+         id, tenant_id, type, title, body, completed_at, actor_user_id, deal_id
+       ) VALUES (?, ?, 'system_event', ?, ?, datetime('now'), ?, ?)`
+    ).bind(
+      createId('act'),
+      tenantId,
+      `Entrega actualizada: ${nextStatus.toUpperCase()}`,
+      `${user.name} cambió "${String(sale.offer_name_snapshot)}" de ${prevStatus} a ${nextStatus}${
+        nextStatus === 'returned' && nextReturnReason
+          ? ` (Motivo: ${nextReturnReason} · Stock devuelto automáticamente)`
+          : nextStatus === 'returned'
+            ? ' (Stock devuelto automáticamente a variantes)'
+            : ''
+      }.`,
+      user.userId,
+      String(sale.deal_id)
+    ),
+  ]);
+
+  // Si pasó a Entregado y el tenant configuró CAPI Purchase al entregar (sin haberlo disparado antes)
+  let capiDispatchedNow = false;
+  if (
+    nextStatus === 'delivered' &&
+    Number(sale.capi_dispatched ?? 0) === 0 &&
+    taxConfig.capi_purchase_trigger === 'on_delivered'
+  ) {
+    const capiAddonActive =
+      (c.get('tenantActiveExtensions') ?? []).includes('ext_entongrowth') ||
+      (c.get('tenantActiveAddons') ?? []).includes('addon_growth_capi') ||
+      (c.get('tenantEnabledModules') ?? []).includes('growth');
+
+    const res = await dispatchDealPurchaseCapi({
+      env: c.env,
+      tenantId,
+      dealId: String(sale.deal_id),
+      capiAddonActive,
+      eventTimeIso: new Date().toISOString(),
+      valueOverrideCents: Number(sale.gross_revenue_cents ?? 0),
+      saleIdToMark: saleId,
+    });
+    capiDispatchedNow = res.dispatched;
+  }
+
+  return c.json({
+    ok: true,
+    id: saleId,
+    fulfillment_status: nextStatus,
+    stock_restored: nextStatus === 'returned' && prevStatus !== 'returned',
+    capi_dispatched_now: capiDispatchedNow,
   });
 });

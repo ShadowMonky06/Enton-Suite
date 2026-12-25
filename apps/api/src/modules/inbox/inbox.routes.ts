@@ -463,7 +463,8 @@ inboxRoutes.get('/conversations/:id', async (c) => {
         : Promise.resolve(null),
       c.env.DB.prepare(
         `SELECT d.id, d.title, d.amount_cents, d.currency, d.status, d.stage_id, d.expected_close_date,
-                ps.name AS stage_name, ps.color AS stage_color
+                ps.name AS stage_name, ps.color AS stage_color,
+                (SELECT COUNT(*) FROM deal_offer_sales dos WHERE dos.deal_id = d.id AND dos.tenant_id = d.tenant_id AND dos.fulfillment_status != 'cancelled') AS offer_sales_count
          FROM deals d
          JOIN pipeline_stages ps ON ps.id = d.stage_id AND ps.tenant_id = d.tenant_id
          WHERE d.tenant_id = ? AND d.deleted_at IS NULL

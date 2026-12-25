@@ -3,17 +3,26 @@ import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
+  CreditCard,
+  MessageSquarePlus,
   Minus,
+  Paperclip,
   Plus,
   Search,
   ShoppingBag,
   Sparkles,
+  Upload,
+  X,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { StatusBadge } from '../../components/ui/StatusBadge';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { formatMoneyFromCents } from '../../lib/formatters';
 import {
+  MediaFileSummary,
+  PaymentMethod,
   ProductVariant,
   ProfitabilityProduct,
   SalesOffer,
@@ -21,13 +30,23 @@ import {
 } from '../../types/api';
 import { OFFER_TYPE_META, previewSaleFinancialsClient } from './nichePresets';
 
+export interface WonSalePaymentExtras {
+  recordPayment: boolean;
+  amount_cents: number;
+  payment_method: PaymentMethod;
+  reference_code: string | null;
+  voucher_media_id: string | null;
+}
+
 interface WonOfferSaleModalProps {
   open: boolean;
   onClose: () => void;
   dealTitle: string;
   currency: string;
   submitting?: boolean;
-  onConfirm: (payload: WonSalePayload) => void;
+  showPaymentCapture?: boolean;
+  onInsertSummaryToChat?: (summaryText: string) => void;
+  onConfirm: (payload: WonSalePayload, payment?: WonSalePaymentExtras) => void;
 }
 
 interface FlatVariantOption {
@@ -39,7 +58,10 @@ function resolveTierPriceCents(offer: SalesOffer, totalUnits: number): number {
   if (!offer.tiers || offer.tiers.length === 0) return offer.sale_price_cents;
   const sorted = [...offer.tiers].sort((a, b) => a.min_qty - b.min_qty);
   for (const t of sorted) {
-    if (totalUnits >= t.min_qty && (t.max_qty == null || totalUnits <= t.max_qty)) {
+    if (
+      totalUnits >= t.min_qty &&
+      (t.max_qty == null || totalUnits <= t.max_qty)
+    ) {
       return t.unit_price_cents;
     }
   }
@@ -52,8 +74,16 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
   dealTitle,
   currency,
   submitting = false,
+  showPaymentCapture = false,
+  onInsertSummaryToChat,
   onConfirm,
 }) => {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  // Privacidad comercial: solo Owner y Agencia ven COGS / IGV / Margen interno
+  const canSeeFinancialCosts =
+    user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
+
   const [selectedOfferId, setSelectedOfferId] = useState('');
   const [quantityPacks, setQuantityPacks] = useState(1);
   const [selectedVariants, setSelectedVariants] = useState<
@@ -62,6 +92,14 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
   const [variantSearch, setVariantSearch] = useState('');
   const [overridePrice, setOverridePrice] = useState('');
   const [shippingOverride, setShippingOverride] = useState('');
+
+  // Pago / Voucher opcional al cerrar desde Bandeja
+  const [recordPayment, setRecordPayment] = useState(false);
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('YAPE_PLIN');
+  const [payAmount, setPayAmount] = useState('');
+  const [payRef, setPayRef] = useState('');
+  const [payVoucher, setPayVoucher] = useState<MediaFileSummary | null>(null);
+  const [uploadingVoucher, setUploadingVoucher] = useState(false);
 
   const { data: offersData, isLoading: loadingOffers } = useQuery({
     queryKey: ['profitability-offers-active'],
@@ -92,12 +130,16 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
     setVariantSearch('');
     setOverridePrice('');
     setShippingOverride('');
+    setRecordPayment(false);
+    setPayMethod('YAPE_PLIN');
+    setPayAmount('');
+    setPayRef('');
+    setPayVoucher(null);
     if (offers.length > 0 && !selectedOfferId) {
       setSelectedOfferId(offers[0].id);
     }
   }, [open, offers, selectedOfferId]);
 
-  // Al cambiar de oferta, limpiar selección y autocompletar si solo existe 1 variante por componente
   const handleSelectOffer = (offer: SalesOffer) => {
     setSelectedOfferId(offer.id);
     setQuantityPacks(1);
@@ -125,7 +167,6 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
     setSelectedVariants(auto);
   };
 
-  // Variantes elegibles según la modalidad de la oferta elegida
   const eligibleVariants: FlatVariantOption[] = useMemo(() => {
     if (!selectedOffer) return [];
     const allowedProds = new Set<string>();
@@ -185,7 +226,7 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
 
   const requiredUnits = useMemo(() => {
     if (!selectedOffer) return 0;
-    if (selectedOffer.offer_type === 'tiered_volume') return 1; // mínimo 1
+    if (selectedOffer.offer_type === 'tiered_volume') return 1;
     if (selectedOffer.offer_type === 'combo') {
       return (
         selectedOffer.components.reduce((s, c) => s + c.quantity, 0) *
@@ -195,7 +236,6 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
     return selectedOffer.required_qty * quantityPacks;
   }, [selectedOffer, quantityPacks]);
 
-  // Validación exacta por modalidad
   const validationMessage = useMemo(() => {
     if (!selectedOffer) return 'Selecciona una oferta.';
     if (selectedOffer.offer_type === 'tiered_volume') {
@@ -231,7 +271,6 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
     selectedVariants,
   ]);
 
-  // Resumen financiero en tiempo real (precio + COGS exacto de variantes + IGV)
   const financialSummary = useMemo(() => {
     if (!selectedOffer) return null;
 
@@ -250,12 +289,14 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
         : computedGross;
 
     let cogsGross = 0;
+    const chosenLines: string[] = [];
     for (const [varId, qty] of Object.entries(selectedVariants)) {
       if (!qty) continue;
       for (const p of products) {
         const v = p.variants.find((x) => x.id === varId);
         if (v) {
           cogsGross += (v.unit_cost_cents + p.packaging_cost_cents) * qty;
+          chosenLines.push(`• ${qty}× ${p.name} (${v.variant_label})`);
           break;
         }
       }
@@ -281,6 +322,7 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
       grossCents,
       cogsGross,
       shippingCents,
+      chosenLines,
       preview,
     };
   }, [
@@ -304,9 +346,48 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
     });
   };
 
+  const handleUploadVoucher = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingVoucher(true);
+    try {
+      const { file: uploaded } = await apiClient.uploadMedia({
+        file,
+        category: 'voucher',
+      });
+      setPayVoucher(uploaded);
+      setRecordPayment(true);
+      toast({
+        title: 'Comprobante cargado',
+        description: uploaded.filename,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'Error subiendo comprobante',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        variant: 'error',
+      });
+    } finally {
+      setUploadingVoucher(false);
+    }
+  };
+
+  const buildChatSummary = () => {
+    if (!selectedOffer || !financialSummary) return '';
+    return [
+      `Resumen de tu pedido (${selectedOffer.name}):`,
+      ...financialSummary.chosenLines,
+      `Total: ${formatMoneyFromCents(financialSummary.grossCents, currency)}`,
+    ].join('\n');
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOffer || validationMessage) return;
+    if (!selectedOffer || validationMessage || !financialSummary) return;
 
     const variants = Object.entries(selectedVariants)
       .filter(([, qty]) => qty > 0)
@@ -329,7 +410,20 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
       ],
     };
 
-    onConfirm(payload);
+    const paymentExtras: WonSalePaymentExtras | undefined =
+      showPaymentCapture && recordPayment
+        ? {
+            recordPayment: true,
+            amount_cents: payAmount.trim()
+              ? Math.round((Number(payAmount) || 0) * 100)
+              : financialSummary.grossCents,
+            payment_method: payMethod,
+            reference_code: payRef.trim() || null,
+            voucher_media_id: payVoucher?.id ?? null,
+          }
+        : undefined;
+
+    onConfirm(payload, paymentExtras);
   };
 
   return (
@@ -338,7 +432,7 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
       onClose={onClose}
       size="lg"
       title={`Cerrar venta como Ganado · ${dealTitle}`}
-      subtitle="Selecciona la oferta vendida y las variantes exactas (ej. color y talla) para congelar la rentabilidad y descontar el stock real."
+      subtitle="Selecciona la oferta vendida y las variantes exactas para registrar la venta y descontar el stock real."
     >
       {loadingOffers || loadingProducts ? (
         <div className="py-10 text-center text-xs text-slate-400">
@@ -355,7 +449,7 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
             <label className="block text-xs font-semibold text-slate-200">
               1. ¿Qué oferta compró el cliente?
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-1">
               {offers.map((o) => {
                 const selected = o.id === selectedOffer?.id;
                 const meta = OFFER_TYPE_META[o.offer_type];
@@ -401,7 +495,6 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
 
           {selectedOffer && (
             <>
-              {/* Cantidad de packs + precio variable opcional */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {selectedOffer.offer_type !== 'tiered_volume' && (
                   <div>
@@ -452,23 +545,26 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    Envío asumido ({currency})
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={shippingOverride}
-                    onChange={(e) => setShippingOverride(e.target.value)}
-                    placeholder={(
-                      (selectedOffer.estimated_shipping_cents * quantityPacks) /
-                      100
-                    ).toFixed(2)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
-                  />
-                </div>
+                {canSeeFinancialCosts && (
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Envío asumido ({currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={shippingOverride}
+                      onChange={(e) => setShippingOverride(e.target.value)}
+                      placeholder={(
+                        (selectedOffer.estimated_shipping_cents *
+                          quantityPacks) /
+                        100
+                      ).toFixed(2)}
+                      className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Paso 2: Selector de variantes exactas */}
@@ -476,7 +572,7 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                     <ShoppingBag className="h-3.5 w-3.5 text-indigo-400" />
-                    2. Elige las variantes exactas (se descuenta su stock y costo real)
+                    2. Elige las variantes exactas (descuenta stock real)
                   </label>
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums border ${
@@ -501,7 +597,7 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
                   />
                 </div>
 
-                <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/75 divide-y divide-slate-800/70">
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/75 divide-y divide-slate-800/70">
                   {eligibleVariants.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">
                       No hay variantes que coincidan con el filtro.
@@ -527,13 +623,15 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
                             </p>
                             <p className="text-[10px] text-slate-400 flex items-center gap-2 mt-0.5 tabular-nums">
                               <span className="font-mono">{variant.sku}</span>
-                              <span>
-                                COGS:{' '}
-                                {formatMoneyFromCents(
-                                  variant.unit_cost_cents,
-                                  currency
-                                )}
-                              </span>
+                              {canSeeFinancialCosts && (
+                                <span>
+                                  COGS:{' '}
+                                  {formatMoneyFromCents(
+                                    variant.unit_cost_cents,
+                                    currency
+                                  )}
+                                </span>
+                              )}
                               {product.track_inventory && (
                                 <span
                                   className={
@@ -575,53 +673,161 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
                 </div>
               </div>
 
-              {/* Resumen financiero congelado */}
+              {/* Opcional: Registrar abono / voucher Yape/Plin (en Bandeja) */}
+              {showPaymentCapture && (
+                <div className="p-3 rounded-xl bg-slate-950/75 border border-slate-800 space-y-2.5">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={recordPayment}
+                      onChange={(e) => setRecordPayment(e.target.checked)}
+                      className="rounded border-slate-700 bg-slate-900 text-indigo-500"
+                    />
+                    <CreditCard className="h-3.5 w-3.5 text-emerald-400" />
+                    Registrar pago / adjuntar voucher Yape, Plin o transferencia
+                  </label>
+
+                  {recordPayment && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-1">
+                          Método
+                        </label>
+                        <select
+                          value={payMethod}
+                          onChange={(e) =>
+                            setPayMethod(e.target.value as PaymentMethod)
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                        >
+                          <option value="YAPE_PLIN">Yape / Plin</option>
+                          <option value="TRANSFER">Transferencia</option>
+                          <option value="CARD">Tarjeta</option>
+                          <option value="CASH">Contraentrega / Efectivo</option>
+                          <option value="LINK">Link de pago</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-1">
+                          Monto abonado ({currency})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={payAmount}
+                          onChange={(e) => setPayAmount(e.target.value)}
+                          placeholder={
+                            financialSummary
+                              ? (financialSummary.grossCents / 100).toFixed(2)
+                              : '0.00'
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-1">
+                          N° Operación / Ref.
+                        </label>
+                        <input
+                          value={payRef}
+                          onChange={(e) => setPayRef(e.target.value)}
+                          placeholder="Ej. 00492184"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3 flex items-center justify-between gap-2 flex-wrap">
+                        {payVoucher ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-200">
+                            <Paperclip className="h-3 w-3" />
+                            {payVoucher.filename}
+                            <button
+                              type="button"
+                              onClick={() => setPayVoucher(null)}
+                              className="ml-1 text-emerald-300 hover:text-white"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ) : (
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 cursor-pointer">
+                            <Upload className="h-3.5 w-3.5 text-sky-400" />
+                            {uploadingVoucher
+                              ? 'Subiendo voucher...'
+                              : 'Subir captura / voucher (R2)'}
+                            <input
+                              type="file"
+                              accept="image/*,.pdf"
+                              disabled={uploadingVoucher}
+                              onChange={handleUploadVoucher}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Resumen: Owner/Agencia ven costos/margen; Vendedor ve solo total + variantes */}
               {financialSummary && (
                 <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-400 flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                      Snapshot al cerrar ({taxConfig?.tax_regime ?? 'MYPE'})
+                      {canSeeFinancialCosts
+                        ? `Snapshot al cerrar (${taxConfig?.tax_regime ?? 'MYPE'})`
+                        : 'Resumen del pedido'}
                     </span>
                     <span className="font-bold text-slate-100 tabular-nums">
                       Total venta:{' '}
                       {formatMoneyFromCents(financialSummary.grossCents, currency)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
-                    <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                      <span className="text-slate-400 block">Costo variantes</span>
-                      <strong className="text-amber-300">
-                        {formatMoneyFromCents(financialSummary.cogsGross, currency)}
-                      </strong>
+
+                  {canSeeFinancialCosts && (
+                    <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                      <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                        <span className="text-slate-400 block">
+                          Costo variantes
+                        </span>
+                        <strong className="text-amber-300">
+                          {formatMoneyFromCents(
+                            financialSummary.cogsGross,
+                            currency
+                          )}
+                        </strong>
+                      </div>
+                      <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                        <span className="text-slate-400 block">IGV neto</span>
+                        <strong className="text-slate-200">
+                          {formatMoneyFromCents(
+                            financialSummary.preview.igvNetPayableCents,
+                            currency
+                          )}
+                        </strong>
+                      </div>
+                      <div className="p-2 rounded-lg bg-slate-900 border border-emerald-500/30">
+                        <span className="text-emerald-300 block">
+                          Margen / CPA Máx.
+                        </span>
+                        <strong
+                          className={
+                            financialSummary.preview.contributionMarginCents >= 0
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                          }
+                        >
+                          {formatMoneyFromCents(
+                            financialSummary.preview.contributionMarginCents,
+                            currency
+                          )}
+                        </strong>
+                      </div>
                     </div>
-                    <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                      <span className="text-slate-400 block">IGV neto</span>
-                      <strong className="text-slate-200">
-                        {formatMoneyFromCents(
-                          financialSummary.preview.igvNetPayableCents,
-                          currency
-                        )}
-                      </strong>
-                    </div>
-                    <div className="p-2 rounded-lg bg-slate-900 border border-emerald-500/30">
-                      <span className="text-emerald-300 block">
-                        Margen / CPA Máx.
-                      </span>
-                      <strong
-                        className={
-                          financialSummary.preview.contributionMarginCents >= 0
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
-                        }
-                      >
-                        {formatMoneyFromCents(
-                          financialSummary.preview.contributionMarginCents,
-                          currency
-                        )}
-                      </strong>
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
 
@@ -634,22 +840,39 @@ export const WonOfferSaleModal: React.FC<WonOfferSaleModalProps> = ({
             </>
           )}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={Boolean(validationMessage) || submitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {submitting ? 'Cerrando venta...' : 'Confirmar oferta y marcar Ganado'}
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800 flex-wrap">
+            {onInsertSummaryToChat && selectedOffer && !validationMessage ? (
+              <button
+                type="button"
+                onClick={() => onInsertSummaryToChat(buildChatSummary())}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-sky-300"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                Pegar resumen al chat
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(validationMessage) || submitting || uploadingVoucher}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {submitting
+                  ? 'Cerrando venta...'
+                  : 'Confirmar oferta y marcar Ganado'}
+              </button>
+            </div>
           </div>
         </form>
       )}

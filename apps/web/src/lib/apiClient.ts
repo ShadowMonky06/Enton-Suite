@@ -30,6 +30,8 @@ import {
   ExtensionId,
   ExtensionRequest,
   ExtensionRequestStatus,
+  FulfillmentQueueResponse,
+  FulfillmentStatus,
   GlobalSearchResults,
   GrowthCapiResponse,
   GrowthCommissionsResponse,
@@ -1677,6 +1679,8 @@ export const apiClient = {
     require_offer_on_won?: boolean;
     niche_preset?: NichePreset;
     manual_ad_spend_cents?: number;
+    auto_deliver_on_won?: boolean;
+    capi_purchase_trigger?: 'on_won' | 'on_delivered';
   }) =>
     request<{ ok: boolean; config: ProfitabilityTaxConfig }>(
       '/api/v1/profitability/config',
@@ -1885,4 +1889,35 @@ export const apiClient = {
         to: params?.to,
       })}`
     ),
+
+  getProfitabilityFulfillment: (params?: {
+    status?: 'all' | FulfillmentStatus;
+    q?: string;
+  }) =>
+    request<FulfillmentQueueResponse>(
+      `/api/v1/profitability/fulfillment${buildQuery({
+        status: params?.status ?? 'all',
+        q: params?.q,
+      })}`
+    ),
+
+  patchProfitabilityFulfillment: (
+    saleId: string,
+    payload: {
+      status: FulfillmentStatus;
+      actual_shipping_cents?: number | null;
+      return_shipping_loss_cents?: number;
+      return_reason?: string | null;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      id: string;
+      fulfillment_status: FulfillmentStatus;
+      stock_restored: boolean;
+      capi_dispatched_now: boolean;
+    }>(`/api/v1/profitability/fulfillment/${saleId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
 };
