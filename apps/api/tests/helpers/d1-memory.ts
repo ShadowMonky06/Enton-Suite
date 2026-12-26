@@ -165,6 +165,13 @@ export function createTestD1(withSeed = true): {
     resolve(API_ROOT, 'migrations/0021_scale_indexes_and_retention.sql'),
     'utf8'
   );
+  const m22 = readFileSync(
+    resolve(
+      API_ROOT,
+      'migrations/0022_shipping_labels_and_repurchase_broadcasts.sql'
+    ),
+    'utf8'
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
@@ -186,6 +193,7 @@ export function createTestD1(withSeed = true): {
   sqlite.exec(m19);
   sqlite.exec(m20);
   sqlite.exec(m21);
+  sqlite.exec(m22);
 
   if (withSeed) {
     const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');

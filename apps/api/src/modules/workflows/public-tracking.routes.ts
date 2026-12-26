@@ -17,7 +17,7 @@ publicTrackingRoutes.get('/:token', async (c) => {
     `SELECT dos.id, dos.tenant_id, dos.deal_id, dos.offer_name_snapshot,
             dos.quantity_packs, dos.total_units, dos.gross_revenue_cents,
             dos.fulfillment_status, dos.sold_at, dos.delivered_at, dos.returned_at,
-            dos.tracking_token,
+            dos.tracking_token, dos.courier_name, dos.courier_tracking_code,
             t.name AS tenant_name, t.logo_url, t.brand_primary, t.brand_secondary,
             t.currency, t.tagline,
             ct.first_name AS customer_first_name,
@@ -49,6 +49,8 @@ publicTrackingRoutes.get('/:token', async (c) => {
       delivered_at: string | null;
       returned_at: string | null;
       tracking_token: string;
+      courier_name: string | null;
+      courier_tracking_code: string | null;
       tenant_name: string;
       logo_url: string | null;
       brand_primary: string;
@@ -125,6 +127,8 @@ publicTrackingRoutes.get('/:token', async (c) => {
       sold_at: sale.sold_at,
       delivered_at: sale.delivered_at,
       returned_at: sale.returned_at,
+      courier_name: sale.courier_name?.trim() || null,
+      courier_tracking_code: sale.courier_tracking_code?.trim() || null,
       variants: variantsRes.results.map((v) => ({
         product_name: v.product_name_snapshot,
         variant_label: v.variant_label_snapshot,

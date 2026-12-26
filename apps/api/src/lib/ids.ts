@@ -43,7 +43,9 @@ export type IdPrefix =
   | 'gce'
   | 'gad'
   | 'gch'
-  | 'grec';
+  | 'grec'
+  | 'brc'
+  | 'brec';
 
 /**
  * Genera identificadores seguros con prefijo de dominio usando crypto.randomUUID().

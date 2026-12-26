@@ -1266,7 +1266,15 @@ assistantRoutes.post('/ask', async (c) => {
           whatsapp_text: `¡Hola ${firstName}! ¿Cómo te fue con tu último pedido en ${tenantRow?.name || 'nuestra tienda'}? Te escribo porque tenemos novedades y beneficios especiales para clientes frecuentes. ¿Te paso el catálogo actualizado?`,
         };
       }),
-      actions: [{ label: 'Ver Contactos', route: '/contacts' }],
+      actions: canSeeFinancials
+        ? [
+            {
+              label: 'Lanzar Broadcast Recompra (CPA 0)',
+              route: '/profitability/repurchase',
+            },
+            { label: 'Ver Contactos', route: '/contacts' },
+          ]
+        : [{ label: 'Ver Contactos', route: '/contacts' }],
       follow_up_prompts: buildQuickPrompts(canSeeFinancials).slice(0, 3),
       ai_ready: true,
     });

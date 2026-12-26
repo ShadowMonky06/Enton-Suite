@@ -2587,9 +2587,9 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
   const q = c.req.query('q')?.trim().toLowerCase();
 
   const [tenantRow, taxConfig, salesRes, varsRes] = await Promise.all([
-    c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
+    c.env.DB.prepare('SELECT name, currency FROM tenants WHERE id = ?')
       .bind(tenantId)
-      .first<{ currency: string }>(),
+      .first<{ name: string; currency: string }>(),
     loadTenantTaxConfig(c.env.DB, tenantId),
     c.env.DB.prepare(
       `SELECT dos.*,
@@ -2598,6 +2598,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
               d.primary_contact_id AS contact_id,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
               ct.phone AS contact_phone,
+              ct.document_id AS contact_document_id,
               ct.whatsapp_username AS contact_whatsapp_username,
               ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               ct.city AS contact_city,
@@ -2734,6 +2735,9 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
       contact_id: r.contact_id ? String(r.contact_id) : null,
       contact_name: String(r.contact_name ?? '').trim() || null,
       contact_phone: r.contact_phone ? String(r.contact_phone) : null,
+      contact_document_id: r.contact_document_id
+        ? String(r.contact_document_id)
+        : null,
       contact_whatsapp_username: r.contact_whatsapp_username
         ? String(r.contact_whatsapp_username)
         : null,
@@ -2741,6 +2745,15 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
         ? String(r.contact_whatsapp_bsuid)
         : null,
       contact_city: r.contact_city ? String(r.contact_city) : null,
+      courier_name: r.courier_name ? String(r.courier_name) : null,
+      shipping_address: r.shipping_address ? String(r.shipping_address) : null,
+      shipping_reference: r.shipping_reference
+        ? String(r.shipping_reference)
+        : null,
+      courier_tracking_code: r.courier_tracking_code
+        ? String(r.courier_tracking_code)
+        : null,
+      label_printed_at: r.label_printed_at ? String(r.label_printed_at) : null,
       owner_name: r.owner_name ? String(r.owner_name) : null,
       offer_code: String(r.offer_code_snapshot),
       offer_name: String(r.offer_name_snapshot),
@@ -2790,6 +2803,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
     resolved > 0 ? Math.round((counts.delivered / resolved) * 1000) / 10 : null;
 
   return c.json({
+    tenant_name: tenantRow?.name ?? '',
     currency: tenantRow?.currency ?? 'PEN',
     tax_config: taxConfig,
     counts: {
@@ -3201,6 +3215,149 @@ profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
     },
     201
   );
+});
+
+const patchShippingMetaSchema = z.object({
+  courier_name: z.string().max(80).nullable().optional(),
+  shipping_address: z.string().max(260).nullable().optional(),
+  shipping_reference: z.string().max(200).nullable().optional(),
+  courier_tracking_code: z.string().max(100).nullable().optional(),
+  mark_printed: z.boolean().optional(),
+});
+
+profitabilityRoutes.patch('/fulfillment/:saleId/shipping', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const saleId = c.req.param('saleId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchShippingMetaSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Datos de envío/rótulo inválidos.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const sale = await c.env.DB.prepare(
+    `SELECT dos.id, dos.courier_name, dos.shipping_address, dos.shipping_reference,
+            dos.courier_tracking_code, dos.label_printed_at, d.owner_id AS deal_owner_id
+     FROM deal_offer_sales dos
+     JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+     WHERE dos.id = ? AND dos.tenant_id = ?`
+  )
+    .bind(saleId, tenantId)
+    .first<{
+      id: string;
+      courier_name: string | null;
+      shipping_address: string | null;
+      shipping_reference: string | null;
+      courier_tracking_code: string | null;
+      label_printed_at: string | null;
+      deal_owner_id: string | null;
+    }>();
+
+  if (!sale) {
+    return c.json({ error: 'Pedido no encontrado.' }, 404);
+  }
+  if (repRestricted && sale.deal_owner_id !== user.userId) {
+    return c.json(
+      { error: 'Solo puedes editar datos de despacho de tus propios pedidos.' },
+      403
+    );
+  }
+
+  const d = parsed.data;
+  const nextCourier =
+    d.courier_name !== undefined
+      ? d.courier_name?.trim() || null
+      : sale.courier_name;
+  const nextAddress =
+    d.shipping_address !== undefined
+      ? d.shipping_address?.trim() || null
+      : sale.shipping_address;
+  const nextRef =
+    d.shipping_reference !== undefined
+      ? d.shipping_reference?.trim() || null
+      : sale.shipping_reference;
+  const nextCode =
+    d.courier_tracking_code !== undefined
+      ? d.courier_tracking_code?.trim() || null
+      : sale.courier_tracking_code;
+  const nextPrintedAt = d.mark_printed
+    ? new Date().toISOString().replace('T', ' ').slice(0, 19)
+    : sale.label_printed_at;
+
+  await c.env.DB.prepare(
+    `UPDATE deal_offer_sales
+     SET courier_name = ?, shipping_address = ?, shipping_reference = ?,
+         courier_tracking_code = ?, label_printed_at = ?
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(
+      nextCourier,
+      nextAddress,
+      nextRef,
+      nextCode,
+      nextPrintedAt,
+      saleId,
+      tenantId
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    id: saleId,
+    courier_name: nextCourier,
+    shipping_address: nextAddress,
+    shipping_reference: nextRef,
+    courier_tracking_code: nextCode,
+    label_printed_at: nextPrintedAt,
+  });
+});
+
+const markPrintedBatchSchema = z.object({
+  sale_ids: z.array(z.string().min(1)).min(1).max(100),
+});
+
+profitabilityRoutes.post('/fulfillment/mark-printed', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const body = await c.req.json().catch(() => null);
+  const parsed = markPrintedBatchSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Lista de pedidos inválida.' }, 400);
+  }
+
+  const nowSql = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const uniqueIds = Array.from(new Set(parsed.data.sale_ids));
+  const placeholders = uniqueIds.map(() => '?').join(',');
+
+  if (repRestricted) {
+    await c.env.DB.prepare(
+      `UPDATE deal_offer_sales
+       SET label_printed_at = ?
+       WHERE tenant_id = ? AND id IN (${placeholders})
+         AND deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND owner_id = ?)`
+    )
+      .bind(nowSql, tenantId, ...uniqueIds, tenantId, user.userId)
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE deal_offer_sales
+       SET label_printed_at = ?
+       WHERE tenant_id = ? AND id IN (${placeholders})`
+    )
+      .bind(nowSql, tenantId, ...uniqueIds)
+      .run();
+  }
+
+  return c.json({
+    ok: true,
+    marked_count: uniqueIds.length,
+    label_printed_at: nowSql,
+  });
 });
 
 // ============================================================================

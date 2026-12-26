@@ -11,6 +11,8 @@ import {
   AuditActivity,
   AuthUser,
   AutomationWorkflow,
+  BroadcastCampaignDetailResponse,
+  BroadcastCampaignsResponse,
   BulkImportProductRow,
   BulkImportProductsResponse,
   BusinessModel,
@@ -55,6 +57,7 @@ import {
   InboxChannel,
   InboxMessage,
   InboxSuggestReplyResponse,
+  LaunchRepurchaseBroadcastResponse,
   LoginMotionStyle,
   MediaCategory,
   MediaFileSummary,
@@ -79,6 +82,7 @@ import {
   QuickReply,
   RepCommissionRule,
   ReplenishmentResponse,
+  RepurchaseAudienceResponse,
   SalesOffer,
   StockKardexResponse,
   Tag,
@@ -2310,5 +2314,82 @@ export const apiClient = {
     request<{ ok: boolean; id: string; status: string }>(
       `/api/v1/commissions/settlements/${encodeURIComponent(settlementId)}`,
       { method: 'PATCH', body: payload }
+    ),
+
+  // --- Logística de Rótulos / Guías de Despacho (Fase 22) ---
+  patchFulfillmentShipping: (
+    saleId: string,
+    payload: {
+      courier_name?: string | null;
+      shipping_address?: string | null;
+      shipping_reference?: string | null;
+      courier_tracking_code?: string | null;
+      mark_printed?: boolean;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      id: string;
+      courier_name: string | null;
+      shipping_address: string | null;
+      shipping_reference: string | null;
+      courier_tracking_code: string | null;
+      label_printed_at: string | null;
+    }>(`/api/v1/profitability/fulfillment/${encodeURIComponent(saleId)}/shipping`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  markFulfillmentLabelsPrinted: (saleIds: string[]) =>
+    request<{ ok: boolean; marked_count: number; label_printed_at: string }>(
+      '/api/v1/profitability/fulfillment/mark-printed',
+      {
+        method: 'POST',
+        body: { sale_ids: saleIds },
+      }
+    ),
+
+  // --- Campañas / Broadcasts de Recompra con Plantillas Meta (CPA S/ 0) ---
+  getRepurchaseAudience: (params?: {
+    min_days?: number;
+    cooldown_days?: number;
+    q?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.min_days != null) qs.set('min_days', String(params.min_days));
+    if (params?.cooldown_days != null) {
+      qs.set('cooldown_days', String(params.cooldown_days));
+    }
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<RepurchaseAudienceResponse>(
+      `/api/v1/broadcasts/repurchase-audience${suffix}`
+    );
+  },
+
+  getBroadcastCampaigns: () =>
+    request<BroadcastCampaignsResponse>('/api/v1/broadcasts/campaigns'),
+
+  getBroadcastCampaignDetail: (campaignId: string) =>
+    request<BroadcastCampaignDetailResponse>(
+      `/api/v1/broadcasts/campaigns/${encodeURIComponent(campaignId)}`
+    ),
+
+  launchRepurchaseBroadcast: (payload: {
+    name: string;
+    template_name: string;
+    template_language?: string;
+    template_body_preview?: string;
+    template_param_templates?: string[];
+    contact_ids: string[];
+    min_days_since_delivery?: number;
+    skip_recent_cooldown_days?: number;
+  }) =>
+    request<LaunchRepurchaseBroadcastResponse>(
+      '/api/v1/broadcasts/repurchase/launch',
+      {
+        method: 'POST',
+        body: payload,
+      }
     ),
 };

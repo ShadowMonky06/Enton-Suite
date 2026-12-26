@@ -234,6 +234,23 @@ export const PublicOrderTrackingPage: React.FC = () => {
             </span>
             {order.customer_city && <span>Destino: {order.customer_city}</span>}
           </div>
+
+          {(order.courier_name || order.courier_tracking_code) && (
+            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-200">
+                <Truck className="h-4 w-4 text-sky-400 shrink-0" />
+                <span>
+                  Courier:{' '}
+                  <strong>{order.courier_name || 'Despacho asignado'}</strong>
+                </span>
+              </div>
+              {order.courier_tracking_code && (
+                <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-[11px] text-sky-300">
+                  Guía: {order.courier_tracking_code}
+                </span>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Detalle de productos y variantes */}

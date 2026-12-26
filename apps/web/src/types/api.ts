@@ -1697,9 +1697,15 @@ export interface FulfillmentItem {
   contact_id?: string | null;
   contact_name: string | null;
   contact_phone: string | null;
+  contact_document_id?: string | null;
   contact_whatsapp_username?: string | null;
   contact_whatsapp_bsuid?: string | null;
   contact_city: string | null;
+  courier_name?: string | null;
+  shipping_address?: string | null;
+  shipping_reference?: string | null;
+  courier_tracking_code?: string | null;
+  label_printed_at?: string | null;
   owner_name: string | null;
   offer_code: string;
   offer_name: string;
@@ -1731,6 +1737,7 @@ export interface FulfillmentItem {
 }
 
 export interface FulfillmentQueueResponse {
+  tenant_name?: string;
   currency: string;
   tax_config: ProfitabilityTaxConfig;
   counts: {
@@ -2128,6 +2135,8 @@ export interface PublicOrderTrackingResponse {
     sold_at: string;
     delivered_at: string | null;
     returned_at: string | null;
+    courier_name?: string | null;
+    courier_tracking_code?: string | null;
     variants: Array<{
       product_name: string;
       variant_label: string;
@@ -2301,5 +2310,134 @@ export interface CommissionSettlementDetailResponse {
     item_kind: 'earned' | 'return_penalty';
     sold_at: string | null;
     delivered_at: string | null;
+  }>;
+}
+
+export interface RepurchaseAudienceContact {
+  contact_id: string;
+  first_name: string;
+  last_name: string;
+  contact_name: string;
+  phone: string | null;
+  whatsapp_username: string | null;
+  whatsapp_bsuid: string | null;
+  city: string | null;
+  orders_count: number;
+  lifetime_cents: number;
+  last_offer_name: string;
+  last_delivered_at: string;
+  days_since: number;
+  last_broadcast_sent_at: string | null;
+  days_since_last_broadcast: number | null;
+  has_whatsapp_target: boolean;
+  in_cooldown: boolean;
+}
+
+export interface RepurchaseAudienceResponse {
+  currency: string;
+  tenant_name: string;
+  whatsapp_connected: boolean;
+  whatsapp_provider: string;
+  min_days: number;
+  cooldown_days: number;
+  summary: {
+    eligible_count: number;
+    contactable_count: number;
+    recently_messaged_count: number;
+    potential_lifetime_cents: number;
+  };
+  audience: RepurchaseAudienceContact[];
+}
+
+export interface BroadcastCampaignSummary {
+  id: string;
+  name: string;
+  template_name: string;
+  template_language: string;
+  template_body_preview: string;
+  template_params: string[];
+  min_days_since_delivery: number;
+  status: 'draft' | 'sending' | 'completed' | 'partial' | 'failed';
+  delivery_mode: 'live' | 'sandbox';
+  total_recipients: number;
+  sent_count: number;
+  failed_count: number;
+  skipped_count: number;
+  replied_count: number;
+  reply_rate_pct: number;
+  repurchased_orders: number;
+  delivered_repurchased_orders: number;
+  conversion_rate_pct: number;
+  attributed_revenue_cents: number;
+  attributed_contribution_cents: number;
+  ad_spend_cents: number;
+  real_cpa_cents: number;
+  created_by_name: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface BroadcastCampaignsResponse {
+  currency: string;
+  totals: {
+    campaigns_count: number;
+    total_sent: number;
+    total_replied: number;
+    total_repurchased_orders: number;
+    total_attributed_revenue_cents: number;
+    total_attributed_contribution_cents: number;
+    benchmark_paid_cpa_cents: number;
+    estimated_ad_savings_cents: number;
+    real_cpa_cents: number;
+  };
+  campaigns: BroadcastCampaignSummary[];
+}
+
+export interface BroadcastCampaignDetailResponse {
+  campaign: Record<string, unknown>;
+  recipients: Array<{
+    id: string;
+    contact_id: string;
+    contact_name: string;
+    contact_phone: string | null;
+    contact_whatsapp_username: string | null;
+    contact_whatsapp_bsuid: string | null;
+    contact_city: string | null;
+    conversation_id: string | null;
+    status: 'pending' | 'sent' | 'failed' | 'skipped';
+    delivery_mode: 'live' | 'sandbox';
+    rendered_body: string;
+    external_message_id: string | null;
+    error_message: string | null;
+    sent_at: string | null;
+    replied: boolean;
+    repurchased_revenue_cents: number;
+  }>;
+}
+
+export interface LaunchRepurchaseBroadcastResponse {
+  campaign: {
+    id: string;
+    name: string;
+    template_name: string;
+    template_language: string;
+    status: string;
+    delivery_mode: 'live' | 'sandbox';
+    total_recipients: number;
+    sent_count: number;
+    failed_count: number;
+    skipped_count: number;
+    completed_at: string;
+  };
+  recipients: Array<{
+    id: string;
+    contact_id: string;
+    contact_name: string;
+    conversation_id?: string;
+    status: string;
+    delivery_mode?: string;
+    rendered_body?: string;
+    error_message?: string | null;
   }>;
 }

@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Building2,
+  Megaphone,
   Package,
   PieChart,
   Receipt,
@@ -22,6 +23,7 @@ import { FulfillmentQueueView } from './FulfillmentQueueView';
 import { OfferProfitabilityView } from './OfferProfitabilityView';
 import { OffersBuilderView } from './OffersBuilderView';
 import { ProductsVariantsView } from './ProductsVariantsView';
+import { RepurchaseBroadcastsView } from './RepurchaseBroadcastsView';
 import { TaxConfigModal } from './TaxConfigModal';
 
 type ProfitabilityTab =
@@ -29,6 +31,7 @@ type ProfitabilityTab =
   | 'offers'
   | 'products'
   | 'fulfillment'
+  | 'repurchase'
   | 'commissions';
 
 const DEFAULT_TAX_CONFIG: ProfitabilityTaxConfig = {
@@ -72,9 +75,11 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
         ? 'offers'
         : location.pathname.includes('/profitability/fulfillment')
           ? 'fulfillment'
-          : location.pathname.includes('/profitability/commissions')
-            ? 'commissions'
-            : 'overview';
+          : location.pathname.includes('/profitability/repurchase')
+            ? 'repurchase'
+            : location.pathname.includes('/profitability/commissions')
+              ? 'commissions'
+              : 'overview';
 
   // Privacidad estricta: CLIENT_MEMBER solo accede a sus Entregas y Mis Comisiones (cero COGS, márgenes ni IGV)
   const activeTab: ProfitabilityTab =
@@ -92,6 +97,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
     if (tab === 'overview') navigate('/profitability');
     else if (tab === 'offers') navigate('/profitability/offers');
     else if (tab === 'fulfillment') navigate('/profitability/fulfillment');
+    else if (tab === 'repurchase') navigate('/profitability/repurchase');
     else if (tab === 'commissions') navigate('/profitability/commissions');
     else navigate('/profitability/products');
   };
@@ -213,6 +219,11 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
                   icon: Truck,
                 },
                 {
+                  id: 'repurchase',
+                  label: 'Recompra (CPA 0)',
+                  icon: Megaphone,
+                },
+                {
                   id: 'commissions',
                   label: 'Comisiones',
                   icon: Wallet,
@@ -277,6 +288,8 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
           taxConfig={taxConfig}
           onOpenTaxModal={() => setTaxModalOpen(true)}
         />
+      ) : activeTab === 'repurchase' ? (
+        <RepurchaseBroadcastsView currency={currency} />
       ) : activeTab === 'commissions' ? (
         <CommissionsPanel />
       ) : (

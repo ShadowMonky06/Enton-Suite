@@ -8,7 +8,9 @@ import {
   Download,
   GitBranch,
   Link2,
+  MapPin,
   PackageCheck,
+  Printer,
   RotateCcw,
   Search,
   Sparkles,
@@ -35,6 +37,15 @@ import {
   PaymentMethod,
   ProfitabilityTaxConfig,
 } from '../../types/api';
+import { ShippingLabelsModal } from './ShippingLabelsModal';
+
+const COURIER_PRESETS = [
+  'Shalom',
+  'Olva Courier',
+  'Motorizado',
+  'Marvisur',
+  'Recojo en tienda',
+];
 
 const PAYMENT_METHODS: Array<{ id: PaymentMethod; label: string }> = [
   { id: 'CASH', label: 'Efectivo / Courier COD' },
@@ -56,8 +67,12 @@ function exportDispatchCsv(items: FulfillmentItem[], currency: string) {
     'Pedido',
     'Estado',
     'Cliente',
+    'DNI/Doc',
     'Telefono',
     'Ciudad',
+    'Courier',
+    'Direccion / Agencia',
+    'Guia Courier',
     'Oferta',
     'Variantes (SKU)',
     `Total (${currency})`,
@@ -79,8 +94,12 @@ function exportDispatchCsv(items: FulfillmentItem[], currency: string) {
       i.deal_title,
       STATUS_BADGE[i.fulfillment_status].label,
       i.contact_name || '',
+      i.contact_document_id || '',
       waDisp.canOpenWhatsApp ? waDisp.label : i.contact_phone || '',
       i.contact_city || '',
+      i.courier_name || '',
+      i.shipping_address || '',
+      i.courier_tracking_code || '',
       `${i.quantity_packs}x ${i.offer_name}`,
       i.variants
         .map((v) => `${v.quantity}x ${v.product_name} ${v.variant_label} (${v.sku})`)
@@ -136,7 +155,7 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
   onOpenTaxModal,
 }) => {
   const qc = useQueryClient();
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const { toast } = useToast();
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
@@ -158,6 +177,18 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
   const [collectMethod, setCollectMethod] = useState<PaymentMethod>('CASH');
   const [collectRef, setCollectRef] = useState('');
   const [collectNotes, setCollectNotes] = useState('');
+
+  // Fase 22: selección en lote + edición de courier/dirección + visor de rótulos con QR
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [labelPreviewItems, setLabelPreviewItems] = useState<FulfillmentItem[]>(
+    []
+  );
+  const [shippingEditItem, setShippingEditItem] =
+    useState<FulfillmentItem | null>(null);
+  const [courierInput, setCourierInput] = useState('');
+  const [addressInput, setAddressInput] = useState('');
+  const [referenceInput, setReferenceInput] = useState('');
+  const [guideCodeInput, setGuideCodeInput] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['profitability-fulfillment', statusFilter, q],
@@ -291,6 +322,53 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
         description: err.message,
         variant: 'error',
       });
+    },
+  });
+
+  const saveShippingMutation = useMutation({
+    mutationFn: ({
+      saleId,
+      courier_name,
+      shipping_address,
+      shipping_reference,
+      courier_tracking_code,
+    }: {
+      saleId: string;
+      courier_name: string | null;
+      shipping_address: string | null;
+      shipping_reference: string | null;
+      courier_tracking_code: string | null;
+    }) =>
+      apiClient.patchFulfillmentShipping(saleId, {
+        courier_name,
+        shipping_address,
+        shipping_reference,
+        courier_tracking_code,
+      }),
+    onSuccess: () => {
+      setShippingEditItem(null);
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
+      toast({
+        title: 'Datos de envío y courier guardados',
+        description:
+          'Ya figuran en el rótulo imprimible y en el enlace público de seguimiento.',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo guardar datos de envío',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const markPrintedMutation = useMutation({
+    mutationFn: (saleIds: string[]) =>
+      apiClient.markFulfillmentLabelsPrinted(saleIds),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
     },
   });
 
@@ -503,7 +581,7 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative flex-1 sm:w-60">
+          <div className="relative flex-1 sm:w-56">
             <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={q}
@@ -512,6 +590,49 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
               className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
             />
           </div>
+          {items.some((i) => i.fulfillment_status === 'pending') && (
+            <button
+              type="button"
+              onClick={() => {
+                const pendingIds = items
+                  .filter((i) => i.fulfillment_status === 'pending')
+                  .map((i) => i.id);
+                const allSelected =
+                  pendingIds.length > 0 &&
+                  pendingIds.every((id) => selectedIds.includes(id));
+                setSelectedIds(allSelected ? [] : pendingIds);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 text-xs font-medium text-slate-300 transition-colors shrink-0"
+            >
+              Sel. por despachar
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={() => {
+              const target =
+                selectedIds.length > 0
+                  ? items.filter((i) => selectedIds.includes(i.id))
+                  : items.filter((i) => i.fulfillment_status !== 'returned');
+              if (target.length === 0) {
+                toast({
+                  title: 'Sin pedidos activos para rotular',
+                  description:
+                    'Selecciona al menos un pedido o filtra pedidos por despachar/en camino.',
+                  variant: 'info',
+                });
+                return;
+              }
+              setLabelPreviewItems(target);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white transition-colors shrink-0"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            {selectedIds.length > 0
+              ? `Imprimir rótulos (${selectedIds.length})`
+              : 'Imprimir rótulos'}
+          </button>
           <button
             type="button"
             disabled={items.length === 0}
@@ -526,7 +647,7 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/40 disabled:opacity-45 text-xs font-semibold text-slate-200 transition-colors shrink-0"
           >
             <Download className="h-3.5 w-3.5 text-indigo-400" />
-            Exportar despacho (CSV)
+            Exportar CSV
           </button>
         </div>
       </div>
@@ -541,13 +662,31 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
         <div className="space-y-3">
           {items.map((item) => {
             const st = STATUS_BADGE[item.fulfillment_status];
+            const isSelected = selectedIds.includes(item.id);
             return (
               <article
                 key={item.id}
-                className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className={`surface-card rounded-2xl border bg-slate-900/85 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
+                  isSelected
+                    ? 'border-indigo-500/70 ring-1 ring-indigo-500/25'
+                    : 'border-slate-800/90'
+                }`}
               >
                 <div className="space-y-2 min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      aria-label={`Seleccionar ${item.deal_title} para imprimir rótulo`}
+                      onChange={(e) =>
+                        setSelectedIds((prev) =>
+                          e.target.checked
+                            ? Array.from(new Set([...prev, item.id]))
+                            : prev.filter((id) => id !== item.id)
+                        )
+                      }
+                      className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-indigo-500 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                    />
                     <StatusBadge label={st.label} variant={st.variant} />
                     <Link
                       to={`/deals/${item.deal_id}`}
@@ -558,6 +697,15 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
                     <span className="text-xs font-bold tabular-nums text-emerald-400">
                       {formatMoneyFromCents(item.gross_revenue_cents, currency)}
                     </span>
+                    {item.label_printed_at && (
+                      <span
+                        title={`Última impresión: ${formatDateTime(item.label_printed_at)}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                      >
+                        <Printer className="h-2.5 w-2.5" />
+                        Rótulo impreso
+                      </span>
+                    )}
                     {item.fulfillment_status !== 'returned' &&
                       (item.balance_due_cents ?? 0) > 0 && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums bg-amber-500/15 text-amber-300 border border-amber-500/35">
@@ -606,6 +754,30 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
                     </span>
                   </div>
 
+                  {(item.courier_name ||
+                    item.shipping_address ||
+                    item.courier_tracking_code) && (
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-300">
+                      {item.courier_name && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/10 border border-sky-500/25 text-sky-300 font-medium">
+                          <Truck className="h-3 w-3" />
+                          {item.courier_name}
+                        </span>
+                      )}
+                      {item.courier_tracking_code && (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-[10px] text-slate-300">
+                          Guía: {item.courier_tracking_code}
+                        </span>
+                      )}
+                      {item.shipping_address && (
+                        <span className="inline-flex items-center gap-1 text-slate-400 truncate max-w-md">
+                          <MapPin className="h-3 w-3 text-slate-500 shrink-0" />
+                          {item.shipping_address}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {/* Oferta y Variantes exactas */}
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-[11px] font-semibold text-indigo-200">
@@ -644,6 +816,32 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
 
                 {/* Acciones 1 clic */}
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShippingEditItem(item);
+                      setCourierInput(item.courier_name ?? '');
+                      setAddressInput(item.shipping_address ?? '');
+                      setReferenceInput(item.shipping_reference ?? '');
+                      setGuideCodeInput(item.courier_tracking_code ?? '');
+                    }}
+                    title="Editar courier, dirección o número de guía"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-sky-500/40 text-xs font-medium text-slate-200"
+                  >
+                    <MapPin className="h-3.5 w-3.5 text-sky-400" />
+                    Envío
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setLabelPreviewItems([item])}
+                    title="Vista previa e impresión de rótulo térmico / A4 con QR"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-xs font-semibold text-indigo-200"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Rótulo
+                  </button>
+
                   {item.tracking_token && (
                     <button
                       type="button"
@@ -937,6 +1135,138 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
           </div>
         </form>
       </Modal>
+
+      {/* Modal datos de courier / dirección de despacho para rótulo */}
+      <Modal
+        open={Boolean(shippingEditItem)}
+        onClose={() => setShippingEditItem(null)}
+        title={`Datos de despacho · ${shippingEditItem?.contact_name || shippingEditItem?.deal_title || ''}`}
+        subtitle="Se imprimen en el rótulo térmico/A4 y el courier + código de guía se muestran al cliente en /track/:token."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!shippingEditItem) return;
+            saveShippingMutation.mutate({
+              saleId: shippingEditItem.id,
+              courier_name: courierInput.trim() || null,
+              shipping_address: addressInput.trim() || null,
+              shipping_reference: referenceInput.trim() || null,
+              courier_tracking_code: guideCodeInput.trim() || null,
+            });
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs text-slate-300 mb-1.5">
+              Courier / Agencia
+            </label>
+            <div className="flex flex-wrap gap-1.5 mb-2">
+              {COURIER_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCourierInput(preset)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                    courierInput === preset
+                      ? 'bg-indigo-600 border-indigo-500 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={courierInput}
+              onChange={(e) => setCourierInput(e.target.value)}
+              placeholder="Ej. Shalom, Olva Courier, Motorizado Lima..."
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1.5">
+              Dirección exacta o agencia destino
+            </label>
+            <input
+              type="text"
+              value={addressInput}
+              onChange={(e) => setAddressInput(e.target.value)}
+              placeholder="Ej. Agencia Shalom Av. Parra 420 / Jr. Larco 345 Miraflores"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Referencia / Distrito
+              </label>
+              <input
+                type="text"
+                value={referenceInput}
+                onChange={(e) => setReferenceInput(e.target.value)}
+                placeholder="Ej. Puerta negra, preguntar por María"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Nro. de guía / Clave recojo
+              </label>
+              <input
+                type="text"
+                value={guideCodeInput}
+                onChange={(e) => setGuideCodeInput(e.target.value)}
+                placeholder="Ej. SH-884120 / Clave 4590"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShippingEditItem(null)}
+              className="px-4 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saveShippingMutation.isPending}
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              {saveShippingMutation.isPending ? 'Guardando...' : 'Guardar datos'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal de vista previa e impresión de rótulos térmicos / A4 con QR */}
+      <ShippingLabelsModal
+        open={labelPreviewItems.length > 0}
+        onClose={() => setLabelPreviewItems([])}
+        items={labelPreviewItems}
+        currency={currency}
+        tenantName={data.tenant_name || activeTenant?.name || 'Enton Suite'}
+        tenantId={activeTenant?.id || 'default'}
+        onPrinted={(printedIds) => {
+          markPrintedMutation.mutate(printedIds);
+          setSelectedIds([]);
+          toast({
+            title:
+              printedIds.length === 1
+                ? 'Rótulo enviado a impresión'
+                : `${printedIds.length} rótulos enviados a impresión`,
+            description:
+              'Cada guía incluye QR de seguimiento en vivo y monto COD.',
+            variant: 'success',
+          });
+        }}
+      />
     </div>
   );
 };
