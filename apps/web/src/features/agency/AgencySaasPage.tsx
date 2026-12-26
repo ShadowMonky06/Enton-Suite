@@ -109,6 +109,7 @@ export const AgencySaasPage: React.FC = () => {
   const [editMaxStorageMb, setEditMaxStorageMb] = useState('1000');
   const [editAiLimit, setEditAiLimit] = useState('150');
   const [editRetentionDays, setEditRetentionDays] = useState('90');
+  const [editAiSuiteOverride, setEditAiSuiteOverride] = useState(false);
   const [editPhone, setEditPhone] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
@@ -169,6 +170,7 @@ export const AgencySaasPage: React.FC = () => {
           0,
           Math.floor(Number(editRetentionDays) || 0)
         ),
+        ai_suite_override: editAiSuiteOverride,
         billing_contact_phone: editPhone.trim() || null,
         billing_notes: editNotes.trim(),
       });
@@ -247,6 +249,7 @@ export const AgencySaasPage: React.FC = () => {
     setEditMaxStorageMb(String(t.max_storage_mb));
     setEditAiLimit(String(t.ai_daily_limit));
     setEditRetentionDays(String(t.media_retention_days));
+    setEditAiSuiteOverride(Boolean(t.ai_suite_override));
     setEditPhone(t.billing_contact_phone ?? '');
     setEditNotes(t.billing_notes ?? '');
   };
@@ -1030,6 +1033,26 @@ export const AgencySaasPage: React.FC = () => {
               </div>
             </div>
           </div>
+
+          <label className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <p className="text-xs font-semibold text-indigo-200">
+                Suite IA Escala (Pre-vendedor IA 24/7 + Auditoría Comercial IA)
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {editPlan === 'Escala'
+                  ? 'Incluido automáticamente en el Plan Escala.'
+                  : 'Activa este override para habilitar la Suite IA en un cliente Prueba/Pro (upsell o demo).'}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={editPlan === 'Escala' || editAiSuiteOverride}
+              disabled={editPlan === 'Escala'}
+              onChange={(e) => setEditAiSuiteOverride(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-600 text-indigo-600 shrink-0"
+            />
+          </label>
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">

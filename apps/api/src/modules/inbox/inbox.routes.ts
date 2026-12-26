@@ -27,6 +27,7 @@ import {
   readMediaBytes,
 } from '../../lib/media-storage';
 import { dispatchTenantNotification } from '../../lib/notifications-engine';
+import { maybeRunAiPresellerReply } from '../../lib/ai-preseller';
 import {
   computeConversationSlaState,
   loadTenantSlaConfig,
@@ -1316,6 +1317,8 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
              last_message_at = datetime('now'),
              last_outbound_at = datetime('now'),
              waiting_since = NULL,
+             ai_preseller_paused = 1,
+             ai_preseller_handoff_reason = 'human_replied',
              first_human_response_at = CASE
                WHEN first_human_response_at IS NULL AND first_inbound_at IS NOT NULL THEN datetime('now')
                ELSE first_human_response_at
@@ -1907,17 +1910,33 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
     channel: conv.channel,
   });
 
-  const autoReply = await maybeSendOffHoursAutoReply({
+  const aiPreReply = await maybeRunAiPresellerReply({
     env: c.env,
     ctx: getSafeExecutionCtx(c),
     tenantId,
     conversationId: conv.id,
     channel: conv.channel,
+    incomingText: textBody,
+    contactName: null,
     recipientPhone: conv.contact_phone,
     recipientEmail: conv.contact_email,
     externalThreadId: conv.external_thread_id,
     subject: conv.subject,
-  }).catch(() => ({ sent: false }));
+  }).catch(() => ({ handled: false }));
+
+  const autoReply = aiPreReply.handled
+    ? { sent: false }
+    : await maybeSendOffHoursAutoReply({
+        env: c.env,
+        ctx: getSafeExecutionCtx(c),
+        tenantId,
+        conversationId: conv.id,
+        channel: conv.channel,
+        recipientPhone: conv.contact_phone,
+        recipientEmail: conv.contact_email,
+        externalThreadId: conv.external_thread_id,
+        subject: conv.subject,
+      }).catch(() => ({ sent: false }));
 
   await dispatchTenantNotification({
     env: c.env,
@@ -1933,9 +1952,51 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
   }).catch(() => undefined);
 
   return c.json(
-    { ok: true, message_id: msgId, off_hours_auto_replied: autoReply.sent },
+    {
+      ok: true,
+      message_id: msgId,
+      ai_preseller_replied: aiPreReply.handled,
+      off_hours_auto_replied: autoReply.sent,
+    },
     201
   );
+});
+
+// Pausar o reanudar manualmente el Pre-vendedor IA en una conversación puntual
+inboxRoutes.patch('/conversations/:id/ai-preseller', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const convId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const paused = Boolean(
+    body && typeof body === 'object' && (body as { paused?: unknown }).paused
+  );
+
+  const conv = await c.env.DB.prepare(
+    `SELECT id, assigned_to_user_id FROM conversations WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(convId, tenantId)
+    .first<{ id: string; assigned_to_user_id: string | null }>();
+  if (!conv) {
+    return c.json({ error: 'Conversación no encontrada.' }, 404);
+  }
+  if (repRestricted && conv.assigned_to_user_id !== user.userId) {
+    return c.json({ error: 'No tienes acceso a esta conversación.' }, 403);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE conversations
+     SET ai_preseller_paused = ?,
+         ai_preseller_turns_used = CASE WHEN ? = 0 THEN 0 ELSE ai_preseller_turns_used END,
+         ai_preseller_handoff_reason = CASE WHEN ? = 1 THEN 'manual_pause' ELSE NULL END,
+         updated_at = datetime('now')
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(paused ? 1 : 0, paused ? 1 : 0, paused ? 1 : 0, convId, tenantId)
+    .run();
+
+  return c.json({ ok: true, id: convId, ai_preseller_paused: paused });
 });
 
 // Ejecutar verificación y reasignación inteligente de chats con SLA vencido

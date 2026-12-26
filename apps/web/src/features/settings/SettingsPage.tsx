@@ -32,6 +32,7 @@ import { InstagramMetaPanel } from './InstagramMetaPanel';
 import { NotificationPreferencesPanel } from './NotificationPreferencesPanel';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { SlaBusinessHoursCard } from './SlaBusinessHoursCard';
+import { AiPresellerCard } from './AiPresellerCard';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import {
@@ -1482,6 +1483,8 @@ export const SettingsPage: React.FC = () => {
               businessStatus={automationData.business_hours_status}
             />
           )}
+
+          {canManage && <AiPresellerCard canManage={canManage} />}
         </div>
       )}
 

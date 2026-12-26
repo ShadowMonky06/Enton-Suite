@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Brain,
   Calendar,
   Check,
   Clock,
@@ -38,9 +39,10 @@ import {
   getContactWhatsAppDisplay,
 } from '../../lib/formatters';
 import { CommissionsPanel } from '../profitability/CommissionsPanel';
+import { AiCommercialAuditPanel } from './AiCommercialAuditPanel';
 import { SlaVelocityPanel } from './SlaVelocityPanel';
 
-type ReportTab = 'daily' | 'operational' | 'commercial' | 'commissions';
+type ReportTab = 'daily' | 'operational' | 'commercial' | 'commissions' | 'ai_audit';
 type CommercialRange = '7d' | '30d' | '90d' | 'month' | 'all' | 'custom';
 
 function todayIso(): string {
@@ -231,7 +233,7 @@ export const ReportsPage: React.FC = () => {
             <Printer className="h-3.5 w-3.5" />
             Imprimir / PDF
           </button>
-          {tab !== 'commissions' && (
+          {tab !== 'commissions' && tab !== 'ai_audit' && (
             <button
               type="button"
               onClick={() => {
@@ -276,6 +278,15 @@ export const ReportsPage: React.FC = () => {
               label: isMember ? 'Mis Comisiones' : 'Comisiones de Asesores',
               icon: Wallet,
             },
+            ...(!isMember
+              ? [
+                  {
+                    id: 'ai_audit' as const,
+                    label: 'Auditoría IA',
+                    icon: Brain,
+                  },
+                ]
+              : []),
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -1314,6 +1325,9 @@ export const ReportsPage: React.FC = () => {
 
       {/* ==================== PESTAÑA 4: COMISIONES DE ASESORES ==================== */}
       {tab === 'commissions' && <CommissionsPanel />}
+
+      {/* ==================== PESTAÑA 5: AUDITORÍA COMERCIAL IA (PLAN ESCALA) ==================== */}
+      {tab === 'ai_audit' && !isMember && <AiCommercialAuditPanel />}
     </div>
   );
 };

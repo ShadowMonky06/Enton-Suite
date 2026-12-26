@@ -197,6 +197,13 @@ export function createTestD1(withSeed = true): {
     ),
     'utf8'
   );
+  const m27 = readFileSync(
+    resolve(
+      API_ROOT,
+      'migrations/0027_ai_preseller_and_commercial_audit.sql'
+    ),
+    'utf8'
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
@@ -223,6 +230,7 @@ export function createTestD1(withSeed = true): {
   sqlite.exec(m24);
   sqlite.exec(m25);
   sqlite.exec(m26);
+  sqlite.exec(m27);
 
   if (withSeed) {
     const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');

@@ -51,7 +51,8 @@ export type IdPrefix =
   | 'cnf'
   | 'cfmt'
   | 'ntf'
-  | 'psub';
+  | 'psub'
+  | 'aia';
 
 /**
  * Genera identificadores seguros con prefijo de dominio usando crypto.randomUUID().

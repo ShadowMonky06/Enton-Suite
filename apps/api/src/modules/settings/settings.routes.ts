@@ -1,5 +1,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import {
+  loadTenantAiPresellerBundle,
+  resolveTenantAiSuiteAccess,
+  simulateAiPresellerReply,
+} from '../../lib/ai-preseller';
 import { recordAuditLog } from '../../lib/audit';
 import {
   decryptSecret,
@@ -1434,5 +1439,164 @@ settingsRoutes.patch('/automation', requireOwnerOrAgency, async (c) => {
     business_hours_status: updatedSla.business_status,
     ...updatedSla.config,
   });
+});
+
+// --- FASE 27 (PRIORIDAD 4): CONFIGURACIÓN Y SIMULADOR DEL PRE-VENDEDOR IA (PLAN ESCALA) ---
+const patchAiPresellerSchema = z.object({
+  enabled: z.boolean().optional(),
+  mode: z.enum(['off_hours', 'always_until_human']).optional(),
+  tone: z.enum(['friendly', 'consultative', 'direct']).optional(),
+  max_turns: z.number().int().min(1).max(10).optional(),
+  include_stock: z.boolean().optional(),
+  include_offers: z.boolean().optional(),
+  handoff_keywords: z.string().max(400).optional(),
+  custom_instructions: z.string().max(1200).optional(),
+  channels: z
+    .array(z.enum(['WHATSAPP', 'INSTAGRAM', 'WEBCHAT']))
+    .min(1)
+    .max(3)
+    .optional(),
+});
+
+settingsRoutes.get('/ai-preseller', async (c) => {
+  const tenantId = c.get('tenantId');
+  const [bundle, sla] = await Promise.all([
+    loadTenantAiPresellerBundle(c.env.DB, tenantId),
+    loadTenantSlaConfig(c.env.DB, tenantId),
+  ]);
+  return c.json({
+    ...bundle,
+    business_hours_enabled: sla.config.business_hours_enabled,
+    business_hours_status: sla.business_status,
+  });
+});
+
+settingsRoutes.patch('/ai-preseller', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const access = await resolveTenantAiSuiteAccess(c.env.DB, tenantId);
+  if (!access.allowed) {
+    return c.json(
+      {
+        error:
+          'El Pre-vendedor IA 24/7 está incluido en el Plan Escala (o solicítalo a tu agencia como add-on).',
+        code: 'ESCALA_PLAN_REQUIRED',
+        current_plan: access.plan,
+      },
+      403
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchAiPresellerSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: 'Configuración de Pre-vendedor IA inválida.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const current = (await loadTenantAiPresellerBundle(c.env.DB, tenantId)).config;
+  const d = parsed.data;
+  const next = {
+    enabled: d.enabled ?? current.enabled,
+    mode: d.mode ?? current.mode,
+    tone: d.tone ?? current.tone,
+    max_turns: d.max_turns ?? current.max_turns,
+    include_stock: d.include_stock ?? current.include_stock,
+    include_offers: d.include_offers ?? current.include_offers,
+    handoff_keywords:
+      d.handoff_keywords !== undefined
+        ? d.handoff_keywords.trim()
+        : current.handoff_keywords,
+    custom_instructions:
+      d.custom_instructions !== undefined
+        ? d.custom_instructions.trim()
+        : current.custom_instructions,
+    channels: d.channels ?? current.channels,
+  };
+
+  await c.env.DB.prepare(
+    `UPDATE tenant_settings
+     SET ai_preseller_enabled = ?,
+         ai_preseller_mode = ?,
+         ai_preseller_tone = ?,
+         ai_preseller_max_turns = ?,
+         ai_preseller_include_stock = ?,
+         ai_preseller_include_offers = ?,
+         ai_preseller_handoff_keywords = ?,
+         ai_preseller_custom_instructions = ?,
+         ai_preseller_channels_json = ?,
+         updated_at = datetime('now')
+     WHERE tenant_id = ?`
+  )
+    .bind(
+      next.enabled ? 1 : 0,
+      next.mode,
+      next.tone,
+      next.max_turns,
+      next.include_stock ? 1 : 0,
+      next.include_offers ? 1 : 0,
+      next.handoff_keywords,
+      next.custom_instructions,
+      JSON.stringify(next.channels),
+      tenantId
+    )
+    .run();
+
+  await recordAuditLog(c.env.DB, {
+    tenantId,
+    actorUserId: user.userId,
+    category: 'TENANT',
+    event: 'AI_PRESELLER_UPDATED',
+    message: `Pre-vendedor IA ${next.enabled ? 'activado' : 'pausado'} (modo: ${next.mode}, máx ${next.max_turns} turnos).`,
+  });
+
+  const updated = await loadTenantAiPresellerBundle(c.env.DB, tenantId);
+  return c.json({ ok: true, ...updated });
+});
+
+settingsRoutes.post('/ai-preseller/simulate', requireOwnerOrAgency, async (c) => {
+  const tenantId = c.get('tenantId');
+  const access = await resolveTenantAiSuiteAccess(c.env.DB, tenantId);
+  if (!access.allowed) {
+    return c.json(
+      {
+        error: 'El simulador de Pre-vendedor IA requiere Plan Escala.',
+        code: 'ESCALA_PLAN_REQUIRED',
+      },
+      403
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const message =
+    body && typeof body === 'object' && typeof (body as { message?: unknown }).message === 'string'
+      ? (body as { message: string }).message.trim()
+      : '';
+  const contactName =
+    body && typeof body === 'object' && typeof (body as { contact_name?: unknown }).contact_name === 'string'
+      ? (body as { contact_name: string }).contact_name.trim()
+      : 'Camila';
+
+  if (message.length < 2 || message.length > 600) {
+    return c.json(
+      { error: 'Escribe un mensaje de cliente de prueba (2 a 600 caracteres).' },
+      400
+    );
+  }
+
+  const res = await simulateAiPresellerReply({
+    env: c.env,
+    tenantId,
+    incomingText: message,
+    contactName,
+    isOffHours: true,
+  });
+
+  return c.json({ ok: true, ...res });
 });
 

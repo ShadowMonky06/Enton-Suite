@@ -1,5 +1,12 @@
 import { Hono } from 'hono';
 import {
+  listAuditCandidates,
+  listRecentAiCommercialAudits,
+  runAiCommercialAudit,
+} from '../../lib/ai-commercial-audit';
+import { resolveTenantAiSuiteAccess } from '../../lib/ai-preseller';
+import { getTenantAiQuotaStatus } from '../../lib/enton-ai';
+import {
   computeConversationSlaState,
   loadTenantSlaConfig,
 } from '../../lib/sla-business-hours';
@@ -1518,4 +1525,87 @@ reportsRoutes.get('/sla', async (c) => {
     },
     by_rep: byRep,
   });
+});
+
+// --- FASE 27 (PRIORIDAD 4): AUDITORÍA COMERCIAL IA DE CHATS (PLAN ESCALA) ---
+reportsRoutes.get('/ai-audit', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  if (user.role === 'CLIENT_MEMBER') {
+    return c.json(
+      { error: 'Solo el propietario o la agencia pueden consultar la Auditoría Comercial IA.' },
+      403
+    );
+  }
+
+  const periodDaysRaw = Number(c.req.query('days') || 30);
+  const periodDays = [7, 15, 30, 60].includes(periodDaysRaw)
+    ? periodDaysRaw
+    : 30;
+
+  const [access, quota, candidates, audits] = await Promise.all([
+    resolveTenantAiSuiteAccess(c.env.DB, tenantId),
+    getTenantAiQuotaStatus(c.env.DB, tenantId),
+    listAuditCandidates({
+      db: c.env.DB,
+      tenantId,
+      periodDays,
+      limit: 12,
+    }),
+    listRecentAiCommercialAudits(c.env.DB, tenantId, 8),
+  ]);
+
+  return c.json({
+    access,
+    quota,
+    period_days: periodDays,
+    candidate_count: candidates.length,
+    audits: access.allowed ? audits : [],
+  });
+});
+
+reportsRoutes.post('/ai-audit/run', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  if (user.role === 'CLIENT_MEMBER') {
+    return c.json(
+      { error: 'Solo el propietario o la agencia pueden ejecutar auditorías comerciales IA.' },
+      403
+    );
+  }
+
+  const access = await resolveTenantAiSuiteAccess(c.env.DB, tenantId);
+  if (!access.allowed) {
+    return c.json(
+      {
+        error:
+          'La Auditoría Comercial IA de chats está disponible en el Plan Escala (o solicítala a tu agencia).',
+        code: 'ESCALA_PLAN_REQUIRED',
+        current_plan: access.plan,
+      },
+      403
+    );
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    days?: number;
+    conversation_id?: string | null;
+  };
+  const periodDays = [7, 15, 30, 60].includes(Number(body?.days))
+    ? Number(body.days)
+    : 30;
+  const conversationId =
+    typeof body?.conversation_id === 'string' && body.conversation_id.trim()
+      ? body.conversation_id.trim()
+      : null;
+
+  const result = await runAiCommercialAudit({
+    env: c.env,
+    tenantId,
+    userId: user.userId,
+    periodDays,
+    conversationId,
+  });
+
+  return c.json({ ok: true, audit: result.audit }, 201);
 });

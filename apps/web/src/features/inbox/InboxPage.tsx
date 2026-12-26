@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Banknote,
+  Bot,
   Building2,
   Check,
   CheckCheck,
@@ -151,12 +152,18 @@ const QUICK_REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '🙏', '🔥']
 function parseMessageMetadata(raw?: string | null): {
   reply_to: MessageReplySnapshot | null;
   reactions: MessageReaction[];
+  ai_preseller: boolean;
+  ai_turn: number | null;
 } {
-  if (!raw) return { reply_to: null, reactions: [] };
+  if (!raw) {
+    return { reply_to: null, reactions: [], ai_preseller: false, ai_turn: null };
+  }
   try {
     const parsed = JSON.parse(raw) as {
       reply_to?: MessageReplySnapshot | null;
       reactions?: MessageReaction[];
+      ai_preseller?: boolean;
+      turn?: number;
     };
     return {
       reply_to:
@@ -164,9 +171,11 @@ function parseMessageMetadata(raw?: string | null): {
           ? parsed.reply_to
           : null,
       reactions: Array.isArray(parsed.reactions) ? parsed.reactions : [],
+      ai_preseller: Boolean(parsed.ai_preseller),
+      ai_turn: typeof parsed.turn === 'number' ? parsed.turn : null,
     };
   } catch {
-    return { reply_to: null, reactions: [] };
+    return { reply_to: null, reactions: [], ai_preseller: false, ai_turn: null };
   }
 }
 
@@ -1469,10 +1478,30 @@ export const InboxPage: React.FC = () => {
     setTemplateModalOpen(true);
   };
 
+  const { data: aiPresellerData } = useQuery({
+    queryKey: ['settings-ai-preseller'],
+    queryFn: apiClient.getAiPresellerConfig,
+    staleTime: 60_000,
+  });
+
   const patchConvMutation = useMutation({
     mutationFn: (patch: Parameters<typeof apiClient.patchConversation>[1]) =>
       apiClient.patchConversation(selectedConvId!, patch),
     onSuccess: invalidateInbox,
+  });
+
+  const toggleAiPresellerMutation = useMutation({
+    mutationFn: (paused: boolean) =>
+      apiClient.toggleConversationAiPreseller(selectedConvId!, paused),
+    onSuccess: (res) => {
+      invalidateInbox();
+      toast({
+        title: res.ai_preseller_paused
+          ? 'Pre-vendedor IA pausado en este chat'
+          : 'Pre-vendedor IA reactivado en este chat',
+        variant: 'success',
+      });
+    },
   });
 
   const openConvMutation = useMutation({
@@ -2175,6 +2204,36 @@ export const InboxPage: React.FC = () => {
 
                 {/* Acciones rápidas móviles (iconos limpios 36×36px estilo app nativa) */}
                 <div className="flex lg:hidden items-center gap-0.5 shrink-0">
+                  {(aiPresellerData?.config.enabled ||
+                    Number(activeConv.ai_preseller_turns_used ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      disabled={toggleAiPresellerMutation.isPending}
+                      onClick={() =>
+                        toggleAiPresellerMutation.mutate(
+                          Number(activeConv.ai_preseller_paused ?? 0) !== 1
+                        )
+                      }
+                      aria-label={
+                        Number(activeConv.ai_preseller_paused ?? 0) === 1
+                          ? 'Reactivar Pre-vendedor IA'
+                          : 'Pausar Pre-vendedor IA'
+                      }
+                      title={
+                        Number(activeConv.ai_preseller_paused ?? 0) === 1
+                          ? 'Pre-vendedor IA pausado · Toca para reactivar'
+                          : 'Pre-vendedor IA activo · Toca para pausar'
+                      }
+                      className={`h-9 w-9 inline-flex items-center justify-center rounded-full transition-colors ${
+                        Number(activeConv.ai_preseller_paused ?? 0) === 1
+                          ? 'text-slate-400 hover:bg-slate-800/80'
+                          : 'text-indigo-400 bg-indigo-500/15 hover:bg-indigo-500/25'
+                      }`}
+                    >
+                      <Bot className="h-[18px] w-[18px]" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -2313,6 +2372,38 @@ export const InboxPage: React.FC = () => {
                     Info CRM
                   </button>
 
+                  {(aiPresellerData?.config.enabled ||
+                    Number(activeConv.ai_preseller_turns_used ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      disabled={toggleAiPresellerMutation.isPending}
+                      onClick={() =>
+                        toggleAiPresellerMutation.mutate(
+                          Number(activeConv.ai_preseller_paused ?? 0) !== 1
+                        )
+                      }
+                      title={
+                        Number(activeConv.ai_preseller_paused ?? 0) === 1
+                          ? 'Pre-vendedor IA pausado (humano a cargo). Clic para reactivar.'
+                          : 'Pre-vendedor IA activo en este chat. Clic para pausar.'
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                        Number(activeConv.ai_preseller_paused ?? 0) === 1
+                          ? 'bg-slate-800/90 text-slate-300 border-slate-700 hover:bg-slate-700'
+                          : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35 hover:bg-indigo-500/25'
+                      }`}
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      {Number(activeConv.ai_preseller_paused ?? 0) === 1
+                        ? 'IA Pausada'
+                        : `IA Activa${
+                            Number(activeConv.ai_preseller_turns_used ?? 0) > 0
+                              ? ` (${activeConv.ai_preseller_turns_used})`
+                              : ''
+                          }`}
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -2435,6 +2526,13 @@ export const InboxPage: React.FC = () => {
                               }`
                         }
                       >
+                        {msgMeta.ai_preseller && (
+                          <div className="mb-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/20 text-[10px] font-semibold text-indigo-100">
+                            <Bot className="h-3 w-3" />
+                            Pre-vendedor IA
+                            {msgMeta.ai_turn ? ` · Turno ${msgMeta.ai_turn}` : ''}
+                          </div>
+                        )}
                         {msgMeta.reply_to && (
                           <div
                             className={`mb-2 px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] ${

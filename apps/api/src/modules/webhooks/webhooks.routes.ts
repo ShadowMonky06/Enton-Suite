@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { maybeRunAiPresellerReply } from '../../lib/ai-preseller';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import {
   createId,
@@ -1113,15 +1114,28 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             preview: parsedMsg.body.trim().slice(0, 140),
             contact_name: profileName,
           });
-          await maybeSendOffHoursAutoReply({
+          const aiPreReply = await maybeRunAiPresellerReply({
             env: c.env,
             ctx: getSafeExecutionCtx(c),
             tenantId: tenant.id,
             conversationId: upserted.conversationId,
             channel: 'WHATSAPP',
+            incomingText: parsedMsg.body,
+            contactName: profileName,
             recipientPhone: externalThreadId,
             externalThreadId,
-          }).catch(() => undefined);
+          }).catch(() => ({ handled: false }));
+          if (!aiPreReply.handled) {
+            await maybeSendOffHoursAutoReply({
+              env: c.env,
+              ctx: getSafeExecutionCtx(c),
+              tenantId: tenant.id,
+              conversationId: upserted.conversationId,
+              channel: 'WHATSAPP',
+              recipientPhone: externalThreadId,
+              externalThreadId,
+            }).catch(() => undefined);
+          }
           await dispatchTenantNotification({
             env: c.env,
             ctx: getSafeExecutionCtx(c),
@@ -1355,18 +1369,34 @@ webhooksRoutes.post('/inbound/:tenant_slug', async (c) => {
       contact_name: d.from_name,
       channel: d.channel,
     });
-    await maybeSendOffHoursAutoReply({
+    const aiPreReply = await maybeRunAiPresellerReply({
       env: c.env,
       ctx: getSafeExecutionCtx(c),
       tenantId: tenant.id,
       conversationId: result.conversationId,
       channel: d.channel,
+      incomingText: d.body,
+      contactName: d.from_name,
       recipientPhone: d.from_phone?.trim() || null,
       recipientEmail: d.from_email?.trim() || null,
       externalThreadId:
         d.from_phone?.trim() || d.from_email?.trim() || d.from_handle?.trim() || null,
       subject: d.subject?.trim() || null,
-    }).catch(() => undefined);
+    }).catch(() => ({ handled: false }));
+    if (!aiPreReply.handled) {
+      await maybeSendOffHoursAutoReply({
+        env: c.env,
+        ctx: getSafeExecutionCtx(c),
+        tenantId: tenant.id,
+        conversationId: result.conversationId,
+        channel: d.channel,
+        recipientPhone: d.from_phone?.trim() || null,
+        recipientEmail: d.from_email?.trim() || null,
+        externalThreadId:
+          d.from_phone?.trim() || d.from_email?.trim() || d.from_handle?.trim() || null,
+        subject: d.subject?.trim() || null,
+      }).catch(() => undefined);
+    }
     await dispatchTenantNotification({
       env: c.env,
       ctx: getSafeExecutionCtx(c),
@@ -1865,14 +1895,26 @@ webhooksRoutes.post('/instagram/:tenant_slug', async (c) => {
         contact_name: contactDisplayName,
         channel: 'INSTAGRAM',
       });
-      await maybeSendOffHoursAutoReply({
+      const aiPreReply = await maybeRunAiPresellerReply({
         env: c.env,
         ctx: getSafeExecutionCtx(c),
         tenantId: tenant.id,
         conversationId: upserted.conversationId,
         channel: 'INSTAGRAM',
+        incomingText: m.body,
+        contactName: contactDisplayName,
         externalThreadId: m.senderIgsid,
-      }).catch(() => undefined);
+      }).catch(() => ({ handled: false }));
+      if (!aiPreReply.handled) {
+        await maybeSendOffHoursAutoReply({
+          env: c.env,
+          ctx: getSafeExecutionCtx(c),
+          tenantId: tenant.id,
+          conversationId: upserted.conversationId,
+          channel: 'INSTAGRAM',
+          externalThreadId: m.senderIgsid,
+        }).catch(() => undefined);
+      }
       await dispatchTenantNotification({
         env: c.env,
         ctx: getSafeExecutionCtx(c),

@@ -554,6 +554,9 @@ export interface ConversationListItem {
   waiting_minutes?: number | null;
   sla_state?: ConversationSlaState;
   first_response_seconds?: number | null;
+  ai_preseller_paused?: number;
+  ai_preseller_turns_used?: number;
+  ai_preseller_handoff_reason?: string | null;
   updated_at?: string;
   contact_name: string;
   contact_phone: string | null;
@@ -2558,6 +2561,9 @@ export interface AgencySaasTenantRow {
   max_storage_mb: number;
   ai_used_today: number;
   ai_daily_limit: number;
+  ai_suite_override?: boolean;
+  ai_suite_allowed?: boolean;
+  ai_preseller_enabled?: boolean;
   media_retention_days: number;
   wa_connected: boolean;
   onboarding_completed: number;
@@ -2837,4 +2843,98 @@ export interface VerifyInstagramChannelResponse {
   name: string | null;
   username: string | null;
   verified_at: string;
+}
+
+// --- FASE 27 (PRIORIDAD 4): PRE-VENDEDOR IA 24/7 + AUDITORÍA COMERCIAL IA (PLAN ESCALA) ---
+export type AiPresellerMode = 'off_hours' | 'always_until_human';
+export type AiPresellerTone = 'friendly' | 'consultative' | 'direct';
+
+export interface AiSuiteAccessStatus {
+  allowed: boolean;
+  plan: string;
+  ai_suite_override: boolean;
+  reason: 'plan_escala' | 'agency_override' | 'requires_escala_plan';
+}
+
+export interface AiPresellerConfig {
+  enabled: boolean;
+  mode: AiPresellerMode;
+  tone: AiPresellerTone;
+  max_turns: number;
+  include_stock: boolean;
+  include_offers: boolean;
+  handoff_keywords: string;
+  custom_instructions: string;
+  channels: Array<'WHATSAPP' | 'INSTAGRAM' | 'WEBCHAT'>;
+}
+
+export interface AiPresellerBundleResponse {
+  access: AiSuiteAccessStatus;
+  config: AiPresellerConfig;
+  quota: { used: number; limit: number };
+  business_hours_enabled: boolean;
+  business_hours_status: BusinessHoursLiveStatus;
+}
+
+export interface AiPresellerSimulateResponse {
+  ok: boolean;
+  reply: string;
+  handoff_triggered: boolean;
+  matched_keyword: string | null;
+  source: 'workers_ai' | 'catalog_fallback' | 'handoff';
+  model: string | null;
+}
+
+export interface AuditObjectionItem {
+  objection: string;
+  count: number;
+  tip: string;
+}
+
+export interface AuditRepCoachingItem {
+  rep_name: string;
+  chats_reviewed: number;
+  score: number;
+  strength: string;
+  improvement: string;
+}
+
+export interface AuditConversationFinding {
+  conversation_id: string;
+  contact_name: string;
+  rep_name: string;
+  channel: string;
+  deal_status: 'lost' | 'open_stalled' | 'no_deal';
+  issue_category:
+    | 'slow_response'
+    | 'price_objection'
+    | 'no_followup'
+    | 'stock_or_shipping'
+    | 'no_closing_question';
+  severity: 'high' | 'medium';
+  diagnosis: string;
+  recommended_reply: string;
+}
+
+export interface AiCommercialAuditRecord {
+  id: string;
+  scope: 'batch' | 'conversation';
+  conversation_id: string | null;
+  period_days: number;
+  analyzed_conversations: number;
+  overall_score: number;
+  summary_text: string;
+  top_objections: AuditObjectionItem[];
+  rep_coaching: AuditRepCoachingItem[];
+  findings: AuditConversationFinding[];
+  model_used: string | null;
+  created_at: string;
+}
+
+export interface AiCommercialAuditOverviewResponse {
+  access: AiSuiteAccessStatus;
+  quota: { used: number; limit: number };
+  period_days: number;
+  candidate_count: number;
+  audits: AiCommercialAuditRecord[];
 }

@@ -5,6 +5,11 @@ import {
   AgencySaasOverviewResponse,
   AgencyTemplate,
   AgencyUser,
+  AiCommercialAuditOverviewResponse,
+  AiCommercialAuditRecord,
+  AiPresellerBundleResponse,
+  AiPresellerConfig,
+  AiPresellerSimulateResponse,
   Appointment,
   AppointmentStatus,
   AssistantAskResponse,
@@ -2469,6 +2474,7 @@ export const apiClient = {
       max_storage_mb?: number;
       ai_daily_limit?: number;
       media_retention_days?: number;
+      ai_suite_override?: boolean;
       apply_plan_preset?: boolean;
     }
   ) =>
@@ -2747,5 +2753,41 @@ export const apiClient = {
     request<VerifyInstagramChannelResponse>(
       '/api/v1/settings/channels/instagram/verify',
       { method: 'POST', body: payload }
+    ),
+
+  // --- FASE 27 (PRIORIDAD 4): PRE-VENDEDOR IA 24/7 + AUDITORÍA COMERCIAL IA ---
+  getAiPresellerConfig: () =>
+    request<AiPresellerBundleResponse>('/api/v1/settings/ai-preseller'),
+
+  patchAiPresellerConfig: (payload: Partial<AiPresellerConfig>) =>
+    request<{ ok: boolean } & AiPresellerBundleResponse>(
+      '/api/v1/settings/ai-preseller',
+      { method: 'PATCH', body: payload }
+    ),
+
+  simulateAiPreseller: (payload: { message: string; contact_name?: string }) =>
+    request<AiPresellerSimulateResponse>(
+      '/api/v1/settings/ai-preseller/simulate',
+      { method: 'POST', body: payload }
+    ),
+
+  toggleConversationAiPreseller: (conversationId: string, paused: boolean) =>
+    request<{ ok: boolean; id: string; ai_preseller_paused: boolean }>(
+      `/api/v1/inbox/conversations/${encodeURIComponent(conversationId)}/ai-preseller`,
+      { method: 'PATCH', body: { paused } }
+    ),
+
+  getAiCommercialAudits: (days = 30) =>
+    request<AiCommercialAuditOverviewResponse>(
+      `/api/v1/reports/ai-audit${buildQuery({ days })}`
+    ),
+
+  runAiCommercialAudit: (payload?: {
+    days?: number;
+    conversation_id?: string | null;
+  }) =>
+    request<{ ok: boolean; audit: AiCommercialAuditRecord }>(
+      '/api/v1/reports/ai-audit/run',
+      { method: 'POST', body: payload ?? {} }
     ),
 };

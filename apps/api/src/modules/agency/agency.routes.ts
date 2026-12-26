@@ -1798,6 +1798,7 @@ const patchTenantSubscriptionSchema = z.object({
   max_storage_mb: z.number().int().min(0).max(100_000).optional(),
   ai_daily_limit: z.number().int().min(0).max(10_000).optional(),
   media_retention_days: z.number().int().min(0).max(3650).optional(),
+  ai_suite_override: z.boolean().optional(),
   apply_plan_preset: z.boolean().optional(),
 });
 
@@ -1831,6 +1832,8 @@ agencyRoutes.get('/saas/overview', async (c) => {
               t.billing_contact_phone, t.billing_notes,
               t.max_users, t.max_monthly_conversations, t.max_storage_mb,
               COALESCE(ts.ai_daily_limit, 150) AS ai_daily_limit,
+              COALESCE(ts.ai_suite_override, 0) AS ai_suite_override,
+              COALESCE(ts.ai_preseller_enabled, 0) AS ai_preseller_enabled,
               ts.ai_daily_usage_date,
               COALESCE(ts.ai_daily_usage_count, 0) AS ai_daily_usage_count,
               COALESCE(ts.media_retention_days, 180) AS media_retention_days,
@@ -2017,6 +2020,11 @@ agencyRoutes.get('/saas/overview', async (c) => {
       max_storage_mb: maxStorageMb,
       ai_used_today: aiUsedToday,
       ai_daily_limit: aiLimit,
+      ai_suite_override: Number(r.ai_suite_override ?? 0) === 1,
+      ai_suite_allowed:
+        String(r.plan ?? 'Pro') === 'Escala' ||
+        Number(r.ai_suite_override ?? 0) === 1,
+      ai_preseller_enabled: Number(r.ai_preseller_enabled ?? 0) === 1,
       media_retention_days: Number(r.media_retention_days ?? 180),
       wa_connected: Number(r.wa_connected ?? 0) > 0,
       onboarding_completed: onbScore,
@@ -2118,6 +2126,7 @@ agencyRoutes.patch('/tenants/:id/subscription', async (c) => {
 
   const existing = await c.env.DB.prepare(
     `SELECT t.*, COALESCE(ts.ai_daily_limit, 150) AS ai_daily_limit,
+            COALESCE(ts.ai_suite_override, 0) AS ai_suite_override,
             COALESCE(ts.media_retention_days, 180) AS media_retention_days
      FROM tenants t
      LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
@@ -2210,6 +2219,12 @@ agencyRoutes.patch('/tenants/:id/subscription', async (c) => {
       : preset
         ? preset.media_retention_days
         : Number(existing.media_retention_days ?? 180);
+  const nextAiSuiteOverride =
+    d.ai_suite_override !== undefined
+      ? d.ai_suite_override
+        ? 1
+        : 0
+      : Number(existing.ai_suite_override ?? 0);
 
   await c.env.DB.batch([
     c.env.DB.prepare(
@@ -2238,9 +2253,9 @@ agencyRoutes.patch('/tenants/:id/subscription', async (c) => {
     ),
     c.env.DB.prepare(
       `UPDATE tenant_settings
-       SET ai_daily_limit = ?, media_retention_days = ?, updated_at = datetime('now')
+       SET ai_daily_limit = ?, media_retention_days = ?, ai_suite_override = ?, updated_at = datetime('now')
        WHERE tenant_id = ?`
-    ).bind(nextAiLimit, nextRetentionDays, tenantId),
+    ).bind(nextAiLimit, nextRetentionDays, nextAiSuiteOverride, tenantId),
   ]);
 
   await recordAuditLog(c.env.DB, {
