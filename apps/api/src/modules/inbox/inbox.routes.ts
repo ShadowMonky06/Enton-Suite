@@ -23,6 +23,7 @@ import {
   HydratedMediaSummary,
   MediaCategory,
   MediaFileRow,
+  readMediaBytes,
 } from '../../lib/media-storage';
 import {
   computeWhatsAppWindow,
@@ -963,17 +964,17 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
 
   const attachmentMediaId = d.attachment_media_id?.trim() || null;
   let hydratedAttachment: HydratedMediaSummary | null = null;
+  let attachmentMediaRow: MediaFileRow | null = null;
   if (attachmentMediaId) {
     const mediaRow = await c.env.DB.prepare(
-      `SELECT id, tenant_id, category, filename, content_type, size_bytes, storage_backend, is_public, created_at
-       FROM media_files
-       WHERE id = ? AND tenant_id = ?`
+      `SELECT * FROM media_files WHERE id = ? AND tenant_id = ?`
     )
       .bind(attachmentMediaId, tenantId)
       .first<MediaFileRow>();
     if (!mediaRow) {
       return c.json({ error: 'Archivo adjunto no encontrado.' }, 400);
     }
+    attachmentMediaRow = mediaRow;
     hydratedAttachment = await hydrateMediaSummary(
       mediaRow,
       new URL(c.req.url).origin,
@@ -1067,6 +1068,16 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
       }
     }
 
+    let attachmentBytes: Uint8Array | undefined;
+    if (
+      isLiveWhatsApp &&
+      attachmentMediaRow &&
+      hydratedAttachment?.content_type.startsWith('audio/')
+    ) {
+      attachmentBytes =
+        (await readMediaBytes(attachmentMediaRow, c.env.MEDIA)) ?? undefined;
+    }
+
     const result = await dispatchOutboundMessage({
       channelConfig: channelRow,
       secretKeyMaterial: resolveSecretKeyMaterial(c.env),
@@ -1090,6 +1101,7 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
             url: hydratedAttachment.signed_url,
             contentType: hydratedAttachment.content_type,
             filename: hydratedAttachment.filename,
+            bytes: attachmentBytes,
           }
         : undefined,
       replyToExternalMessageId,

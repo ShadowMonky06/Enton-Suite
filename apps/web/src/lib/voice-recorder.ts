@@ -1,10 +1,11 @@
 /**
- * Grabador y remuxer ligero de Notas de Voz 100% compatible con Meta WhatsApp Cloud API:
- * - Firefox / Chromium con OGG Opus nativo -> envía `audio/ogg` directo (`voice: true`).
- * - Safari / iOS -> envía `audio/mp4` (.m4a) nativo aceptado por Meta.
- * - Chrome / Edge que solo graban `audio/webm;codecs=opus` -> remuxea sin pérdida los
- *   paquetes Opus crudos a un contenedor OGG/Opus válido (RFC 3533 / RFC 7845) en JS puro,
- *   permitiendo que WhatsApp lo entregue como Nota de Voz oficial con forma de onda.
+ * Grabador, concatenador multi-segmento y remuxer de Notas de Voz 100% compatible
+ * con Meta WhatsApp Cloud API (`audio/ogg` Opus RFC 7845 + `voice: true`):
+ * - Chrome / Edge / Android -> graba `audio/webm;codecs=opus` y remuxea sin pérdida
+ *   a `audio/ogg` Opus (EVITA el `audio/mp4` fragmentado de Chrome que dispara Meta 131053).
+ * - Firefox -> graba `audio/ogg;codecs=opus` nativo y soporta pausa/escucha/continuar
+ *   extrayendo y uniendo paquetes Opus en un único stream OGG válido.
+ * - Safari / iOS -> fallback nativo `audio/mp4` (.m4a).
  */
 
 // Tabla CRC-32 oficial de Ogg (RFC 3533: polinomio 0x04C11DB7, MSB-first, sin reflexión)
@@ -85,7 +86,7 @@ function buildOggPage(params: {
 /**
  * Calcula las muestras a 48 kHz de un paquete Opus leyendo su byte TOC (RFC 6716 §3.1).
  */
-function opusPacketSamples48k(packet: Uint8Array): number {
+export function opusPacketSamples48k(packet: Uint8Array): number {
   if (packet.byteLength === 0) return 960;
   const toc = packet[0];
   const config = (toc >> 3) & 0x1f;
@@ -111,11 +112,21 @@ function opusPacketSamples48k(packet: Uint8Array): number {
   return frameSamples * frameCount;
 }
 
-function readEbmlVint(
+export function computeDurationSecondsFromOpusPackets(
+  packets: Uint8Array[]
+): number {
+  let samples = 0;
+  for (const p of packets) {
+    samples += opusPacketSamples48k(p);
+  }
+  return samples / 48000;
+}
+
+function readEbmlVintBigInt(
   data: Uint8Array,
   offset: number,
   keepMarkerBit: boolean
-): { value: number; length: number } | null {
+): { value: bigint; length: number; isUnknown: boolean } | null {
   if (offset >= data.byteLength) return null;
   const first = data[offset];
   if (first === 0) return null;
@@ -127,22 +138,27 @@ function readEbmlVint(
   }
   if (length > 8 || offset + length > data.byteLength) return null;
 
-  let value = keepMarkerBit ? first : first & (mask - 1);
+  let value = BigInt(keepMarkerBit ? first : first & (mask - 1));
   for (let i = 1; i < length; i++) {
-    value = value * 256 + data[offset + i];
+    value = (value << 8n) | BigInt(data[offset + i]);
   }
-  return { value, length };
+  const allOnes = (1n << BigInt(7 * length)) - 1n;
+  return {
+    value,
+    length,
+    isUnknown: !keepMarkerBit && value === allOnes,
+  };
 }
 
-const EBML_CONTAINERS = new Set([
-  0x18538067, // Segment
-  0x1654ae6b, // Tracks
-  0xae,       // TrackEntry
-  0x1f43b675, // Cluster
-  0xa0,       // BlockGroup
+const EBML_CONTAINERS = new Set<bigint>([
+  0x18538067n, // Segment
+  0x1654ae6bn, // Tracks
+  0xaen,       // TrackEntry
+  0x1f43b675n, // Cluster
+  0xa0n,       // BlockGroup
 ]);
 
-function extractOpusPacketsFromWebm(buf: Uint8Array): {
+export function extractOpusPacketsFromWebm(buf: Uint8Array): {
   packets: Uint8Array[];
   opusHead: Uint8Array | null;
 } {
@@ -152,26 +168,21 @@ function extractOpusPacketsFromWebm(buf: Uint8Array): {
   const walk = (start: number, end: number) => {
     let pos = start;
     while (pos < end) {
-      const idRes = readEbmlVint(buf, pos, true);
+      const idRes = readEbmlVintBigInt(buf, pos, true);
       if (!idRes) break;
       pos += idRes.length;
 
-      const sizeRes = readEbmlVint(buf, pos, false);
+      const sizeRes = readEbmlVintBigInt(buf, pos, false);
       if (!sizeRes) break;
       pos += sizeRes.length;
 
-      // Tamaño desconocido en streaming (todos los bits de valor en 1)
-      const isUnknownSize =
-        sizeRes.length === 1
-          ? sizeRes.value === 0x7f
-          : sizeRes.length === 8 && sizeRes.value >= 0x00ffffffffffffff;
-      const elemEnd = isUnknownSize
+      const elemEnd = sizeRes.isUnknown
         ? end
-        : Math.min(end, pos + sizeRes.value);
+        : Math.min(end, pos + Number(sizeRes.value));
 
       if (EBML_CONTAINERS.has(idRes.value)) {
         walk(pos, elemEnd);
-      } else if (idRes.value === 0x63a2) {
+      } else if (idRes.value === 0x63a2n) {
         // CodecPrivate -> si empieza con "OpusHead", conservar cabecera exacta
         const slice = buf.subarray(pos, elemEnd);
         if (
@@ -183,13 +194,13 @@ function extractOpusPacketsFromWebm(buf: Uint8Array): {
         ) {
           opusHead = slice.slice();
         }
-      } else if (idRes.value === 0xa3 || idRes.value === 0xa1) {
+      } else if (idRes.value === 0xa3n || idRes.value === 0xa1n) {
         // SimpleBlock (0xA3) / Block (0xA1): trackNum(VINT) + timecode(2B) + flags(1B) + Opus frame
-        const trackVint = readEbmlVint(buf, pos, false);
+        const trackVint = readEbmlVintBigInt(buf, pos, false);
         if (trackVint) {
           const dataStart = pos + trackVint.length + 3;
           if (dataStart < elemEnd) {
-            packets.push(buf.subarray(dataStart, elemEnd));
+            packets.push(buf.slice(dataStart, elemEnd));
           }
         }
       }
@@ -203,6 +214,96 @@ function extractOpusPacketsFromWebm(buf: Uint8Array): {
   return { packets, opusHead };
 }
 
+/**
+ * Extrae paquetes Opus crudos desde un stream OGG/Opus (útil en Firefox para
+ * concatenar múltiples segmentos tras Pausar → Escuchar → Seguir grabando).
+ */
+export function extractOpusPacketsFromOgg(buf: Uint8Array): {
+  packets: Uint8Array[];
+  opusHead: Uint8Array | null;
+} {
+  const packets: Uint8Array[] = [];
+  let opusHead: Uint8Array | null = null;
+  let pendingParts: Uint8Array[] = [];
+  let pos = 0;
+
+  while (pos + 27 <= buf.byteLength) {
+    // Buscar firma "OggS"
+    if (
+      buf[pos] !== 0x4f ||
+      buf[pos + 1] !== 0x67 ||
+      buf[pos + 2] !== 0x67 ||
+      buf[pos + 3] !== 0x53
+    ) {
+      pos++;
+      continue;
+    }
+
+    const segCount = buf[pos + 26];
+    const segTableEnd = pos + 27 + segCount;
+    if (segTableEnd > buf.byteLength) break;
+
+    let bodyOffset = segTableEnd;
+    for (let i = 0; i < segCount; i++) {
+      const segLen = buf[pos + 27 + i];
+      if (bodyOffset + segLen > buf.byteLength) {
+        bodyOffset = buf.byteLength;
+        break;
+      }
+      if (segLen > 0) {
+        pendingParts.push(buf.subarray(bodyOffset, bodyOffset + segLen));
+      }
+      bodyOffset += segLen;
+
+      // Un segmento < 255 termina el paquete actual
+      if (segLen < 255) {
+        let total = 0;
+        for (const part of pendingParts) total += part.byteLength;
+        const pkt = new Uint8Array(total);
+        let p = 0;
+        for (const part of pendingParts) {
+          pkt.set(part, p);
+          p += part.byteLength;
+        }
+        pendingParts = [];
+
+        if (pkt.byteLength > 0) {
+          const isHead =
+            pkt.byteLength >= 19 &&
+            pkt[0] === 0x4f &&
+            pkt[1] === 0x70 &&
+            pkt[2] === 0x75 &&
+            pkt[3] === 0x73 &&
+            pkt[4] === 0x48 &&
+            pkt[5] === 0x65 &&
+            pkt[6] === 0x61 &&
+            pkt[7] === 0x64;
+          const isTags =
+            pkt.byteLength >= 8 &&
+            pkt[0] === 0x4f &&
+            pkt[1] === 0x70 &&
+            pkt[2] === 0x75 &&
+            pkt[3] === 0x73 &&
+            pkt[4] === 0x54 &&
+            pkt[5] === 0x61 &&
+            pkt[6] === 0x67 &&
+            pkt[7] === 0x73;
+
+          if (isHead) {
+            opusHead = pkt.slice();
+          } else if (!isTags) {
+            packets.push(pkt);
+          }
+        }
+      }
+    }
+
+    pos = bodyOffset;
+  }
+
+  return { packets, opusHead };
+}
+
 function buildDefaultOpusHead(channels = 1): Uint8Array {
   const head = new Uint8Array(19);
   const view = new DataView(head.buffer);
@@ -210,10 +311,10 @@ function buildDefaultOpusHead(channels = 1): Uint8Array {
   head.set(magic, 0);
   head[8] = 1; // version
   head[9] = channels;
-  view.setUint16(10, 312, true); // pre-skip
-  view.setUint32(12, 48000, true); // sample rate
+  view.setUint16(10, 312, true); // pre-skip estándar Opus
+  view.setUint32(12, 48000, true); // sample rate 48 kHz
   view.setInt16(16, 0, true); // output gain
-  head[18] = 0; // mapping family
+  head[18] = 0; // mapping family 0 (mono/stereo)
   return head;
 }
 
@@ -230,14 +331,16 @@ function buildOpusTags(): Uint8Array {
 }
 
 /**
- * Remuxea un Blob `audio/webm;codecs=opus` en un Blob `audio/ogg` (Opus) válido para Meta WhatsApp.
+ * Empaqueta uno o varios segmentos de paquetes Opus crudos en un único Blob
+ * `audio/ogg` (Opus) 100% válido según RFC 3533 / RFC 7845 para Meta WhatsApp.
  */
-export async function remuxWebmOpusToOgg(webmBlob: Blob): Promise<Blob | null> {
-  const raw = new Uint8Array(await webmBlob.arrayBuffer());
-  const { packets, opusHead } = extractOpusPacketsFromWebm(raw);
+export function muxOpusPacketsToOgg(
+  packets: Uint8Array[],
+  opusHead: Uint8Array | null = null
+): Blob | null {
   if (packets.length === 0) return null;
 
-  const serial = (Math.random() * 0xffffffff) >>> 0;
+  const serial = ((Math.random() * 0x7fffffff) >>> 0) + 1;
   const pages: Uint8Array[] = [];
 
   // Página 0 (BOS): OpusHead
@@ -262,16 +365,17 @@ export async function remuxWebmOpusToOgg(webmBlob: Blob): Promise<Blob | null> {
     })
   );
 
-  // Agrupar hasta 20 paquetes (~400 ms) por página Ogg para eficiencia y compatibilidad móvil
-  let granule = 312n;
+  // Agrupar paquetes respetando un máximo de 20 paquetes y <= 240 segmentos por página Ogg
+  let granule = 0n;
   let seq = 2;
-  const batchSize = 20;
-  for (let i = 0; i < packets.length; i += batchSize) {
-    const chunk = packets.slice(i, i + batchSize);
+  let chunk: Uint8Array[] = [];
+  let chunkSegs = 0;
+
+  const flushChunk = (isLast: boolean) => {
+    if (chunk.length === 0) return;
     for (const pkt of chunk) {
       granule += BigInt(opusPacketSamples48k(pkt));
     }
-    const isLast = i + batchSize >= packets.length;
     pages.push(
       buildOggPage({
         packets: chunk,
@@ -281,7 +385,20 @@ export async function remuxWebmOpusToOgg(webmBlob: Blob): Promise<Blob | null> {
         sequence: seq++,
       })
     );
+    chunk = [];
+    chunkSegs = 0;
+  };
+
+  for (let i = 0; i < packets.length; i++) {
+    const pkt = packets[i];
+    const pktSegs = Math.floor(pkt.byteLength / 255) + 1;
+    if (chunk.length > 0 && (chunk.length >= 20 || chunkSegs + pktSegs > 240)) {
+      flushChunk(false);
+    }
+    chunk.push(pkt);
+    chunkSegs += pktSegs;
   }
+  flushChunk(true);
 
   let totalLen = 0;
   for (const p of pages) totalLen += p.byteLength;
@@ -295,48 +412,112 @@ export async function remuxWebmOpusToOgg(webmBlob: Blob): Promise<Blob | null> {
   return new Blob([out], { type: 'audio/ogg' });
 }
 
-export function pickPreferredVoiceMime(): {
+export async function extractOpusFromSegment(
+  blob: Blob,
+  container: 'webm' | 'ogg'
+): Promise<{ packets: Uint8Array[]; opusHead: Uint8Array | null }> {
+  const raw = new Uint8Array(await blob.arrayBuffer());
+  return container === 'ogg'
+    ? extractOpusPacketsFromOgg(raw)
+    : extractOpusPacketsFromWebm(raw);
+}
+
+/**
+ * Remuxea un Blob `audio/webm;codecs=opus` en un Blob `audio/ogg` (Opus) válido para Meta WhatsApp.
+ */
+export async function remuxWebmOpusToOgg(webmBlob: Blob): Promise<Blob | null> {
+  const { packets, opusHead } = await extractOpusFromSegment(webmBlob, 'webm');
+  return muxOpusPacketsToOgg(packets, opusHead);
+}
+
+export interface PreferredVoiceFormat {
   mimeType: string;
-  needsWebmRemux: boolean;
+  container: 'ogg' | 'webm' | 'mp4';
+  supportsMultiSegment: boolean;
   ext: string;
   uploadMime: string;
-} | null {
-  if (typeof MediaRecorder === 'undefined') return null;
-  const candidates = [
+}
+
+export function pickPreferredVoiceMime(): PreferredVoiceFormat | null {
+  const mr = (
+    globalThis as unknown as {
+      MediaRecorder?: { isTypeSupported?: (mime: string) => boolean };
+    }
+  ).MediaRecorder;
+  if (!mr || typeof mr.isTypeSupported !== 'function') return null;
+  // Prioridad estricta: OGG/Opus -> WebM/Opus (remux sin pérdida a OGG/Opus) -> MP4 (solo Safari/iOS).
+  // NUNCA priorizar audio/mp4 antes de WebM/Opus en Chrome porque Chrome genera fMP4 fragmentado que Meta rechaza (131053).
+  const candidates: PreferredVoiceFormat[] = [
     {
       mimeType: 'audio/ogg;codecs=opus',
-      needsWebmRemux: false,
+      container: 'ogg',
+      supportsMultiSegment: true,
+      ext: 'ogg',
+      uploadMime: 'audio/ogg',
+    },
+    {
+      mimeType: 'audio/webm;codecs=opus',
+      container: 'webm',
+      supportsMultiSegment: true,
       ext: 'ogg',
       uploadMime: 'audio/ogg',
     },
     {
       mimeType: 'audio/mp4;codecs=mp4a.40.2',
-      needsWebmRemux: false,
+      container: 'mp4',
+      supportsMultiSegment: false,
       ext: 'm4a',
       uploadMime: 'audio/mp4',
     },
     {
       mimeType: 'audio/mp4',
-      needsWebmRemux: false,
+      container: 'mp4',
+      supportsMultiSegment: false,
       ext: 'm4a',
       uploadMime: 'audio/mp4',
     },
-    {
-      mimeType: 'audio/webm;codecs=opus',
-      needsWebmRemux: true,
-      ext: 'ogg',
-      uploadMime: 'audio/ogg',
-    },
   ];
   for (const c of candidates) {
-    if (MediaRecorder.isTypeSupported(c.mimeType)) {
+    if (mr.isTypeSupported(c.mimeType)) {
       return c;
     }
   }
   return null;
 }
 
+/**
+ * Normaliza muestras de amplitud capturadas del micrófono a `barCount` barras (0.16..1.0)
+ * para mostrar la forma de onda estilo WhatsApp.
+ */
+export function normalizeWaveformBars(
+  rawSamples: number[],
+  barCount = 28
+): number[] {
+  if (rawSamples.length === 0) {
+    return Array.from({ length: barCount }, (_, i) =>
+      0.24 + 0.48 * Math.abs(Math.sin(i * 0.65 + 0.4))
+    );
+  }
+  const out: number[] = [];
+  const step = rawSamples.length / barCount;
+  let maxVal = 0.08;
+  for (let i = 0; i < barCount; i++) {
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let peak = 0;
+    for (let j = start; j < end && j < rawSamples.length; j++) {
+      if (rawSamples[j] > peak) peak = rawSamples[j];
+    }
+    out.push(peak);
+    if (peak > maxVal) maxVal = peak;
+  }
+  return out.map((v) =>
+    Math.max(0.16, Math.min(1, 0.16 + (v / maxVal) * 0.84))
+  );
+}
+
 export function formatVoiceDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const s = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(s / 60);
   const rem = s % 60;

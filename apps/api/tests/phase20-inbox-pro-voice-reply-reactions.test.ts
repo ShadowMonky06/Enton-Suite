@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  computeDurationSecondsFromOpusPackets,
+  extractOpusPacketsFromOgg,
+  muxOpusPacketsToOgg,
+} from '../../web/src/lib/voice-recorder';
 import app from '../src/index';
 import { createTestD1, TEST_JWT_SECRET } from './helpers/d1-memory';
 
@@ -38,6 +43,7 @@ describe('Fase 20 — Bandeja WhatsApp Pro (Notas de voz OGG/Opus, Citas, Reacci
     const token = await loginAs(db, 'daniela@lumiaskincare.com');
 
     const metaPayloads: Array<Record<string, unknown>> = [];
+    let metaMediaUploadsCount = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url =
         typeof input === 'string'
@@ -45,6 +51,13 @@ describe('Fase 20 — Bandeja WhatsApp Pro (Notas de voz OGG/Opus, Citas, Reacci
           : input instanceof URL
             ? input.toString()
             : input.url;
+      if (url.includes('/media')) {
+        metaMediaUploadsCount++;
+        return new Response(
+          JSON.stringify({ id: `meta_media_voice_${metaMediaUploadsCount}` }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (url.includes('/messages')) {
         metaPayloads.push(JSON.parse(String(init?.body || '{}')));
         return new Response(
@@ -310,11 +323,56 @@ describe('Fase 20 — Bandeja WhatsApp Pro (Notas de voz OGG/Opus, Citas, Reacci
       env
     );
     expect(voiceRes.status).toBe(201);
+    expect(metaMediaUploadsCount).toBe(1);
     expect(metaPayloads[2]).toMatchObject({
       type: 'audio',
       audio: {
+        id: 'meta_media_voice_1',
         voice: true,
       },
     });
+  });
+
+  it('concatena múltiples segmentos Opus (Pausar -> Escuchar -> Seguir grabando) en un único OGG/Opus RFC 7845 válido', async () => {
+    // 2 paquetes Opus sintéticos de 20 ms (TOC 0x78 -> 960 muestras a 48 kHz) en segmento 1 y 3 en segmento 2
+    const seg1Packets = [
+      Uint8Array.from([0x78, 0x01, 0x02, 0x03]),
+      Uint8Array.from([0x78, 0x04, 0x05, 0x06]),
+    ];
+    const seg2Packets = [
+      Uint8Array.from([0x78, 0x07, 0x08, 0x09]),
+      Uint8Array.from([0x78, 0x0a, 0x0b, 0x0c]),
+      Uint8Array.from([0x78, 0x0d, 0x0e, 0x0f]),
+    ];
+
+    const seg1Blob = muxOpusPacketsToOgg(seg1Packets);
+    const seg2Blob = muxOpusPacketsToOgg(seg2Packets);
+    expect(seg1Blob).not.toBeNull();
+    expect(seg2Blob).not.toBeNull();
+
+    // Extraer de ambos segmentos OGG y volver a ensamblar en un único archivo continuo
+    const ex1 = extractOpusPacketsFromOgg(
+      new Uint8Array(await seg1Blob!.arrayBuffer())
+    );
+    const ex2 = extractOpusPacketsFromOgg(
+      new Uint8Array(await seg2Blob!.arrayBuffer())
+    );
+    expect(ex1.packets.length).toBe(2);
+    expect(ex2.packets.length).toBe(3);
+
+    const combinedPackets = [...ex1.packets, ...ex2.packets];
+    const combinedBlob = muxOpusPacketsToOgg(combinedPackets, ex1.opusHead);
+    expect(combinedBlob).not.toBeNull();
+    expect(combinedBlob!.type).toBe('audio/ogg');
+
+    const finalBytes = new Uint8Array(await combinedBlob!.arrayBuffer());
+    // Empieza con firma OggS y conserva los 5 paquetes unidos (~0.10 s)
+    expect(String.fromCharCode(...finalBytes.slice(0, 4))).toBe('OggS');
+    const reParsed = extractOpusPacketsFromOgg(finalBytes);
+    expect(reParsed.packets.length).toBe(5);
+    expect(computeDurationSecondsFromOpusPackets(reParsed.packets)).toBeCloseTo(
+      0.1,
+      4
+    );
   });
 });

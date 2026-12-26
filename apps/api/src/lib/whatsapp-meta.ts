@@ -158,6 +158,7 @@ export interface MetaAttachmentSendPayload {
   url: string;
   contentType: string;
   filename: string;
+  bytes?: Uint8Array;
 }
 
 export interface MetaSendResult {
@@ -544,6 +545,82 @@ export async function fetchMetaWhatsAppTemplates(params: {
 }
 
 /**
+ * Sube un archivo binario directamente al endpoint oficial Media de Meta
+ * (`POST /{phone_number_id}/media`) evitando errores 131053 por descarga vía link.
+ */
+export async function uploadMetaWhatsAppMedia(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  bytes: Uint8Array;
+  contentType: string;
+  filename: string;
+}): Promise<{
+  ok: boolean;
+  mediaId: string | null;
+  errorMessage: string | null;
+  errorCode?: number;
+}> {
+  const mime = params.contentType.split(';')[0].trim().toLowerCase();
+  const effectiveMime = mime === 'audio/ogg' ? 'audio/ogg' : mime;
+  try {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', effectiveMime);
+    const blob = new Blob([new Uint8Array(params.bytes)], {
+      type: effectiveMime,
+    });
+    form.append('file', blob, params.filename || 'nota-voz.ogg');
+
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(params.phoneNumberId.trim())}/media`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.accessToken.trim()}`,
+        },
+        body: form,
+      }
+    );
+
+    const json = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      error?: {
+        message?: string;
+        code?: number;
+        error_user_msg?: string;
+        error_data?: { details?: string };
+      };
+    };
+
+    if (!res.ok || !json.id) {
+      const details = json.error?.error_data?.details;
+      const baseMsg =
+        json.error?.error_user_msg ||
+        json.error?.message ||
+        `Meta Media Upload HTTP ${res.status}`;
+      return {
+        ok: false,
+        mediaId: null,
+        errorMessage: details ? `${baseMsg} (${details})` : baseMsg,
+        errorCode: json.error?.code,
+      };
+    }
+
+    return {
+      ok: true,
+      mediaId: String(json.id),
+      errorMessage: null,
+    };
+  } catch {
+    return {
+      ok: false,
+      mediaId: null,
+      errorMessage: 'Error de red al subir el audio a Meta WhatsApp.',
+    };
+  }
+}
+
+/**
  * Envía un mensaje de texto, adjunto (incl. notas de voz OGG/Opus con voice:true),
  * respuesta citada (`context.message_id`) o plantilla aprobada vía Meta WhatsApp Cloud API.
  */
@@ -648,15 +725,40 @@ export async function sendMetaWhatsAppMessage(params: {
         };
       }
       const isOggOpus = ct.includes('ogg');
+      let audioObj: Record<string, unknown>;
+      if (params.attachment.bytes && params.attachment.bytes.byteLength > 0) {
+        const up = await uploadMetaWhatsAppMedia({
+          phoneNumberId: params.phoneNumberId,
+          accessToken: params.accessToken,
+          bytes: params.attachment.bytes,
+          contentType: params.attachment.contentType,
+          filename: params.attachment.filename,
+        });
+        if (!up.ok || !up.mediaId) {
+          return {
+            ok: false,
+            externalMessageId: null,
+            errorMessage:
+              up.errorMessage ||
+              'Meta rechazó la subida del archivo de audio.',
+            errorCode: up.errorCode,
+          };
+        }
+        audioObj = isOggOpus
+          ? { id: up.mediaId, voice: true }
+          : { id: up.mediaId };
+      } else {
+        audioObj = isOggOpus
+          ? { link: params.attachment.url, voice: true }
+          : { link: params.attachment.url };
+      }
       payload = {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         ...targetField,
         ...replyContext,
         type: 'audio',
-        audio: isOggOpus
-          ? { link: params.attachment.url, voice: true }
-          : { link: params.attachment.url },
+        audio: audioObj,
       };
     } else {
       payload = {
@@ -698,17 +800,25 @@ export async function sendMetaWhatsAppMessage(params: {
 
     const json = (await res.json().catch(() => ({}))) as {
       messages?: Array<{ id: string }>;
-      error?: { message?: string; code?: number; error_user_msg?: string };
+      error?: {
+        message?: string;
+        code?: number;
+        error_user_msg?: string;
+        error_data?: { details?: string };
+      };
     };
 
     if (!res.ok) {
       const code = json.error?.code;
-      const friendly =
+      const details = json.error?.error_data?.details;
+      const baseMsg =
         code === 131047
           ? 'La ventana de 24 h de Meta expiró (código 131047). Envía una plantilla aprobada para reactivar el chat.'
           : json.error?.error_user_msg ||
             json.error?.message ||
             `WhatsApp Cloud API HTTP ${res.status}`;
+      const friendly =
+        details && code !== 131047 ? `${baseMsg} (${details})` : baseMsg;
       return {
         ok: false,
         externalMessageId: null,

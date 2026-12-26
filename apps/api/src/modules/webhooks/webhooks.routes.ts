@@ -588,7 +588,12 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           statuses?: Array<{
             id?: string;
             status?: string;
-            errors?: Array<{ code?: number; title?: string; message?: string }>;
+            errors?: Array<{
+              code?: number;
+              title?: string;
+              message?: string;
+              error_data?: { details?: string };
+            }>;
           }>;
         };
       }>;
@@ -653,11 +658,13 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             : null;
         if (!mapped) continue;
 
+        const firstErr = st.errors?.[0];
+        const errDetail = firstErr?.error_data?.details?.trim();
         const metaErr =
-          mapped === 'failed' && st.errors?.[0]
-            ? `[Meta ${st.errors[0].code ?? ''}] ${
-                st.errors[0].title || st.errors[0].message || 'Error de entrega'
-              }`.trim()
+          mapped === 'failed' && firstErr
+            ? `[Meta ${firstErr.code ?? ''}] ${
+                firstErr.title || firstErr.message || 'Error de entrega'
+              }${errDetail ? ` — ${errDetail}` : ''}`.trim()
             : null;
 
         const targetMsg = await c.env.DB.prepare(

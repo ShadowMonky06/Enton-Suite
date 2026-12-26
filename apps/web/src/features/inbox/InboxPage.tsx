@@ -20,6 +20,7 @@ import {
   Mic,
   MoreVertical,
   Paperclip,
+  Pause,
   Pencil,
   Plus,
   Reply,
@@ -39,6 +40,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { VoiceNotePlayer } from '../../components/inbox/VoiceNotePlayer';
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
@@ -55,9 +57,13 @@ import {
 } from '../../lib/formatters';
 import { getTenantEnabledModules } from '../../lib/modules';
 import {
+  computeDurationSecondsFromOpusPackets,
+  extractOpusFromSegment,
   formatVoiceDuration,
+  muxOpusPacketsToOgg,
+  normalizeWaveformBars,
   pickPreferredVoiceMime,
-  remuxWebmOpusToOgg,
+  PreferredVoiceFormat,
 } from '../../lib/voice-recorder';
 import {
   ConversationDetail,
@@ -240,14 +246,34 @@ export const InboxPage: React.FC = () => {
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(
     null
   );
-  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'paused'>(
+    'idle'
+  );
   const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceLiveBars, setVoiceLiveBars] = useState<number[]>([]);
+  const [voicePreviewUrl, setVoicePreviewUrl] = useState<string | null>(null);
+  const [voicePreviewWaveform, setVoicePreviewWaveform] = useState<number[]>(
+    []
+  );
+  const [voicePreviewDuration, setVoicePreviewDuration] = useState(0);
   const [sendingVoice, setSendingVoice] = useState(false);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceFormatRef = useRef<PreferredVoiceFormat | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceOpusPacketsRef = useRef<Uint8Array[]>([]);
+  const voiceOpusHeadRef = useRef<Uint8Array | null>(null);
+  const voiceFallbackBlobRef = useRef<Blob | null>(null);
+  const voicePreviewBlobRef = useRef<Blob | null>(null);
+  const voicePreviewUrlRef = useRef<string | null>(null);
+  const voiceLevelsRef = useRef<number[]>([]);
+  const voiceAudioCtxRef = useRef<AudioContext | null>(null);
+  const voiceAnalyserRef = useRef<AnalyserNode | null>(null);
+  const voiceLevelTimerRef = useRef<number | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
-  const voiceDiscardRef = useRef(false);
+  const voiceStopActionRef = useRef<'pause' | 'send' | 'discard'>('discard');
+  const voiceSecondsRef = useRef(0);
 
   const [editingContactInline, setEditingContactInline] = useState(false);
   const [editFirstName, setEditFirstName] = useState('');
@@ -811,10 +837,41 @@ export const InboxPage: React.FC = () => {
     },
   });
 
-  const cleanupVoiceStream = () => {
+  const stopVoiceTimers = () => {
     if (voiceTimerRef.current !== null) {
       window.clearInterval(voiceTimerRef.current);
       voiceTimerRef.current = null;
+    }
+    if (voiceLevelTimerRef.current !== null) {
+      window.clearInterval(voiceLevelTimerRef.current);
+      voiceLevelTimerRef.current = null;
+    }
+  };
+
+  const revokeVoicePreviewUrl = () => {
+    if (voicePreviewUrlRef.current) {
+      URL.revokeObjectURL(voicePreviewUrlRef.current);
+      voicePreviewUrlRef.current = null;
+    }
+    setVoicePreviewUrl(null);
+  };
+
+  const cleanupVoiceSession = () => {
+    stopVoiceTimers();
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      voiceStopActionRef.current = 'discard';
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+    mediaRecorderRef.current = null;
+    if (voiceAudioCtxRef.current) {
+      void voiceAudioCtxRef.current.close().catch(() => undefined);
+      voiceAudioCtxRef.current = null;
+      voiceAnalyserRef.current = null;
     }
     if (voiceStreamRef.current) {
       for (const tr of voiceStreamRef.current.getTracks()) {
@@ -822,13 +879,25 @@ export const InboxPage: React.FC = () => {
       }
       voiceStreamRef.current = null;
     }
-    mediaRecorderRef.current = null;
     voiceChunksRef.current = [];
+    voiceOpusPacketsRef.current = [];
+    voiceOpusHeadRef.current = null;
+    voiceFallbackBlobRef.current = null;
+    voicePreviewBlobRef.current = null;
+    voiceLevelsRef.current = [];
+    voiceFormatRef.current = null;
+    voiceSecondsRef.current = 0;
+    revokeVoicePreviewUrl();
+    setVoiceState('idle');
+    setVoiceSeconds(0);
+    setVoiceLiveBars([]);
+    setVoicePreviewWaveform([]);
+    setVoicePreviewDuration(0);
   };
 
   useEffect(() => {
     return () => {
-      cleanupVoiceStream();
+      cleanupVoiceSession();
     };
   }, []);
 
@@ -836,38 +905,122 @@ export const InboxPage: React.FC = () => {
     setReplyTarget(null);
     setReactionPickerMsgId(null);
     setEditingContactInline(false);
+    cleanupVoiceSession();
   }, [selectedConvId]);
 
-  const handleStartVoiceRecording = async () => {
-    if (!selectedConvId || isRecordingVoice || sendingVoice) return;
-    if (!navigator.mediaDevices?.getUserMedia) {
+  const uploadAndSendVoiceBlob = async (
+    blob: Blob,
+    fmt: PreferredVoiceFormat
+  ) => {
+    if (!selectedConvId) return;
+    setSendingVoice(true);
+    try {
+      const voiceFile = new File(
+        [blob],
+        `nota-voz-${Date.now()}.${fmt.ext}`,
+        { type: fmt.uploadMime }
+      );
+      const { file: uploaded } = await apiClient.uploadMedia({
+        file: voiceFile,
+        category: 'inbox_attachment',
+        entity_type: 'conversation',
+        entity_id: selectedConvId,
+      });
+      const res = await apiClient.sendMessage(selectedConvId, {
+        body: '',
+        direction: 'outbound',
+        attachment_media_id: uploaded.id,
+        reply_to_message_id: replyTarget?.id ?? null,
+      });
+      setReplyTarget(null);
+      invalidateInbox();
+      if (
+        res.message.delivery_status === 'failed' &&
+        res.message.error_message
+      ) {
+        toast({
+          title: 'Meta rechazó la nota de voz',
+          description: res.message.error_message,
+          variant: 'error',
+        });
+      }
+    } catch (err) {
       toast({
-        title: 'Micrófono no disponible',
-        description: 'Tu navegador no soporta grabación de audio en este contexto.',
+        title: 'No se pudo enviar la nota de voz',
+        description:
+          err instanceof Error ? err.message : 'Intenta nuevamente.',
         variant: 'error',
       });
-      return;
+    } finally {
+      setSendingVoice(false);
     }
-    const fmt = pickPreferredVoiceMime();
+  };
+
+  const startVoiceSegment = async (isResume: boolean) => {
+    if (!selectedConvId || sendingVoice) return;
+    const fmt = voiceFormatRef.current ?? pickPreferredVoiceMime();
     if (!fmt) {
       toast({
         title: 'Formato de audio no soportado',
-        description: 'Puedes adjuntar un archivo .ogg, .m4a o .mp3 con el botón Adjuntar.',
+        description:
+          'Puedes adjuntar un archivo .ogg, .m4a o .mp3 con el botón Adjuntar.',
         variant: 'error',
       });
       return;
     }
+    voiceFormatRef.current = fmt;
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-      });
-      voiceStreamRef.current = stream;
+      // Reutilizar el stream abierto al reanudar tras pausa (cero re-prompt de permisos)
+      let stream = voiceStreamRef.current;
+      const hasLiveTrack = Boolean(
+        stream?.getAudioTracks().some((t) => t.readyState === 'live')
+      );
+      if (!stream || !hasLiveTrack) {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+          },
+        });
+        voiceStreamRef.current = stream;
+      }
+
+      // Capturar niveles en vivo del micrófono para la forma de onda animada
+      if (!voiceAnalyserRef.current) {
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioCtx) {
+            const audioCtx = new AudioCtx();
+            const source = audioCtx.createMediaStreamSource(stream);
+            const analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+            voiceAudioCtxRef.current = audioCtx;
+            voiceAnalyserRef.current = analyser;
+          }
+        } catch {
+          // continuar sin analizador visual si el navegador restringe AudioContext
+        }
+      }
+
+      if (!isResume) {
+        voiceOpusPacketsRef.current = [];
+        voiceOpusHeadRef.current = null;
+        voiceFallbackBlobRef.current = null;
+        voiceLevelsRef.current = [];
+        voiceSecondsRef.current = 0;
+        setVoiceSeconds(0);
+        setVoiceLiveBars([]);
+      }
+      revokeVoicePreviewUrl();
+      voicePreviewBlobRef.current = null;
       voiceChunksRef.current = [];
-      voiceDiscardRef.current = false;
+      voiceStopActionRef.current = 'pause';
 
       const recorder = new MediaRecorder(stream, { mimeType: fmt.mimeType });
       mediaRecorderRef.current = recorder;
@@ -879,96 +1032,180 @@ export const InboxPage: React.FC = () => {
       };
 
       recorder.onstop = async () => {
-        const shouldDiscard = voiceDiscardRef.current;
+        stopVoiceTimers();
+        const action = voiceStopActionRef.current;
         const chunks = [...voiceChunksRef.current];
-        cleanupVoiceStream();
-        setIsRecordingVoice(false);
+        voiceChunksRef.current = [];
+        mediaRecorderRef.current = null;
 
-        if (shouldDiscard || chunks.length === 0 || !selectedConvId) {
-          setVoiceSeconds(0);
+        if (action === 'discard') {
+          cleanupVoiceSession();
           return;
         }
 
-        setSendingVoice(true);
         try {
-          const rawBlob = new Blob(chunks, { type: fmt.mimeType });
-          let finalBlob: Blob = rawBlob;
-          if (fmt.needsWebmRemux) {
-            const remuxed = await remuxWebmOpusToOgg(rawBlob);
-            if (!remuxed) {
-              throw new Error(
-                'No se pudo empaquetar la nota de voz a OGG/Opus. Intenta grabar al menos 1 segundo.'
+          if (chunks.length > 0) {
+            const rawSegment = new Blob(chunks, { type: fmt.mimeType });
+            if (fmt.supportsMultiSegment) {
+              const { packets, opusHead } = await extractOpusFromSegment(
+                rawSegment,
+                fmt.container === 'ogg' ? 'ogg' : 'webm'
               );
+              if (opusHead && !voiceOpusHeadRef.current) {
+                voiceOpusHeadRef.current = opusHead;
+              }
+              if (packets.length > 0) {
+                voiceOpusPacketsRef.current.push(...packets);
+              }
+            } else {
+              voiceFallbackBlobRef.current = rawSegment;
             }
-            finalBlob = remuxed;
           }
-          const voiceFile = new File(
-            [finalBlob],
-            `nota-voz-${Date.now()}.${fmt.ext}`,
-            { type: fmt.uploadMime }
+
+          let assembledBlob: Blob | null = null;
+          let computedDur = voiceSecondsRef.current;
+
+          if (fmt.supportsMultiSegment) {
+            if (voiceOpusPacketsRef.current.length > 0) {
+              assembledBlob = muxOpusPacketsToOgg(
+                voiceOpusPacketsRef.current,
+                voiceOpusHeadRef.current
+              );
+              const opusDur = computeDurationSecondsFromOpusPackets(
+                voiceOpusPacketsRef.current
+              );
+              if (opusDur > 0) computedDur = opusDur;
+            }
+          } else {
+            assembledBlob = voiceFallbackBlobRef.current;
+          }
+
+          if (!assembledBlob) {
+            if (action === 'send') {
+              cleanupVoiceSession();
+              toast({
+                title: 'Grabación demasiado corta',
+                description:
+                  'Graba al menos 1 segundo para generar la nota de voz.',
+                variant: 'info',
+              });
+            } else {
+              setVoiceState('paused');
+            }
+            return;
+          }
+
+          if (action === 'send') {
+            const blobToSend = assembledBlob;
+            const fmtToSend = fmt;
+            cleanupVoiceSession();
+            await uploadAndSendVoiceBlob(blobToSend, fmtToSend);
+            return;
+          }
+
+          // Modo PAUSA con vista previa lista para escuchar o continuar grabando
+          voicePreviewBlobRef.current = assembledBlob;
+          revokeVoicePreviewUrl();
+          const previewUrl = URL.createObjectURL(assembledBlob);
+          voicePreviewUrlRef.current = previewUrl;
+          setVoicePreviewUrl(previewUrl);
+          setVoicePreviewWaveform(
+            normalizeWaveformBars(voiceLevelsRef.current, 24)
           );
-          const { file: uploaded } = await apiClient.uploadMedia({
-            file: voiceFile,
-            category: 'inbox_attachment',
-            entity_type: 'conversation',
-            entity_id: selectedConvId,
-          });
-          const res = await apiClient.sendMessage(selectedConvId, {
-            body: '',
-            direction: 'outbound',
-            attachment_media_id: uploaded.id,
-            reply_to_message_id: replyTarget?.id ?? null,
-          });
-          setReplyTarget(null);
-          invalidateInbox();
-          if (
-            res.message.delivery_status === 'failed' &&
-            res.message.error_message
-          ) {
-            toast({
-              title: 'Meta rechazó la nota de voz',
-              description: res.message.error_message,
-              variant: 'error',
-            });
-          }
+          setVoicePreviewDuration(Math.max(1, Math.round(computedDur)));
+          setVoiceState('paused');
         } catch (err) {
           toast({
-            title: 'No se pudo enviar la nota de voz',
+            title: 'Error procesando el audio',
             description:
-              err instanceof Error ? err.message : 'Intenta nuevamente.',
+              err instanceof Error ? err.message : 'Intenta grabar nuevamente.',
             variant: 'error',
           });
-        } finally {
-          setSendingVoice(false);
-          setVoiceSeconds(0);
+          cleanupVoiceSession();
         }
       };
 
-      recorder.start(250);
-      setVoiceSeconds(0);
-      setIsRecordingVoice(true);
+      recorder.start(200);
+      setVoiceState('recording');
+
       voiceTimerRef.current = window.setInterval(() => {
-        setVoiceSeconds((s) => s + 1);
+        voiceSecondsRef.current += 1;
+        setVoiceSeconds(voiceSecondsRef.current);
       }, 1000);
+
+      const timeData = new Uint8Array(128);
+      voiceLevelTimerRef.current = window.setInterval(() => {
+        let level = 0.25;
+        if (voiceAnalyserRef.current) {
+          voiceAnalyserRef.current.getByteTimeDomainData(timeData);
+          let sumSq = 0;
+          for (let i = 0; i < timeData.length; i++) {
+            const v = (timeData[i] - 128) / 128;
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / timeData.length);
+          level = Math.max(0.14, Math.min(1, rms * 4.2));
+        }
+        voiceLevelsRef.current.push(level);
+        setVoiceLiveBars((prev) => [...prev.slice(-19), level]);
+      }, 110);
     } catch {
-      cleanupVoiceStream();
+      cleanupVoiceSession();
       toast({
         title: 'Permiso de micrófono denegado',
-        description: 'Habilita el micrófono en el navegador para enviar notas de voz.',
+        description:
+          'Habilita el micrófono en el navegador para grabar notas de voz.',
         variant: 'error',
       });
     }
   };
 
-  const handleStopVoiceRecording = (discard: boolean) => {
-    voiceDiscardRef.current = discard;
+  const handleStartVoiceRecording = async () => {
+    if (!selectedConvId || voiceState !== 'idle' || sendingVoice) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast({
+        title: 'Micrófono no disponible',
+        description:
+          'Tu navegador no soporta grabación de audio en este contexto.',
+        variant: 'error',
+      });
+      return;
+    }
+    await startVoiceSegment(false);
+  };
+
+  const handlePauseVoiceRecording = () => {
     const rec = mediaRecorderRef.current;
     if (rec && rec.state !== 'inactive') {
+      voiceStopActionRef.current = 'pause';
       rec.stop();
+    }
+  };
+
+  const handleResumeVoiceRecording = async () => {
+    if (voiceState !== 'paused' || sendingVoice) return;
+    await startVoiceSegment(true);
+  };
+
+  const handleDiscardVoiceRecording = () => {
+    cleanupVoiceSession();
+  };
+
+  const handleSendVoiceRecording = async () => {
+    if (sendingVoice) return;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      voiceStopActionRef.current = 'send';
+      rec.stop();
+      return;
+    }
+    const blob = voicePreviewBlobRef.current;
+    const fmt = voiceFormatRef.current;
+    if (blob && fmt) {
+      cleanupVoiceSession();
+      await uploadAndSendVoiceBlob(blob, fmt);
     } else {
-      cleanupVoiceStream();
-      setIsRecordingVoice(false);
-      setVoiceSeconds(0);
+      cleanupVoiceSession();
     }
   };
 
@@ -2004,11 +2241,9 @@ export const InboxPage: React.FC = () => {
                                 className="max-h-60 max-w-full rounded-xl bg-black"
                               />
                             ) : m.attachment.content_type.startsWith('audio/') ? (
-                              <audio
-                                controls
-                                preload="metadata"
+                              <VoiceNotePlayer
                                 src={m.attachment.signed_url}
-                                className="w-full max-w-[240px]"
+                                variant={isOutbound ? 'outbound' : 'inbound'}
                               />
                             ) : (
                               <a
@@ -2029,8 +2264,15 @@ export const InboxPage: React.FC = () => {
                           <p className="whitespace-pre-wrap">{displayBody}</p>
                         )}
                         {m.delivery_status === 'failed' && m.error_message && (
-                          <p className="mt-1.5 text-[10px] text-rose-200 bg-rose-950/60 px-2 py-1 rounded">
-                            Error de envío: {m.error_message}
+                          <p
+                            className={`mt-2 text-[10px] leading-snug px-2.5 py-1.5 rounded-lg border ${
+                              isOutbound
+                                ? 'bg-black/30 border-rose-300/45 text-white'
+                                : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                            }`}
+                          >
+                            <span className="font-semibold">Error de envío:</span>{' '}
+                            {m.error_message}
                           </p>
                         )}
                       </div>
@@ -2546,35 +2788,121 @@ export const InboxPage: React.FC = () => {
                     />
                   )}
 
-                {isRecordingVoice ? (
+                {voiceState === 'recording' ? (
                   <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-rose-500/10 border border-rose-500/35">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={handleDiscardVoiceRecording}
+                        aria-label="Eliminar nota de voz"
+                        title="Eliminar grabación"
+                        className="h-8 w-8 rounded-full bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-rose-400 inline-flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+
                       <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
-                      <span className="text-xs font-bold tabular-nums text-rose-300">
+                      <span className="text-xs font-bold tabular-nums text-rose-400 shrink-0">
                         {formatVoiceDuration(voiceSeconds)}
                       </span>
-                      <span className="text-xs text-slate-300 truncate">
-                        Grabando nota de voz...
-                      </span>
+
+                      {/* Forma de onda en vivo mientras hablas */}
+                      <div
+                        aria-hidden="true"
+                        className="flex-1 h-7 flex items-center gap-[2.5px] overflow-hidden px-1"
+                      >
+                        {(voiceLiveBars.length > 0
+                          ? voiceLiveBars
+                          : Array.from({ length: 16 }, () => 0.18)
+                        ).map((lvl, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              height: `${Math.round(Math.max(0.18, Math.min(1, lvl)) * 100)}%`,
+                            }}
+                            className="flex-1 max-w-[4px] rounded-full bg-rose-400/85 transition-all duration-100"
+                          />
+                        ))}
+                      </div>
                     </div>
+
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleStopVoiceRecording(true)}
-                        aria-label="Cancelar grabación"
-                        className="h-9 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 inline-flex items-center gap-1"
+                        onClick={handlePauseVoiceRecording}
+                        aria-label="Pausar grabación para escuchar"
+                        title="Pausar y escuchar antes de enviar"
+                        className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-rose-500/40 text-xs font-semibold text-rose-300 inline-flex items-center gap-1.5 transition-colors"
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-                        <span className="hidden sm:inline">Cancelar</span>
+                        <Pause className="h-3.5 w-3.5 fill-current" />
+                        <span className="hidden sm:inline">Pausar</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleStopVoiceRecording(false)}
+                        disabled={sendingVoice}
+                        onClick={handleSendVoiceRecording}
                         aria-label="Enviar nota de voz"
-                        className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                        title="Enviar nota de voz ahora"
+                        className="h-9 w-9 sm:w-auto sm:px-3.5 rounded-full sm:rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
                       >
                         <Send className="h-3.5 w-3.5" />
-                        Enviar
+                        <span className="hidden sm:inline">Enviar</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : voiceState === 'paused' ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-slate-950/90 border border-emerald-500/35">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={handleDiscardVoiceRecording}
+                        aria-label="Descartar nota de voz"
+                        title="Eliminar audio"
+                        className="h-8 w-8 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-rose-400 inline-flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+
+                      {voicePreviewUrl ? (
+                        <div className="flex-1 min-w-0">
+                          <VoiceNotePlayer
+                            src={voicePreviewUrl}
+                            variant="preview"
+                            waveform={voicePreviewWaveform}
+                            initialDurationSec={voicePreviewDuration}
+                            compact
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">
+                          Preparando vista previa ({formatVoiceDuration(voiceSeconds)})...
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-1.5 shrink-0">
+                      {voiceFormatRef.current?.supportsMultiSegment && (
+                        <button
+                          type="button"
+                          disabled={sendingVoice}
+                          onClick={handleResumeVoiceRecording}
+                          aria-label="Seguir grabando nota de voz"
+                          title="Seguir grabando desde donde pausaste"
+                          className="h-9 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-semibold text-rose-300 inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <Mic className="h-3.5 w-3.5" />
+                          Seguir grabando
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={sendingVoice || !voicePreviewUrl}
+                        onClick={handleSendVoiceRecording}
+                        aria-label="Enviar nota de voz"
+                        className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {sendingVoice ? 'Enviando...' : 'Enviar'}
                       </button>
                     </div>
                   </div>

@@ -39,7 +39,11 @@ function buildBinaryResponse(params: {
   download: boolean;
 }): Response {
   const headers = new Headers();
-  headers.set('Content-Type', params.contentType);
+  const normalizedCt = params.contentType.split(';')[0].trim().toLowerCase();
+  headers.set(
+    'Content-Type',
+    normalizedCt === 'audio/ogg' ? 'audio/ogg; codecs=opus' : params.contentType
+  );
   headers.set('Content-Length', String(params.bytes.byteLength));
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
