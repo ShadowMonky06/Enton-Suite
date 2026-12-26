@@ -2,6 +2,7 @@ import {
   Activity,
   ActivityType,
   AddonId,
+  AgencySaasOverviewResponse,
   AgencyTemplate,
   AgencyUser,
   Appointment,
@@ -11,6 +12,8 @@ import {
   AuditActivity,
   AuthUser,
   AutomationWorkflow,
+  BillingCycle,
+  BillingStatus,
   BroadcastCampaignDetailResponse,
   BroadcastCampaignsResponse,
   BulkImportProductRow,
@@ -92,6 +95,7 @@ import {
   Tenant,
   TenantAddonRecord,
   TenantAutomationConfig,
+  TenantBillingPayment,
   TenantBrand,
   TenantChannelConfig,
   TenantExtensionRecord,
@@ -2390,6 +2394,105 @@ export const apiClient = {
       {
         method: 'POST',
         body: payload,
+      }
+    ),
+
+  // --- Núcleo SaaS de Agencia (MRR, Cobranza, Límites, Monitor Cloudflare y Recuperación Clave) ---
+  getAgencySaasOverview: () =>
+    request<AgencySaasOverviewResponse>('/api/v1/agency/saas/overview', {
+      skipTenantHeader: true,
+    }),
+
+  patchAgencyTenantSubscription: (
+    tenantId: string,
+    payload: {
+      plan?: TenantPlan;
+      status?: TenantStatus;
+      monthly_price_cents?: number;
+      billing_currency?: string;
+      billing_cycle?: BillingCycle;
+      billing_status?: BillingStatus;
+      trial_ends_at?: string | null;
+      next_billing_at?: string | null;
+      billing_contact_phone?: string | null;
+      billing_notes?: string;
+      max_users?: number;
+      max_monthly_conversations?: number;
+      max_storage_mb?: number;
+      ai_daily_limit?: number;
+      media_retention_days?: number;
+      apply_plan_preset?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean; tenant_id: string }>(
+      `/api/v1/agency/tenants/${encodeURIComponent(tenantId)}/subscription`,
+      { method: 'PATCH', body: payload, skipTenantHeader: true }
+    ),
+
+  getAgencyTenantBillingPayments: (tenantId: string) =>
+    request<{ payments: TenantBillingPayment[] }>(
+      `/api/v1/agency/tenants/${encodeURIComponent(tenantId)}/billing-payments`,
+      { skipTenantHeader: true }
+    ),
+
+  recordAgencyTenantBillingPayment: (
+    tenantId: string,
+    payload: {
+      amount_cents: number;
+      currency: string;
+      payment_method: 'TRANSFER' | 'YAPE_PLIN' | 'CARD' | 'CASH' | 'OTHER';
+      period_label: string;
+      reference_code?: string | null;
+      notes?: string;
+      advance_next_billing?: boolean;
+      reactivate_tenant?: boolean;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      payment_id: string;
+      next_billing_at: string | null;
+      status: string;
+    }>(
+      `/api/v1/agency/tenants/${encodeURIComponent(tenantId)}/billing-payments`,
+      { method: 'POST', body: payload, skipTenantHeader: true }
+    ),
+
+  issueAgencyUserResetLink: (userId: string) =>
+    request<{
+      ok: boolean;
+      user_email: string;
+      expires_at: string;
+      reset_url: string;
+    }>(`/api/v1/agency/users/${encodeURIComponent(userId)}/reset-link`, {
+      method: 'POST',
+      skipTenantHeader: true,
+    }),
+
+  dismissDashboardOnboarding: () =>
+    request<{ ok: boolean }>('/api/v1/dashboard/onboarding/dismiss', {
+      method: 'POST',
+    }),
+
+  forgotPassword: (email: string) =>
+    request<{ ok: boolean; email_sent: boolean; message: string }>(
+      '/api/v1/auth/forgot-password',
+      {
+        method: 'POST',
+        body: { email },
+        skipAuth: true,
+        skipTenantHeader: true,
+      }
+    ),
+
+  resetPassword: (token: string, new_password: string) =>
+    request<{ ok: boolean; email: string; message: string }>(
+      '/api/v1/auth/reset-password',
+      {
+        method: 'POST',
+        body: { token, new_password },
+        skipAuth: true,
+        skipTenantHeader: true,
       }
     ),
 };

@@ -407,9 +407,35 @@ export interface DealDetail {
   offer_sales?: DealOfferSale[];
 }
 
+export interface DashboardOnboardingStep {
+  id: string;
+  title: string;
+  description: string;
+  completed: boolean;
+  route: string;
+  cta: string;
+}
+
 export interface DashboardSummary {
   currency: string;
   business_model: BusinessModel;
+  subscription?: {
+    plan: string;
+    status: TenantStatus;
+    billing_status: string;
+    trial_ends_at: string | null;
+    next_billing_at: string | null;
+    days_until_due: number | null;
+    active_users: number;
+    max_users: number;
+  } | null;
+  onboarding?: {
+    dismissed: boolean;
+    completed_count: number;
+    total_count: number;
+    progress_pct: number;
+    steps: DashboardOnboardingStep[];
+  } | null;
   kpis: {
     open_deals_count: number;
     open_pipeline_cents: number;
@@ -2440,4 +2466,109 @@ export interface LaunchRepurchaseBroadcastResponse {
     rendered_body?: string;
     error_message?: string | null;
   }>;
+}
+
+export type BillingCycle = 'monthly' | 'quarterly' | 'annual';
+export type BillingStatus = 'trial' | 'current' | 'past_due' | 'suspended';
+
+export interface SaasPlanPreset {
+  plan: TenantPlan;
+  suggested_monthly_price_pen_cents: number;
+  max_users: number;
+  max_monthly_conversations: number;
+  max_storage_mb: number;
+  ai_daily_limit: number;
+  media_retention_days: number;
+  default_trial_days: number;
+}
+
+export interface AgencySaasTenantRow {
+  id: string;
+  slug: string;
+  name: string;
+  industry: string;
+  currency: string;
+  plan: TenantPlan;
+  status: TenantStatus;
+  logo_url: string | null;
+  brand_primary: string;
+  brand_secondary: string;
+  monthly_price_cents: number;
+  billing_currency: string;
+  billing_cycle: BillingCycle;
+  billing_status: BillingStatus;
+  trial_ends_at: string | null;
+  next_billing_at: string | null;
+  last_paid_at: string | null;
+  days_until_due: number | null;
+  billing_contact_phone: string | null;
+  billing_notes: string;
+  active_users_count: number;
+  max_users: number;
+  conversations_30d: number;
+  max_monthly_conversations: number;
+  messages_30d: number;
+  messages_today: number;
+  storage_mb: number;
+  max_storage_mb: number;
+  ai_used_today: number;
+  ai_daily_limit: number;
+  media_retention_days: number;
+  wa_connected: boolean;
+  onboarding_completed: number;
+  onboarding_total: number;
+  onboarding_pct: number;
+  created_at: string;
+}
+
+export interface TenantBillingPayment {
+  id: string;
+  tenant_id: string;
+  amount_cents: number;
+  currency: string;
+  payment_method: 'TRANSFER' | 'YAPE_PLIN' | 'CARD' | 'CASH' | 'OTHER';
+  period_label: string;
+  reference_code: string | null;
+  notes: string;
+  recorded_by_name: string | null;
+  paid_at: string;
+  created_at: string;
+}
+
+export interface AgencySaasOverviewResponse {
+  period_month: string;
+  plan_presets: Record<TenantPlan, SaasPlanPreset>;
+  summary: {
+    total_tenants: number;
+    active_tenants: number;
+    trial_tenants: number;
+    suspended_tenants: number;
+    past_due_tenants: number;
+    expiring_soon_count: number;
+    total_seats_used: number;
+    total_seats_limit: number;
+    mrr_by_currency: Record<string, number>;
+    collected_month_by_currency: Record<string, number>;
+  };
+  cloudflare_health: {
+    status: 'free_safe' | 'watch_free' | 'upgrade_recommended';
+    total_messages_30d: number;
+    total_messages_today: number;
+    total_conversations_30d: number;
+    r2_used_gb: number;
+    r2_free_limit_gb: number;
+    r2_free_pct: number;
+    ai_calls_today: number;
+    ai_est_neurons_today: number;
+    ai_free_limit_neurons: number;
+    ai_free_pct: number;
+    d1_est_mb: number;
+    d1_free_limit_mb: number;
+    d1_free_size_pct: number;
+    d1_est_writes_today: number;
+    d1_free_writes_limit: number;
+    d1_free_writes_pct: number;
+    recommendation: string;
+  };
+  tenants: AgencySaasTenantRow[];
 }

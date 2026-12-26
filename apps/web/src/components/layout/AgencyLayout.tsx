@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   Building2,
+  CreditCard,
   Inbox,
   KeyRound,
   Layers,
@@ -46,13 +47,29 @@ export const AgencyLayout: React.FC = () => {
     queryFn: () => apiClient.getAgencyRequests('all'),
     staleTime: 30_000,
   });
+  const { data: saasData } = useQuery({
+    queryKey: ['agency-saas-overview'],
+    queryFn: apiClient.getAgencySaasOverview,
+    staleTime: 30_000,
+  });
 
   const tenantsCount = tenantsData?.tenants.length;
   const templatesCount = templatesData?.templates.length;
   const usersCount = usersData?.users.length;
   const pendingReqCount = requestsData?.pending_count ?? 0;
+  const billingAlertsCount =
+    (saasData?.summary.past_due_tenants ?? 0) +
+    (saasData?.summary.expiring_soon_count ?? 0);
 
   const tabs = [
+    {
+      to: '/agency/saas',
+      label:
+        billingAlertsCount > 0
+          ? `Control SaaS (${billingAlertsCount})`
+          : 'Control SaaS',
+      icon: CreditCard,
+    },
     {
       to: '/agency/tenants',
       label: tenantsCount != null ? `Empresas (${tenantsCount})` : 'Empresas',

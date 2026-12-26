@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
   KeyRound,
+  Link2,
   Search,
   Shield,
   UserCheck,
@@ -48,6 +49,25 @@ export const AgencyUsersPage: React.FC = () => {
   const { data: tenantsData } = useQuery({
     queryKey: ['agency-tenants'],
     queryFn: apiClient.getAgencyTenants,
+  });
+
+  const issueResetLinkMutation = useMutation({
+    mutationFn: (userId: string) => apiClient.issueAgencyUserResetLink(userId),
+    onSuccess: (res) => {
+      navigator.clipboard.writeText(res.reset_url).catch(() => undefined);
+      toast({
+        title: 'Enlace de recuperación copiado (válido 1 h)',
+        description: `Compártelo con ${res.user_email} por WhatsApp para que cree su propia clave.`,
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo generar el enlace',
+        description: err.message,
+        variant: 'error',
+      });
+    },
   });
 
   const tenants = tenantsData?.tenants ?? [];
@@ -354,6 +374,20 @@ export const AgencyUsersPage: React.FC = () => {
                     {resetPwdMutation.isPending
                       ? 'Actualizando...'
                       : 'Actualizar clave'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      issueResetLinkMutation.isPending || !selectedUser.active
+                    }
+                    onClick={() => issueResetLinkMutation.mutate(selectedUser.id)}
+                    title="Generar enlace seguro de 1 hora para que el usuario cambie su propia contraseña"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/35 disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    {issueResetLinkMutation.isPending
+                      ? 'Generando...'
+                      : 'Link recuperación'}
                   </button>
                 </form>
               </>

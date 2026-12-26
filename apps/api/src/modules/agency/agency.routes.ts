@@ -1,6 +1,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { recordAuditLog } from '../../lib/audit';
+import {
+  generateOpaqueRefreshToken,
+  hashOpaqueToken,
+} from '../../lib/auth';
 import { findCatalogItem } from '../../lib/catalog-registry';
 import {
   buildDefaultPipelineStatements,
@@ -11,6 +15,14 @@ import { callGrowthInterop } from '../../lib/growth-interop';
 import { createId, normalizeDomain, slugify } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { hashPassword } from '../../lib/password';
+import {
+  addDaysIsoDate,
+  advanceNextBillingDate,
+  BillingCycle,
+  computeDaysUntilIsoDate,
+  getPlanPreset,
+  SAAS_PLAN_PRESETS,
+} from '../../lib/saas-plans';
 import {
   requireAgencyAdmin,
   requireAuth,
@@ -206,6 +218,10 @@ const createTenantSchema = z.object({
   tagline: z.string().default('Gestión comercial y seguimiento de clientes'),
   email_domain: z.string().nullable().optional(),
   template_id: z.string().nullable().optional(),
+  monthly_price_cents: z.number().int().min(0).optional(),
+  billing_currency: z.string().min(3).max(5).optional(),
+  billing_cycle: z.enum(['monthly', 'quarterly', 'annual']).optional(),
+  billing_contact_phone: z.string().max(40).nullable().optional(),
 });
 
 const patchTenantSchema = z.object({
@@ -408,11 +424,29 @@ agencyRoutes.post('/tenants', async (c) => {
     pipelineStmts = built.statements;
   }
 
+  const planPreset = getPlanPreset(d.plan);
+  const initialBillingStatus = d.plan === 'Prueba' ? 'trial' : 'current';
+  const initialTrialEndsAt =
+    d.plan === 'Prueba'
+      ? addDaysIsoDate(planPreset.default_trial_days || 14)
+      : null;
+  const initialNextBillingAt =
+    d.plan === 'Prueba' ? initialTrialEndsAt : addDaysIsoDate(30);
+  const initialPriceCents =
+    d.monthly_price_cents !== undefined
+      ? d.monthly_price_cents
+      : planPreset.suggested_monthly_price_pen_cents;
+  const initialBillingCurrency = (d.billing_currency || 'PEN').toUpperCase();
+  const initialBillingCycle = d.billing_cycle || 'monthly';
+
   const tenantInsert = c.env.DB.prepare(
     `INSERT INTO tenants
        (id, slug, name, industry, currency, timezone, plan, status, business_model, enabled_modules,
-        logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain,
+        monthly_price_cents, billing_currency, billing_cycle, billing_status,
+        trial_ends_at, next_billing_at, billing_contact_phone,
+        max_users, max_monthly_conversations, max_storage_mb)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id,
     slug,
@@ -429,11 +463,27 @@ agencyRoutes.post('/tenants', async (c) => {
     d.brand_secondary,
     d.login_motion,
     d.tagline.trim(),
-    normalizedEmailDomain
+    normalizedEmailDomain,
+    initialPriceCents,
+    initialBillingCurrency,
+    initialBillingCycle,
+    initialBillingStatus,
+    initialTrialEndsAt,
+    initialNextBillingAt,
+    d.billing_contact_phone?.trim() || null,
+    planPreset.max_users,
+    planPreset.max_monthly_conversations,
+    planPreset.max_storage_mb
   );
 
   const phase2Stmts = buildTenantPhase2DefaultsStatements(c.env.DB, id);
-  const templateExtraStmts: D1PreparedStatement[] = [];
+  const templateExtraStmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE tenant_settings
+       SET ai_daily_limit = ?, media_retention_days = ?, updated_at = datetime('now')
+       WHERE tenant_id = ?`
+    ).bind(planPreset.ai_daily_limit, planPreset.media_retention_days, id),
+  ];
 
   if (templateRow) {
     templateExtraStmts.push(
@@ -1630,4 +1680,632 @@ agencyRoutes.post('/requests/:id/approve', async (c) => {
     request: updated,
     enabled_modules: Array.from(nextModulesSet),
   });
+});
+
+// ============================================================================
+// 8. CONTROL SAAS DE AGENCIA (MRR, COBRANZA, LÍMITES REALES Y MONITOR CLOUDFLARE)
+// ============================================================================
+
+const patchTenantSubscriptionSchema = z.object({
+  plan: z.enum(['Prueba', 'Pro', 'Escala']).optional(),
+  status: z.enum(['active', 'trial', 'suspended']).optional(),
+  monthly_price_cents: z.number().int().min(0).max(100_000_000).optional(),
+  billing_currency: z.string().min(3).max(5).optional(),
+  billing_cycle: z.enum(['monthly', 'quarterly', 'annual']).optional(),
+  billing_status: z.enum(['trial', 'current', 'past_due', 'suspended']).optional(),
+  trial_ends_at: z.string().nullable().optional(),
+  next_billing_at: z.string().nullable().optional(),
+  billing_contact_phone: z.string().max(40).nullable().optional(),
+  billing_notes: z.string().max(600).optional(),
+  max_users: z.number().int().min(0).max(500).optional(),
+  max_monthly_conversations: z.number().int().min(0).max(500_000).optional(),
+  max_storage_mb: z.number().int().min(0).max(100_000).optional(),
+  ai_daily_limit: z.number().int().min(0).max(10_000).optional(),
+  media_retention_days: z.number().int().min(0).max(3650).optional(),
+  apply_plan_preset: z.boolean().optional(),
+});
+
+const recordBillingPaymentSchema = z.object({
+  amount_cents: z.number().int().positive('El monto debe ser mayor a 0.'),
+  currency: z.string().min(3).max(5).default('PEN'),
+  payment_method: z
+    .enum(['TRANSFER', 'YAPE_PLIN', 'CARD', 'CASH', 'OTHER'])
+    .default('YAPE_PLIN'),
+  period_label: z.string().min(2).max(80),
+  reference_code: z.string().max(80).nullable().optional(),
+  notes: z.string().max(400).optional().default(''),
+  advance_next_billing: z.boolean().optional().default(true),
+  reactivate_tenant: z.boolean().optional().default(true),
+});
+
+agencyRoutes.get('/saas/overview', async (c) => {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const monthPrefix = todayUtc.slice(0, 7);
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .replace('T', ' ')
+    .slice(0, 19);
+
+  const [tenantsRes, paymentsMonthRes, globalUsageRow] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT t.id, t.slug, t.name, t.industry, t.currency, t.plan, t.status,
+              t.logo_url, t.brand_primary, t.brand_secondary, t.created_at,
+              t.monthly_price_cents, t.billing_currency, t.billing_cycle,
+              t.billing_status, t.trial_ends_at, t.next_billing_at, t.last_paid_at,
+              t.billing_contact_phone, t.billing_notes,
+              t.max_users, t.max_monthly_conversations, t.max_storage_mb,
+              COALESCE(ts.ai_daily_limit, 150) AS ai_daily_limit,
+              ts.ai_daily_usage_date,
+              COALESCE(ts.ai_daily_usage_count, 0) AS ai_daily_usage_count,
+              COALESCE(ts.media_retention_days, 180) AS media_retention_days,
+              COALESCE(ts.tax_configured, 0) AS tax_configured,
+              (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id AND u.active = 1 AND u.role != 'AGENCY_ADMIN') AS active_users_count,
+              (SELECT COUNT(*) FROM conversations cv WHERE cv.tenant_id = t.id AND cv.created_at >= ?) AS conversations_30d,
+              (SELECT COUNT(*) FROM messages m WHERE m.tenant_id = t.id AND m.created_at >= ?) AS messages_30d,
+              (SELECT COUNT(*) FROM messages m WHERE m.tenant_id = t.id AND substr(m.created_at, 1, 10) = ?) AS messages_today,
+              (SELECT COALESCE(SUM(mf.size_bytes), 0) FROM media_files mf WHERE mf.tenant_id = t.id) AS storage_bytes,
+              (SELECT COUNT(*) FROM tenant_channels tc WHERE tc.tenant_id = t.id AND tc.channel = 'WHATSAPP' AND tc.status = 'connected') AS wa_connected,
+              (SELECT COUNT(*) FROM products p WHERE p.tenant_id = t.id AND p.active = 1) AS products_count,
+              (SELECT COUNT(*) FROM sales_offers so WHERE so.tenant_id = t.id AND so.active = 1) AS offers_count,
+              (SELECT COUNT(*) FROM deals d WHERE d.tenant_id = t.id AND d.deleted_at IS NULL AND d.status = 'won') AS won_deals_count
+       FROM tenants t
+       LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+       ORDER BY CASE t.status WHEN 'active' THEN 0 WHEN 'trial' THEN 1 ELSE 2 END, t.created_at DESC`
+    )
+      .bind(since30d, since30d, todayUtc)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT currency, COALESCE(SUM(amount_cents), 0) AS total_cents, COUNT(*) AS payments_count
+       FROM tenant_billing_payments
+       WHERE substr(paid_at, 1, 7) = ?
+       GROUP BY currency`
+    )
+      .bind(monthPrefix)
+      .all<{ currency: string; total_cents: number; payments_count: number }>(),
+    c.env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM messages) AS total_messages_all_time,
+         (SELECT COUNT(*) FROM contacts WHERE deleted_at IS NULL) AS total_contacts_all_time,
+         (SELECT COUNT(*) FROM deals WHERE deleted_at IS NULL) AS total_deals_all_time,
+         (SELECT COALESCE(SUM(size_bytes), 0) FROM media_files WHERE storage_backend = 'r2') AS total_r2_bytes,
+         (SELECT COALESCE(SUM(size_bytes), 0) FROM media_files WHERE storage_backend = 'd1') AS total_d1_media_bytes`
+    ).first<{
+      total_messages_all_time: number;
+      total_contacts_all_time: number;
+      total_deals_all_time: number;
+      total_r2_bytes: number;
+      total_d1_media_bytes: number;
+    }>(),
+  ]);
+
+  const mrrByCurrency: Record<string, number> = {};
+  const collectedByCurrency: Record<string, number> = {};
+  for (const p of paymentsMonthRes.results) {
+    collectedByCurrency[p.currency] = Number(p.total_cents ?? 0);
+  }
+
+  let activeTenants = 0;
+  let trialTenants = 0;
+  let suspendedTenants = 0;
+  let pastDueTenants = 0;
+  let expiringSoonCount = 0;
+  let totalSeatsUsed = 0;
+  let totalSeatsLimit = 0;
+  let totalMessages30d = 0;
+  let totalMessagesToday = 0;
+  let totalConversations30d = 0;
+  let totalAiCallsToday = 0;
+
+  const tenants = tenantsRes.results.map((r) => {
+    const status = String(r.status || 'active') as 'active' | 'trial' | 'suspended';
+    const billingCycle = String(r.billing_cycle || 'monthly') as BillingCycle;
+    const rawBillingStatus = String(r.billing_status || (status === 'trial' ? 'trial' : status === 'suspended' ? 'suspended' : 'current'));
+    const priceCents = Number(r.monthly_price_cents ?? 0);
+    const billingCurrency = String(r.billing_currency || 'PEN');
+    const trialEndsAt = r.trial_ends_at ? String(r.trial_ends_at) : null;
+    const nextBillingAt = r.next_billing_at ? String(r.next_billing_at) : null;
+    const dueDate = status === 'trial' ? trialEndsAt : nextBillingAt;
+    const daysUntilDue = computeDaysUntilIsoDate(dueDate);
+
+    let effectiveBillingStatus = rawBillingStatus;
+    if (status === 'suspended') {
+      effectiveBillingStatus = 'suspended';
+    } else if (daysUntilDue !== null && daysUntilDue < 0) {
+      effectiveBillingStatus = 'past_due';
+    }
+
+    if (status === 'active') activeTenants++;
+    else if (status === 'trial') trialTenants++;
+    else suspendedTenants++;
+
+    if (effectiveBillingStatus === 'past_due') pastDueTenants++;
+    if (daysUntilDue !== null && daysUntilDue >= 0 && daysUntilDue <= 7 && status !== 'suspended') {
+      expiringSoonCount++;
+    }
+
+    if (status === 'active' && priceCents > 0) {
+      const mrrNormalized =
+        billingCycle === 'annual'
+          ? Math.round(priceCents / 12)
+          : billingCycle === 'quarterly'
+            ? Math.round(priceCents / 3)
+            : priceCents;
+      mrrByCurrency[billingCurrency] =
+        (mrrByCurrency[billingCurrency] ?? 0) + mrrNormalized;
+    }
+
+    const activeUsers = Number(r.active_users_count ?? 0);
+    const maxUsers = Number(r.max_users ?? 5);
+    const convs30d = Number(r.conversations_30d ?? 0);
+    const maxConvs = Number(r.max_monthly_conversations ?? 1500);
+    const msgs30d = Number(r.messages_30d ?? 0);
+    const msgsToday = Number(r.messages_today ?? 0);
+    const storageBytes = Number(r.storage_bytes ?? 0);
+    const storageMb = Math.round((storageBytes / (1024 * 1024)) * 10) / 10;
+    const maxStorageMb = Number(r.max_storage_mb ?? 500);
+    const aiLimit = Number(r.ai_daily_limit ?? 150);
+    const aiUsedToday =
+      String(r.ai_daily_usage_date ?? '') === todayUtc
+        ? Number(r.ai_daily_usage_count ?? 0)
+        : 0;
+
+    totalSeatsUsed += activeUsers;
+    totalSeatsLimit += maxUsers;
+    totalMessages30d += msgs30d;
+    totalMessagesToday += msgsToday;
+    totalConversations30d += convs30d;
+    totalAiCallsToday += aiUsedToday;
+
+    // Porcentaje de onboarding (5 hitos reales)
+    let onbScore = 0;
+    if (Number(r.tax_configured ?? 0) === 1 || Boolean(r.logo_url)) onbScore++;
+    if (Number(r.wa_connected ?? 0) > 0) onbScore++;
+    if (Number(r.products_count ?? 0) > 0 && Number(r.offers_count ?? 0) > 0) onbScore++;
+    if (activeUsers >= 2) onbScore++;
+    if (Number(r.won_deals_count ?? 0) > 0) onbScore++;
+
+    return {
+      id: String(r.id),
+      slug: String(r.slug),
+      name: String(r.name),
+      industry: String(r.industry ?? ''),
+      currency: String(r.currency ?? 'PEN'),
+      plan: String(r.plan ?? 'Pro'),
+      status,
+      logo_url: r.logo_url ? String(r.logo_url) : null,
+      brand_primary: String(r.brand_primary ?? '#6366f1'),
+      brand_secondary: String(r.brand_secondary ?? '#8b5cf6'),
+      monthly_price_cents: priceCents,
+      billing_currency: billingCurrency,
+      billing_cycle: billingCycle,
+      billing_status: effectiveBillingStatus,
+      trial_ends_at: trialEndsAt,
+      next_billing_at: nextBillingAt,
+      last_paid_at: r.last_paid_at ? String(r.last_paid_at) : null,
+      days_until_due: daysUntilDue,
+      billing_contact_phone: r.billing_contact_phone
+        ? String(r.billing_contact_phone)
+        : null,
+      billing_notes: String(r.billing_notes ?? ''),
+      active_users_count: activeUsers,
+      max_users: maxUsers,
+      conversations_30d: convs30d,
+      max_monthly_conversations: maxConvs,
+      messages_30d: msgs30d,
+      messages_today: msgsToday,
+      storage_mb: storageMb,
+      max_storage_mb: maxStorageMb,
+      ai_used_today: aiUsedToday,
+      ai_daily_limit: aiLimit,
+      media_retention_days: Number(r.media_retention_days ?? 180),
+      wa_connected: Number(r.wa_connected ?? 0) > 0,
+      onboarding_completed: onbScore,
+      onboarding_total: 5,
+      onboarding_pct: Math.round((onbScore / 5) * 100),
+      created_at: String(r.created_at),
+    };
+  });
+
+  // Semáforo de salud Cloudflare Plan Free ($0/mes)
+  const totalR2Bytes = Number(globalUsageRow?.total_r2_bytes ?? 0);
+  const totalR2Gb = Math.round((totalR2Bytes / (1024 * 1024 * 1024)) * 1000) / 1000;
+  const r2FreePct = Math.min(100, Math.round((totalR2Gb / 10) * 1000) / 10);
+  const estNeuronsToday = totalAiCallsToday * 14;
+  const aiFreePct = Math.min(100, Math.round((estNeuronsToday / 10000) * 1000) / 10);
+  const estD1WritesToday = Math.round(totalMessagesToday * 7);
+  const d1FreeWritesPct = Math.min(
+    100,
+    Math.round((estD1WritesToday / 100000) * 1000) / 10
+  );
+  const totalMsgsAll = Number(globalUsageRow?.total_messages_all_time ?? 0);
+  const estD1Mb = Math.round(
+    ((totalMsgsAll * 1.4 +
+      Number(globalUsageRow?.total_contacts_all_time ?? 0) * 1.2 +
+      Number(globalUsageRow?.total_deals_all_time ?? 0) * 1.0) /
+      1024 +
+      Number(globalUsageRow?.total_d1_media_bytes ?? 0) / (1024 * 1024)) *
+      10
+  ) / 10;
+  const d1FreeSizePct = Math.min(100, Math.round((estD1Mb / 500) * 1000) / 10);
+
+  const maxFreePressure = Math.max(
+    r2FreePct,
+    aiFreePct,
+    d1FreeWritesPct,
+    d1FreeSizePct
+  );
+  const freeTierStatus: 'free_safe' | 'watch_free' | 'upgrade_recommended' =
+    maxFreePressure >= 70
+      ? 'upgrade_recommended'
+      : maxFreePressure >= 45
+        ? 'watch_free'
+        : 'free_safe';
+
+  return c.json({
+    period_month: monthPrefix,
+    plan_presets: SAAS_PLAN_PRESETS,
+    summary: {
+      total_tenants: tenants.length,
+      active_tenants: activeTenants,
+      trial_tenants: trialTenants,
+      suspended_tenants: suspendedTenants,
+      past_due_tenants: pastDueTenants,
+      expiring_soon_count: expiringSoonCount,
+      total_seats_used: totalSeatsUsed,
+      total_seats_limit: totalSeatsLimit,
+      mrr_by_currency: mrrByCurrency,
+      collected_month_by_currency: collectedByCurrency,
+    },
+    cloudflare_health: {
+      status: freeTierStatus,
+      total_messages_30d: totalMessages30d,
+      total_messages_today: totalMessagesToday,
+      total_conversations_30d: totalConversations30d,
+      r2_used_gb: totalR2Gb,
+      r2_free_limit_gb: 10,
+      r2_free_pct: r2FreePct,
+      ai_calls_today: totalAiCallsToday,
+      ai_est_neurons_today: estNeuronsToday,
+      ai_free_limit_neurons: 10000,
+      ai_free_pct: aiFreePct,
+      d1_est_mb: estD1Mb,
+      d1_free_limit_mb: 500,
+      d1_free_size_pct: d1FreeSizePct,
+      d1_est_writes_today: estD1WritesToday,
+      d1_free_writes_limit: 100000,
+      d1_free_writes_pct: d1FreeWritesPct,
+      recommendation:
+        freeTierStatus === 'upgrade_recommended'
+          ? 'Te acercas a un tope del Plan Free (>70%). Activa Cloudflare Workers Paid ($5/mes) para subir D1 a 10 GB y 50M writes/mes.'
+          : freeTierStatus === 'watch_free'
+            ? 'Consumo moderado en Plan Free ($0/mes). Vigila retención R2 (90d) y cuota diaria de IA.'
+            : 'Operando cómodamente dentro del Plan Free de Cloudflare ($0/mes) con amplio margen libre.',
+    },
+    tenants,
+  });
+});
+
+agencyRoutes.patch('/tenants/:id/subscription', async (c) => {
+  const tenantId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchTenantSubscriptionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Datos de suscripción inválidos.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT t.*, COALESCE(ts.ai_daily_limit, 150) AS ai_daily_limit,
+            COALESCE(ts.media_retention_days, 180) AS media_retention_days
+     FROM tenants t
+     LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+     WHERE t.id = ?`
+  )
+    .bind(tenantId)
+    .first<Record<string, unknown>>();
+
+  if (!existing) {
+    return c.json({ error: 'Empresa no encontrada.' }, 404);
+  }
+
+  const d = parsed.data;
+  const nextPlan = d.plan ?? String(existing.plan || 'Pro');
+  const preset = d.apply_plan_preset ? getPlanPreset(nextPlan) : null;
+
+  const nextBillingStatus =
+    d.billing_status ?? String(existing.billing_status || 'current');
+  const nextStatus =
+    d.status ??
+    (nextBillingStatus === 'suspended'
+      ? 'suspended'
+      : nextBillingStatus === 'trial'
+        ? 'trial'
+        : String(existing.status || 'active') === 'suspended' &&
+            nextBillingStatus === 'current'
+          ? 'active'
+          : String(existing.status || 'active'));
+
+  const nextPrice =
+    d.monthly_price_cents !== undefined
+      ? d.monthly_price_cents
+      : preset
+        ? preset.suggested_monthly_price_pen_cents
+        : Number(existing.monthly_price_cents ?? 0);
+  const nextBillingCurrency = (
+    d.billing_currency ?? String(existing.billing_currency || 'PEN')
+  ).toUpperCase();
+  const nextBillingCycle = d.billing_cycle ?? String(existing.billing_cycle || 'monthly');
+  const nextTrialEndsAt =
+    d.trial_ends_at !== undefined
+      ? d.trial_ends_at?.trim() || null
+      : existing.trial_ends_at
+        ? String(existing.trial_ends_at)
+        : null;
+  const nextBillingAt =
+    d.next_billing_at !== undefined
+      ? d.next_billing_at?.trim() || null
+      : existing.next_billing_at
+        ? String(existing.next_billing_at)
+        : null;
+  const nextPhone =
+    d.billing_contact_phone !== undefined
+      ? d.billing_contact_phone?.trim() || null
+      : existing.billing_contact_phone
+        ? String(existing.billing_contact_phone)
+        : null;
+  const nextNotes =
+    d.billing_notes !== undefined
+      ? d.billing_notes.trim()
+      : String(existing.billing_notes ?? '');
+
+  const nextMaxUsers =
+    d.max_users !== undefined
+      ? d.max_users
+      : preset
+        ? preset.max_users
+        : Number(existing.max_users ?? 5);
+  const nextMaxConvs =
+    d.max_monthly_conversations !== undefined
+      ? d.max_monthly_conversations
+      : preset
+        ? preset.max_monthly_conversations
+        : Number(existing.max_monthly_conversations ?? 1500);
+  const nextMaxStorageMb =
+    d.max_storage_mb !== undefined
+      ? d.max_storage_mb
+      : preset
+        ? preset.max_storage_mb
+        : Number(existing.max_storage_mb ?? 500);
+  const nextAiLimit =
+    d.ai_daily_limit !== undefined
+      ? d.ai_daily_limit
+      : preset
+        ? preset.ai_daily_limit
+        : Number(existing.ai_daily_limit ?? 150);
+  const nextRetentionDays =
+    d.media_retention_days !== undefined
+      ? d.media_retention_days
+      : preset
+        ? preset.media_retention_days
+        : Number(existing.media_retention_days ?? 180);
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE tenants
+       SET plan = ?, status = ?, monthly_price_cents = ?, billing_currency = ?,
+           billing_cycle = ?, billing_status = ?, trial_ends_at = ?, next_billing_at = ?,
+           billing_contact_phone = ?, billing_notes = ?,
+           max_users = ?, max_monthly_conversations = ?, max_storage_mb = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).bind(
+      nextPlan,
+      nextStatus,
+      nextPrice,
+      nextBillingCurrency,
+      nextBillingCycle,
+      nextBillingStatus,
+      nextTrialEndsAt,
+      nextBillingAt,
+      nextPhone,
+      nextNotes,
+      nextMaxUsers,
+      nextMaxConvs,
+      nextMaxStorageMb,
+      tenantId
+    ),
+    c.env.DB.prepare(
+      `UPDATE tenant_settings
+       SET ai_daily_limit = ?, media_retention_days = ?, updated_at = datetime('now')
+       WHERE tenant_id = ?`
+    ).bind(nextAiLimit, nextRetentionDays, tenantId),
+  ]);
+
+  await recordAuditLog(c.env.DB, {
+    tenantId,
+    actorUserId: c.get('user').userId,
+    category: 'TENANT',
+    event: 'TENANT_SUBSCRIPTION_UPDATED',
+    message: `Agencia actualizó plan/límites SaaS de "${String(existing.name)}" (${nextPlan} · ${nextMaxUsers} usuarios · IA ${nextAiLimit}/día).`,
+  });
+
+  return c.json({
+    ok: true,
+    tenant_id: tenantId,
+    plan: nextPlan,
+    status: nextStatus,
+    billing_status: nextBillingStatus,
+    monthly_price_cents: nextPrice,
+    max_users: nextMaxUsers,
+    ai_daily_limit: nextAiLimit,
+  });
+});
+
+agencyRoutes.get('/tenants/:id/billing-payments', async (c) => {
+  const tenantId = c.req.param('id');
+  const { results } = await c.env.DB.prepare(
+    `SELECT bp.*, u.name AS recorded_by_name
+     FROM tenant_billing_payments bp
+     LEFT JOIN users u ON u.id = bp.recorded_by_user_id
+     WHERE bp.tenant_id = ?
+     ORDER BY bp.paid_at DESC
+     LIMIT 50`
+  )
+    .bind(tenantId)
+    .all();
+
+  return c.json({ payments: results });
+});
+
+agencyRoutes.post('/tenants/:id/billing-payments', async (c) => {
+  const tenantId = c.req.param('id');
+  const actor = c.get('user');
+  const body = await c.req.json().catch(() => null);
+  const parsed = recordBillingPaymentSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Datos de pago inválidos.' },
+      400
+    );
+  }
+
+  const tenant = await c.env.DB.prepare(
+    `SELECT id, name, status, billing_cycle, next_billing_at FROM tenants WHERE id = ?`
+  )
+    .bind(tenantId)
+    .first<{
+      id: string;
+      name: string;
+      status: string;
+      billing_cycle: BillingCycle;
+      next_billing_at: string | null;
+    }>();
+
+  if (!tenant) {
+    return c.json({ error: 'Empresa no encontrada.' }, 404);
+  }
+
+  const d = parsed.data;
+  const paymentId = createId('bpay');
+  const paidNowSql = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const nextBillingAt = d.advance_next_billing
+    ? advanceNextBillingDate(tenant.billing_cycle || 'monthly', tenant.next_billing_at)
+    : tenant.next_billing_at;
+  const nextStatus = d.reactivate_tenant ? 'active' : tenant.status;
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO tenant_billing_payments (
+         id, tenant_id, amount_cents, currency, payment_method, period_label,
+         reference_code, notes, recorded_by_user_id, paid_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      paymentId,
+      tenantId,
+      d.amount_cents,
+      d.currency.toUpperCase(),
+      d.payment_method,
+      d.period_label.trim(),
+      d.reference_code?.trim() || null,
+      d.notes.trim(),
+      actor.userId,
+      paidNowSql
+    ),
+    c.env.DB.prepare(
+      `UPDATE tenants
+       SET status = ?, billing_status = 'current', last_paid_at = ?,
+           next_billing_at = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).bind(nextStatus, paidNowSql, nextBillingAt, tenantId),
+  ]);
+
+  await recordAuditLog(c.env.DB, {
+    tenantId,
+    actorUserId: actor.userId,
+    category: 'TENANT',
+    event: 'SAAS_PAYMENT_RECORDED',
+    message: `Pago SaaS registrado para "${tenant.name}" (${d.currency.toUpperCase()} ${(d.amount_cents / 100).toFixed(2)} · ${d.period_label.trim()}).`,
+  });
+
+  return c.json(
+    {
+      ok: true,
+      payment_id: paymentId,
+      next_billing_at: nextBillingAt,
+      status: nextStatus,
+    },
+    201
+  );
+});
+
+/**
+ * Genera un enlace temporal seguro (válido 1 hora, 1 solo uso) para que el usuario
+ * restablezca su propia contraseña sin que la agencia conozca la nueva clave.
+ */
+agencyRoutes.post('/users/:id/reset-link', async (c) => {
+  const userId = c.req.param('id');
+  const actor = c.get('user');
+
+  const target = await c.env.DB.prepare(
+    `SELECT id, email, name, tenant_id, active FROM users WHERE id = ?`
+  )
+    .bind(userId)
+    .first<{
+      id: string;
+      email: string;
+      name: string;
+      tenant_id: string | null;
+      active: number;
+    }>();
+
+  if (!target) {
+    return c.json({ error: 'Usuario no encontrado.' }, 404);
+  }
+  if (target.active !== 1) {
+    return c.json(
+      { error: 'No se puede generar recuperación para un usuario desactivado.' },
+      400
+    );
+  }
+
+  const rawToken = generateOpaqueRefreshToken();
+  const tokenHash = await hashOpaqueToken(rawToken);
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
+    .toISOString()
+    .replace('T', ' ')
+    .slice(0, 19);
+
+  await c.env.DB.prepare(
+    `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_by_user_id)
+     VALUES (?, ?, ?, ?, ?)`
+  )
+    .bind(createId('prt'), target.id, tokenHash, expiresAt, actor.userId)
+    .run();
+
+  const originHeader = c.req.header('Origin')?.trim();
+  const appBase =
+    originHeader && /^https?:\/\//i.test(originHeader)
+      ? originHeader.replace(/\/$/, '')
+      : 'https://entonsuite.monniagency.com';
+  const resetUrl = `${appBase}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+  await recordAuditLog(c.env.DB, {
+    tenantId: target.tenant_id,
+    actorUserId: actor.userId,
+    category: 'USER',
+    event: 'PASSWORD_RESET_LINK_ISSUED',
+    message: `${actor.name} generó un enlace de recuperación (1 h) para ${target.email}.`,
+  });
+
+  return c.json(
+    {
+      ok: true,
+      user_email: target.email,
+      expires_at: expiresAt,
+      reset_url: resetUrl,
+    },
+    201
+  );
 });

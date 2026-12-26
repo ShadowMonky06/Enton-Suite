@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { recordAuditLog } from '../../lib/audit';
 import { createId } from '../../lib/ids';
 import { hashPassword } from '../../lib/password';
+import { checkTenantSeatCapacity } from '../../lib/saas-plans';
 import {
   requireAuth,
   requireOwnerOrAgency,
@@ -91,6 +92,20 @@ teamRoutes.post('/members', requireOwnerOrAgency, async (c) => {
     return c.json({ error: 'Ya existe un usuario con ese correo.' }, 409);
   }
 
+  // Validar límite real de asientos del plan SaaS del tenant
+  const capacity = await checkTenantSeatCapacity(c.env.DB, tenantId);
+  if (!capacity.allowed) {
+    return c.json(
+      {
+        error: `Tu plan ${capacity.plan} permite hasta ${capacity.maxUsers} usuarios activos (${capacity.activeUsers}/${capacity.maxUsers}). Solicita ampliación de asientos a tu agencia.`,
+        code: 'PLAN_SEAT_LIMIT_REACHED',
+        active_users: capacity.activeUsers,
+        max_users: capacity.maxUsers,
+      },
+      403
+    );
+  }
+
   const tenant = await c.env.DB.prepare(
     'SELECT enabled_modules FROM tenants WHERE id = ?'
   )
@@ -156,6 +171,22 @@ teamRoutes.patch('/members/:id', requireOwnerOrAgency, async (c) => {
   const d = parsed.data;
   const nextActive =
     typeof d.active === 'boolean' ? (d.active ? 1 : 0) : Number(existing.active);
+
+  // Si se está reactivando un miembro inactivo, verificar límite de asientos del plan
+  if (Number(existing.active) === 0 && nextActive === 1) {
+    const capacity = await checkTenantSeatCapacity(c.env.DB, tenantId);
+    if (!capacity.allowed) {
+      return c.json(
+        {
+          error: `Tu plan ${capacity.plan} permite hasta ${capacity.maxUsers} usuarios activos (${capacity.activeUsers}/${capacity.maxUsers}). Solicita ampliación de asientos a tu agencia.`,
+          code: 'PLAN_SEAT_LIMIT_REACHED',
+          active_users: capacity.activeUsers,
+          max_users: capacity.maxUsers,
+        },
+        403
+      );
+    }
+  }
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(

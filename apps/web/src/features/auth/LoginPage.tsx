@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   Mail,
   Moon,
@@ -22,6 +23,7 @@ import {
   tenantToActiveBrand,
 } from '../../components/auth/DynamicBrandBackdrop';
 import { EntonLogo } from '../../components/common/EntonLogo';
+import { Modal } from '../../components/ui/Modal';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -86,6 +88,10 @@ export const LoginPage: React.FC = () => {
     null
   );
   const [devDemoOpen, setDevDemoOpen] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotDoneMsg, setForgotDoneMsg] = useState<string | null>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
   const empresaSlug = useMemo(
@@ -97,7 +103,7 @@ export const LoginPage: React.FC = () => {
   useEffect(() => {
     if (!user) return;
     if (user.role === 'AGENCY_ADMIN') {
-      navigate('/agency/tenants', { replace: true });
+      navigate('/agency/saas', { replace: true });
     } else {
       navigate('/', { replace: true });
     }
@@ -206,7 +212,7 @@ export const LoginPage: React.FC = () => {
     }
 
     if (res.user?.role === 'AGENCY_ADMIN') {
-      navigate('/agency/tenants', { replace: true });
+      navigate('/agency/saas', { replace: true });
     } else {
       navigate('/', { replace: true });
     }
@@ -415,14 +421,23 @@ export const LoginPage: React.FC = () => {
                 Recordar esta cuenta en este navegador
               </label>
 
-              {error && (
-                <div
-                  role="alert"
-                  className="text-xs text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-lg px-3 py-2"
-                >
-                  {error}
-                </div>
-              )}
+                {error && (
+                  <div
+                    role="alert"
+                    className={`text-xs rounded-xl px-3.5 py-2.5 border ${
+                      error.toLowerCase().includes('suspendida')
+                        ? 'text-amber-200 bg-amber-500/15 border-amber-500/40'
+                        : 'text-rose-300 bg-rose-500/15 border-rose-500/30'
+                    }`}
+                  >
+                    <p className="font-semibold">
+                      {error.toLowerCase().includes('suspendida')
+                        ? 'Cuenta temporalmente suspendida'
+                        : 'No se pudo iniciar sesión'}
+                    </p>
+                    <p className="mt-0.5 opacity-90">{error}</p>
+                  </div>
+                )}
 
               <button
                 type="submit"
@@ -436,7 +451,99 @@ export const LoginPage: React.FC = () => {
                   aria-hidden="true"
                 />
               </button>
+
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotEmail(email.trim());
+                    setForgotDoneMsg(null);
+                    setForgotOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-indigo-400 transition-colors"
+                >
+                  <KeyRound className="h-3 w-3" />
+                  ¿Olvidaste tu contraseña?
+                </button>
+              </div>
             </form>
+
+            <Modal
+              open={forgotOpen}
+              onClose={() => setForgotOpen(false)}
+              title="Recuperar contraseña"
+              subtitle="Te ayudamos a restablecer tu acceso de forma segura."
+            >
+              {forgotDoneMsg ? (
+                <div className="space-y-4">
+                  <p className="text-xs text-slate-200 leading-relaxed bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3.5">
+                    {forgotDoneMsg}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setForgotOpen(false)}
+                    className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                  >
+                    Entendido
+                  </button>
+                </div>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!forgotEmail.trim()) return;
+                    setForgotSubmitting(true);
+                    try {
+                      const res = await apiClient.forgotPassword(
+                        forgotEmail.trim()
+                      );
+                      setForgotDoneMsg(res.message);
+                    } catch (err) {
+                      setForgotDoneMsg(
+                        err instanceof Error
+                          ? err.message
+                          : 'No se pudo procesar la solicitud.'
+                      );
+                    } finally {
+                      setForgotSubmitting(false);
+                    }
+                  }}
+                  className="space-y-4"
+                >
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1.5">
+                      Correo electrónico de tu cuenta
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="tu@empresa.com"
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setForgotOpen(false)}
+                      className="px-3.5 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={forgotSubmitting}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {forgotSubmitting
+                        ? 'Enviando...'
+                        : 'Solicitar recuperación'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </Modal>
 
             {/* Accesos demo únicamente en modo desarrollo local (nunca en producción) */}
             {import.meta.env.DEV && (

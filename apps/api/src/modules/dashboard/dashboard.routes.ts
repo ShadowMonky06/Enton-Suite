@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
+import { computeDaysUntilIsoDate } from '../../lib/saas-plans';
 import {
   requireAuth,
+  requireOwnerOrAgency,
   requireTenantContext,
 } from '../../middleware/auth.middleware';
 import { AppEnv } from '../../types/env';
@@ -28,7 +30,9 @@ dashboardRoutes.get('/summary', async (c) => {
     recentDealsRes,
   ] = await Promise.all([
     c.env.DB.prepare(
-      'SELECT id, name, currency, business_model FROM tenants WHERE id = ?'
+      `SELECT id, name, currency, business_model, plan, status, logo_url,
+              billing_status, trial_ends_at, next_billing_at, max_users, onboarding_dismissed
+       FROM tenants WHERE id = ?`
     )
       .bind(tenantId)
       .first<{
@@ -36,6 +40,14 @@ dashboardRoutes.get('/summary', async (c) => {
         name: string;
         currency: string;
         business_model: 'B2C' | 'B2B' | 'HYBRID';
+        plan: string;
+        status: string;
+        logo_url: string | null;
+        billing_status: string;
+        trial_ends_at: string | null;
+        next_billing_at: string | null;
+        max_users: number;
+        onboarding_dismissed: number;
       }>(),
     c.env.DB.prepare(
       `SELECT
@@ -174,9 +186,116 @@ dashboardRoutes.get('/summary', async (c) => {
   const winRatePct =
     totalClosed > 0 ? Math.round((totalWon / totalClosed) * 1000) / 10 : 0;
 
+  // Checklist de Onboarding guiado (solo Dueño / Agencia) + estado de suscripción
+  const isOwnerOrAgency =
+    user.role === 'AGENCY_ADMIN' || user.role === 'CLIENT_OWNER';
+  const [onbRow] = await Promise.all([
+    isOwnerOrAgency
+      ? c.env.DB.prepare(
+          `SELECT
+             (SELECT COALESCE(tax_configured, 0) FROM tenant_settings WHERE tenant_id = ?) AS tax_configured,
+             (SELECT COUNT(*) FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP' AND status = 'connected') AS wa_connected,
+             (SELECT COUNT(*) FROM products WHERE tenant_id = ? AND active = 1) AS products_count,
+             (SELECT COUNT(*) FROM sales_offers WHERE tenant_id = ? AND active = 1) AS offers_count,
+             (SELECT COUNT(*) FROM users WHERE tenant_id = ? AND active = 1 AND role != 'AGENCY_ADMIN') AS active_users_count`
+        )
+          .bind(tenantId, tenantId, tenantId, tenantId, tenantId)
+          .first<{
+            tax_configured: number;
+            wa_connected: number;
+            products_count: number;
+            offers_count: number;
+            active_users_count: number;
+          }>()
+      : Promise.resolve(null),
+  ]);
+
+  const onboardingSteps = isOwnerOrAgency
+    ? [
+        {
+          id: 'brand_tax',
+          title: 'Configura tu régimen fiscal (IGV) y marca',
+          description:
+            'Define RUS/RER/MYPE/General y sube tu logo para reportes y rótulos.',
+          completed:
+            Number(onbRow?.tax_configured ?? 0) === 1 ||
+            Boolean(tenantRow?.logo_url),
+          route: '/profitability',
+          cta: 'Configurar',
+        },
+        {
+          id: 'whatsapp',
+          title: 'Conecta tu WhatsApp Cloud API',
+          description:
+            'Recibe mensajes en tiempo real, notas de voz y dispara plantillas Meta.',
+          completed: Number(onbRow?.wa_connected ?? 0) > 0,
+          route: '/settings/channels',
+          cta: 'Conectar canal',
+        },
+        {
+          id: 'catalog_offers',
+          title: 'Carga tus productos y primera oferta',
+          description:
+            'Registra variantes SKU y tus packs/combos para medir margen real.',
+          completed:
+            Number(onbRow?.products_count ?? 0) > 0 &&
+            Number(onbRow?.offers_count ?? 0) > 0,
+          route: '/profitability/products',
+          cta: 'Cargar catálogo',
+        },
+        {
+          id: 'team',
+          title: 'Invita a tu equipo de asesores',
+          description:
+            'Crea usuarios con permisos aislados para responder y cerrar pedidos.',
+          completed: Number(onbRow?.active_users_count ?? 0) >= 2,
+          route: '/settings/team',
+          cta: 'Gestionar equipo',
+        },
+        {
+          id: 'first_sale',
+          title: 'Registra tu primera venta ganada',
+          description:
+            'Cierra un negocio con oferta para activar entregas, rótulos y rentabilidad.',
+          completed: totalWon > 0,
+          route: '/pipeline',
+          cta: 'Ir al Embudo',
+        },
+      ]
+    : [];
+
+  const completedSteps = onboardingSteps.filter((s) => s.completed).length;
+  const dueDate =
+    tenantRow?.status === 'trial'
+      ? tenantRow?.trial_ends_at
+      : tenantRow?.next_billing_at;
+
   return c.json({
     currency: tenantRow?.currency ?? 'USD',
     business_model: tenantRow?.business_model ?? 'B2C',
+    subscription: tenantRow
+      ? {
+          plan: tenantRow.plan,
+          status: tenantRow.status,
+          billing_status: tenantRow.billing_status ?? 'current',
+          trial_ends_at: tenantRow.trial_ends_at ?? null,
+          next_billing_at: tenantRow.next_billing_at ?? null,
+          days_until_due: computeDaysUntilIsoDate(dueDate),
+          active_users: Number(onbRow?.active_users_count ?? 0),
+          max_users: Number(tenantRow.max_users ?? 5),
+        }
+      : null,
+    onboarding: isOwnerOrAgency
+      ? {
+          dismissed: Number(tenantRow?.onboarding_dismissed ?? 0) === 1,
+          completed_count: completedSteps,
+          total_count: onboardingSteps.length,
+          progress_pct: Math.round(
+            (completedSteps / Math.max(1, onboardingSteps.length)) * 100
+          ),
+          steps: onboardingSteps,
+        }
+      : null,
     kpis: {
       open_deals_count: Number(kpisRow?.open_deals_count ?? 0),
       open_pipeline_cents: Number(kpisRow?.open_pipeline_cents ?? 0),
@@ -195,3 +314,17 @@ dashboardRoutes.get('/summary', async (c) => {
     recent_deals: recentDealsRes.results,
   });
 });
+
+dashboardRoutes.post(
+  '/onboarding/dismiss',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    await c.env.DB.prepare(
+      `UPDATE tenants SET onboarding_dismissed = 1, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(tenantId)
+      .run();
+    return c.json({ ok: true });
+  }
+);

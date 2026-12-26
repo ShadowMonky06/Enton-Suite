@@ -230,7 +230,11 @@ export const requireTenantContext = createMiddleware<AppEnv>(async (c, next) => 
   }
   if (tenantRow.status === 'suspended') {
     return c.json(
-      { error: 'La cuenta de tu empresa está suspendida. Contacta a tu agencia.' },
+      {
+        error:
+          'La cuenta de tu empresa está temporalmente suspendida por suscripción o administración. Contacta a tu agencia para reactivarla.',
+        code: 'TENANT_SUSPENDED',
+      },
       403
     );
   }

@@ -9,6 +9,7 @@ import {
   refreshTokenExpiryIso,
   signAccessToken,
 } from '../../lib/auth';
+import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import { createId } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { hashPassword, verifyPassword } from '../../lib/password';
@@ -40,6 +41,22 @@ const logoutAllSchema = z.object({
   keep_current_session: z.boolean().optional().default(true),
 });
 
+const forgotPasswordSchema = z.object({
+  email: z.string().email('Ingresa un correo válido.'),
+});
+
+const resetPasswordConfirmSchema = z.object({
+  token: z.string().min(16, 'Enlace de recuperación inválido.'),
+  new_password: z
+    .string()
+    .min(10, 'La nueva contraseña debe tener al menos 10 caracteres.')
+    .max(128, 'La nueva contraseña no puede superar 128 caracteres.')
+    .refine(
+      (val) => /[A-Za-z]/.test(val) && /\d/.test(val),
+      'La nueva contraseña debe incluir al menos una letra y un número.'
+    ),
+});
+
 interface UserDbRow {
   id: string;
   email: string;
@@ -69,6 +86,8 @@ interface TenantBrandRow {
   tagline: string;
   email_domain: string | null;
   enabled_modules: string;
+  billing_status?: string;
+  next_billing_at?: string | null;
 }
 
 function parseModules(raw: string): CrmModuleId[] {
@@ -124,16 +143,29 @@ authRoutes.post('/login', async (c) => {
   if (user.tenant_id) {
     tenant = await c.env.DB.prepare(
       `SELECT id, slug, name, industry, currency, timezone, plan, status, business_model,
-              logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain, enabled_modules
+              logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain, enabled_modules,
+              billing_status, next_billing_at
        FROM tenants
        WHERE id = ?`
     )
       .bind(user.tenant_id)
-      .first<TenantBrandRow>();
+      .first<
+        TenantBrandRow & {
+          billing_status?: string;
+          next_billing_at?: string | null;
+        }
+      >();
 
     if (tenant?.status === 'suspended') {
       return c.json(
-        { error: 'La cuenta de tu empresa está suspendida. Contacta a tu agencia.' },
+        {
+          error:
+            'La cuenta de tu empresa está temporalmente suspendida. Contacta a tu agencia para reactivar el acceso.',
+          code: 'TENANT_SUSPENDED',
+          tenant_name: tenant.name,
+          billing_status: tenant.billing_status ?? 'suspended',
+          next_billing_at: tenant.next_billing_at ?? null,
+        },
         403
       );
     }
@@ -576,4 +608,194 @@ authRoutes.get('/brand/:slug', async (c) => {
     return c.json({ error: 'Empresa no encontrada.' }, 404);
   }
   return c.json({ brand });
+});
+
+/**
+ * Solicitud self-service de recuperación de contraseña (anti-enumeración: siempre 200).
+ * Si existe canal RESEND_EMAIL conectado en la empresa del usuario, envía el enlace directo;
+ * en cualquier caso registra el evento y el Admin de Agencia también puede emitir enlace en /agency/users.
+ */
+authRoutes.post('/forgot-password', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = forgotPasswordSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Correo inválido.' },
+      400
+    );
+  }
+
+  const emailNorm = parsed.data.email.trim().toLowerCase();
+  const user = await c.env.DB.prepare(
+    `SELECT id, email, name, tenant_id, active FROM users WHERE lower(email) = ?`
+  )
+    .bind(emailNorm)
+    .first<{
+      id: string;
+      email: string;
+      name: string;
+      tenant_id: string | null;
+      active: number;
+    }>();
+
+  let emailSent = false;
+  if (user && user.active === 1) {
+    const rawToken = generateOpaqueRefreshToken();
+    const tokenHash = await hashOpaqueToken(rawToken);
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
+      .toISOString()
+      .replace('T', ' ')
+      .slice(0, 19);
+
+    await c.env.DB.prepare(
+      `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+       VALUES (?, ?, ?, ?)`
+    )
+      .bind(createId('prt'), user.id, tokenHash, expiresAt)
+      .run();
+
+    const originHeader = c.req.header('Origin')?.trim();
+    const appBase =
+      originHeader && /^https?:\/\//i.test(originHeader)
+        ? originHeader.replace(/\/$/, '')
+        : 'https://entonsuite.monniagency.com';
+    const resetUrl = `${appBase}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+    // Intentar enviar correo vía Resend si la empresa configuró canal EMAIL
+    if (user.tenant_id) {
+      const emailCh = await c.env.DB.prepare(
+        `SELECT external_id, config_json FROM tenant_channels
+         WHERE tenant_id = ? AND channel = 'EMAIL' AND provider = 'RESEND_EMAIL' AND status = 'connected'`
+      )
+        .bind(user.tenant_id)
+        .first<{ external_id: string | null; config_json: string }>();
+
+      if (emailCh?.config_json) {
+        try {
+          const cfg = JSON.parse(emailCh.config_json) as Record<string, string>;
+          const apiKey =
+            (await decryptSecret(
+              cfg.api_key,
+              resolveSecretKeyMaterial(c.env)
+            )) ?? '';
+          const fromEmail = cfg.from_email?.trim() || emailCh.external_id?.trim();
+          if (apiKey && fromEmail) {
+            const res = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: fromEmail,
+                to: [user.email],
+                subject: 'Restablece tu contraseña · Enton Suite',
+                text: `Hola ${user.name},\n\nRecibimos una solicitud para cambiar tu contraseña en Enton Suite.\nUsa este enlace seguro (válido por 1 hora):\n\n${resetUrl}\n\nSi no solicitaste este cambio, ignora este mensaje.`,
+              }),
+            });
+            emailSent = res.ok;
+          }
+        } catch {
+          emailSent = false;
+        }
+      }
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId: user.tenant_id,
+      actorUserId: user.id,
+      category: 'AUTH',
+      event: 'PASSWORD_RESET_REQUESTED',
+      message: `${user.name} solicitó restablecer su contraseña (${emailSent ? 'correo enviado' : 'pendiente de enlace por agencia'}).`,
+    });
+  }
+
+  return c.json({
+    ok: true,
+    email_sent: emailSent,
+    message:
+      'Si tu correo está registrado, enviamos las instrucciones de recuperación. Si no tienes correo saliente configurado, tu administrador de agencia puede generarte un enlace directo en 1 clic.',
+  });
+});
+
+/**
+ * Confirmar cambio de contraseña con token temporal de 1 solo uso.
+ * Revoca todas las sesiones activas anteriores del usuario.
+ */
+authRoutes.post('/reset-password', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = resetPasswordConfirmSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Datos inválidos.' },
+      400
+    );
+  }
+
+  const tokenHash = await hashOpaqueToken(parsed.data.token.trim());
+  const tokenRow = await c.env.DB.prepare(
+    `SELECT prt.id, prt.user_id, prt.expires_at, prt.used_at, u.email, u.name, u.tenant_id, u.active
+     FROM password_reset_tokens prt
+     JOIN users u ON u.id = prt.user_id
+     WHERE prt.token_hash = ?`
+  )
+    .bind(tokenHash)
+    .first<{
+      id: string;
+      user_id: string;
+      expires_at: string;
+      used_at: string | null;
+      email: string;
+      name: string;
+      tenant_id: string | null;
+      active: number;
+    }>();
+
+  if (!tokenRow || tokenRow.used_at || tokenRow.active !== 1) {
+    return c.json(
+      { error: 'El enlace de recuperación es inválido o ya fue utilizado.' },
+      400
+    );
+  }
+
+  const expIso = tokenRow.expires_at.includes('T')
+    ? tokenRow.expires_at
+    : `${tokenRow.expires_at.replace(' ', 'T')}Z`;
+  if (Date.parse(expIso) < Date.now()) {
+    return c.json(
+      { error: 'El enlace de recuperación expiró. Solicita uno nuevo.' },
+      400
+    );
+  }
+
+  const nextHash = await hashPassword(parsed.data.new_password);
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`
+    ).bind(nextHash, tokenRow.user_id),
+    c.env.DB.prepare(
+      `UPDATE password_reset_tokens SET used_at = datetime('now') WHERE id = ?`
+    ).bind(tokenRow.id),
+    c.env.DB.prepare(
+      `UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL`
+    ).bind(tokenRow.user_id),
+  ]);
+
+  await recordAuditLog(c.env.DB, {
+    tenantId: tokenRow.tenant_id,
+    actorUserId: tokenRow.user_id,
+    category: 'AUTH',
+    event: 'PASSWORD_RESET_COMPLETED',
+    message: `${tokenRow.name} restableció su contraseña mediante enlace seguro.`,
+  });
+
+  apiLogger.info('AUTH', 'PASSWORD_RESET_COMPLETED', {
+    user_id: tokenRow.user_id,
+  });
+
+  return c.json({
+    ok: true,
+    email: tokenRow.email,
+    message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.',
+  });
 });

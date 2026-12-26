@@ -12,14 +12,17 @@ import {
 } from 'recharts';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Building2,
   CheckCircle2,
   Circle,
   Handshake,
   Kanban,
+  Rocket,
   TrendingUp,
   Trophy,
+  X,
 } from 'lucide-react';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { KpiCard } from '../../components/ui/KpiCard';
@@ -46,6 +49,13 @@ export const DashboardPage: React.FC = () => {
     },
   });
 
+  const dismissOnboardingMutation = useMutation({
+    mutationFn: apiClient.dismissDashboardOnboarding,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    },
+  });
+
   if (isLoading || !data) {
     return (
       <div className="space-y-5">
@@ -64,9 +74,27 @@ export const DashboardPage: React.FC = () => {
     );
   }
 
-  const { kpis, currency, business_model, funnel, upcoming_tasks, recent_deals } =
-    data;
+  const {
+    kpis,
+    currency,
+    business_model,
+    funnel,
+    upcoming_tasks,
+    recent_deals,
+    onboarding,
+    subscription,
+  } = data;
   const isB2c = business_model === 'B2C';
+  const showSubscriptionBanner =
+    Boolean(subscription) &&
+    (subscription?.billing_status === 'past_due' ||
+      (subscription?.days_until_due !== null &&
+        subscription?.days_until_due !== undefined &&
+        subscription.days_until_due <= 7));
+  const showOnboardingCard =
+    Boolean(onboarding) &&
+    !onboarding?.dismissed &&
+    (onboarding?.progress_pct ?? 100) < 100;
   const chartData = funnel.map((f) => ({
     name: f.stage_name,
     monto: Math.round(f.amount_cents / 100),
@@ -109,6 +137,120 @@ export const DashboardPage: React.FC = () => {
           </Link>
         </div>
       </div>
+
+      {/* Aviso sutil de vencimiento / fin de prueba SaaS */}
+      {showSubscriptionBanner && subscription && (
+        <div
+          className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+            subscription.billing_status === 'past_due' ||
+            (subscription.days_until_due ?? 0) < 0
+              ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+              : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                {subscription.status === 'trial'
+                  ? (subscription.days_until_due ?? 0) < 0
+                    ? `Tu periodo de prueba del Plan ${subscription.plan} finalizó.`
+                    : `Tu prueba del Plan ${subscription.plan} vence en ${subscription.days_until_due} día(s).`
+                  : (subscription.days_until_due ?? 0) < 0
+                    ? `Tu renovación del Plan ${subscription.plan} tiene ${Math.abs(subscription.days_until_due ?? 0)} día(s) de atraso.`
+                    : `Tu renovación del Plan ${subscription.plan} es en ${subscription.days_until_due} día(s).`}
+              </p>
+              <p className="text-[11px] opacity-85 mt-0.5">
+                Coordina tu renovación con tu agencia para mantener tus canales y automatizaciones activas sin interrupciones.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-950/60 border border-white/10 shrink-0 self-start sm:self-center">
+            Asientos: {subscription.active_users}/{subscription.max_users > 0 ? subscription.max_users : '∞'}
+          </span>
+        </div>
+      )}
+
+      {/* Guía interactiva de primeros pasos (Onboarding SaaS para dueños nuevos) */}
+      {showOnboardingCard && onboarding && (
+        <section className="surface-card rounded-2xl border border-indigo-500/30 bg-slate-900/90 p-4 sm:p-5 space-y-3.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+                  <Rocket className="h-4 w-4 text-indigo-400" />
+                  Guía rápida de puesta en marcha
+                </h2>
+                <StatusBadge
+                  label={`${onboarding.completed_count} de ${onboarding.total_count} completados (${onboarding.progress_pct}%)`}
+                  variant="indigo"
+                />
+              </div>
+              <p className="text-xs text-slate-400">
+                Completa estos pasos para operar ventas, WhatsApp y rentabilidad real al 100%.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => dismissOnboardingMutation.mutate()}
+              aria-label="Ocultar guía de inicio"
+              title="Ocultar guía de inicio"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-300"
+              style={{ width: `${Math.max(4, onboarding.progress_pct)}%` }}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-2.5">
+            {onboarding.steps.map((step) => (
+              <Link
+                key={step.id}
+                to={step.route}
+                className={`p-3 rounded-xl border flex flex-col justify-between gap-2 transition-colors ${
+                  step.completed
+                    ? 'bg-emerald-500/10 border-emerald-500/30'
+                    : 'bg-slate-950/80 border-slate-800 hover:border-indigo-500/50'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-start gap-2">
+                    {step.completed ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <Circle className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" />
+                    )}
+                    <p
+                      className={`text-xs font-semibold leading-snug ${
+                        step.completed
+                          ? 'text-emerald-300 line-through opacity-85'
+                          : 'text-slate-100'
+                      }`}
+                    >
+                      {step.title}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-snug pl-6">
+                    {step.description}
+                  </p>
+                </div>
+                {!step.completed && (
+                  <span className="pl-6 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-400">
+                    {step.cta}
+                    <ArrowRight className="h-3 w-3" />
+                  </span>
+                )}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 4 KPI Cards unificadas estilo EntonGrowth + Tremor */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

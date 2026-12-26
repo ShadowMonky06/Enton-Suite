@@ -45,6 +45,16 @@ const AgencyUsersPage = lazy(() =>
     default: m.AgencyUsersPage,
   }))
 );
+const AgencySaasPage = lazy(() =>
+  import('./features/agency/AgencySaasPage').then((m) => ({
+    default: m.AgencySaasPage,
+  }))
+);
+const ResetPasswordPage = lazy(() =>
+  import('./features/auth/ResetPasswordPage').then((m) => ({
+    default: m.ResetPasswordPage,
+  }))
+);
 const AppointmentsPage = lazy(() =>
   import('./features/appointments/AppointmentsPage').then((m) => ({
     default: m.AppointmentsPage,
@@ -213,6 +223,7 @@ const AppRoutes: React.FC = () => {
       <Suspense fallback={<PageFallback />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/book/:tenantSlug" element={<PublicBookingPage />} />
           <Route path="/track/:token" element={<PublicOrderTrackingPage />} />
 
@@ -225,7 +236,8 @@ const AppRoutes: React.FC = () => {
               </RequireAgency>
             }
           >
-            <Route index element={<Navigate to="/agency/tenants" replace />} />
+            <Route index element={<Navigate to="/agency/saas" replace />} />
+            <Route path="saas" element={<AgencySaasPage />} />
             <Route path="tenants" element={<AgencyTenantsPage />} />
             <Route path="requests" element={<AgencyRequestsPage />} />
             <Route path="templates" element={<AgencyTemplatesPage />} />
