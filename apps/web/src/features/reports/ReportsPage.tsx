@@ -358,7 +358,7 @@ export const ReportsPage: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
                 <KpiCard
                   label="Leads nuevos"
                   value={dailyData.kpis.leads_new_count}
@@ -660,7 +660,7 @@ export const ReportsPage: React.FC = () => {
             </p>
           ) : (
             <>
-              <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
                 <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70">
                   <p className="text-[11px] text-slate-400 flex items-center gap-1">
                     <Clock className="h-3.5 w-3.5 text-sky-400" /> SLA 1ra Resp.
@@ -993,7 +993,7 @@ export const ReportsPage: React.FC = () => {
             ))}
 
             {range === 'custom' && (
-              <div className="flex items-center gap-2 ml-2">
+              <div className="flex flex-wrap items-center gap-2 sm:ml-2 w-full sm:w-auto">
                 <input
                   type="date"
                   value={customFrom}
@@ -1017,7 +1017,7 @@ export const ReportsPage: React.FC = () => {
             </p>
           ) : (
             <>
-              <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
                 <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70">
                   <p className="text-[11px] text-slate-400">Leads período</p>
                   <p className="text-2xl font-bold text-slate-100 mt-1">

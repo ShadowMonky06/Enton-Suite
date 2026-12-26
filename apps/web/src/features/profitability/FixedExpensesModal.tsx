@@ -173,7 +173,7 @@ export const FixedExpensesModal: React.FC<FixedExpensesModalProps> = ({
         {/* Resumen P&L y Punto de Equilibrio del mes */}
         {summary && (
           <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3">
-            <div className="grid grid-cols-3 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
                 <p className="text-[11px] text-slate-400">Gastos Fijos ({month})</p>
                 <p className="text-base font-bold tabular-nums text-amber-300 mt-0.5">

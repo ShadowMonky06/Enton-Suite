@@ -196,7 +196,10 @@ settingsRoutes.get('/workspace-config', async (c) => {
     rep_restricted: c.get('repRestricted'),
     can_export_csv: c.get('allowMemberCsvExport'),
     lost_reasons: parseLostReasons(settingsRow?.lost_reasons_json),
-    tax_config: taxConfig,
+    tax_config:
+      c.get('user').role === 'CLIENT_MEMBER'
+        ? { ...taxConfig, manual_ad_spend_cents: 0 }
+        : taxConfig,
     active_offers_count: activeOffersCount,
     require_offer_on_won_active:
       hasProfitability && taxConfig.require_offer_on_won && activeOffersCount > 0,
@@ -352,7 +355,7 @@ settingsRoutes.delete('/custom-fields/:id', requireOwnerOrAgency, async (c) => {
   return c.json({ ok: true, id });
 });
 
-settingsRoutes.get('/channels', async (c) => {
+settingsRoutes.get('/channels', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const [tenantRow, channelsRes] = await Promise.all([
     c.env.DB.prepare('SELECT slug FROM tenants WHERE id = ?')
@@ -990,7 +993,7 @@ settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
   return c.json({ ok: true, templates: res.templates });
 });
 
-settingsRoutes.get('/automation', async (c) => {
+settingsRoutes.get('/automation', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const tenantRow = await c.env.DB.prepare(
     'SELECT slug FROM tenants WHERE id = ?'

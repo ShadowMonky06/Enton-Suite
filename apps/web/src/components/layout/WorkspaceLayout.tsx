@@ -343,11 +343,23 @@ export const WorkspaceLayout: React.FC = () => {
   const businessModel = activeTenant?.business_model ?? 'B2C';
   const tenantModules = getTenantEnabledModules(activeTenant);
   const inboxEnabled = tenantModules.has('inbox');
-  const growthEnabled = tenantModules.has('growth');
+  const growthEnabled = canExploreCatalog && tenantModules.has('growth');
   const settingsEnabled = tenantModules.has('settings');
-  const visibleSettingsItems = SETTINGS_MENU_ITEMS.filter(
-    (item) => !('requiresGrowth' in item && item.requiresGrowth) || growthEnabled
-  );
+  const visibleSettingsItems = SETTINGS_MENU_ITEMS.filter((item) => {
+    if ('requiresGrowth' in item && item.requiresGrowth && !growthEnabled) {
+      return false;
+    }
+    if (
+      !canExploreCatalog &&
+      (item.id === 'channels' ||
+        item.id === 'growth' ||
+        item.id === 'workflows' ||
+        item.id === 'webhooks')
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   // Contexto activo de la barra lateral según la ruta (escalable para futuras extensiones)
   const sidebarContext: SidebarContext = location.pathname.startsWith('/growth')
@@ -591,7 +603,7 @@ export const WorkspaceLayout: React.FC = () => {
       {/* Sidebar Contextual Drill-Down (Enton Suite <-> EntonGrowth <-> Configuración <-> Futuras Extensiones) */}
       <aside
         aria-label="Navegación principal"
-        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-slate-800/80 bg-slate-950/95 backdrop-blur-xl flex flex-col transform transition-transform duration-300 ease-out lg:static lg:z-auto lg:w-64 lg:max-w-none lg:shrink-0 lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-slate-800/80 bg-slate-950/95 backdrop-blur-xl flex flex-col transform transition-transform duration-300 ease-out lg:z-auto lg:w-64 lg:max-w-none lg:shrink-0 lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen ${
           mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
@@ -1154,7 +1166,8 @@ export const WorkspaceLayout: React.FC = () => {
 
       {/* Área Principal */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-20 h-14 px-3 sm:px-5 lg:px-6 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md flex items-center justify-between gap-2.5">
+        <header className="sticky top-0 z-20 h-14 px-3 sm:px-5 lg:px-6 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md flex items-center">
+          <div className="max-w-[1600px] mx-auto w-full flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
@@ -1185,7 +1198,7 @@ export const WorkspaceLayout: React.FC = () => {
                   brand.initials
                 )}
               </div>
-              <span className="text-xs font-semibold text-slate-100 truncate max-w-[120px] sm:max-w-[180px]">
+              <span className="text-xs font-semibold text-slate-100 truncate max-w-[110px] sm:max-w-[180px]">
                 {sidebarContext === 'growth'
                   ? 'EntonGrowth'
                   : sidebarContext === 'settings'
@@ -1198,10 +1211,10 @@ export const WorkspaceLayout: React.FC = () => {
               type="button"
               onClick={() => setSearchOpen(true)}
               aria-label="Abrir búsqueda y comandos rápidos (Ctrl+K)"
-              className="flex items-center gap-2 px-2.5 sm:px-3 h-9 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 w-full max-w-[200px] sm:max-w-sm transition-colors ml-auto lg:ml-0"
+              className="flex items-center justify-center sm:justify-start gap-2 w-9 sm:w-full sm:max-w-sm px-0 sm:px-3 h-9 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 transition-colors ml-auto lg:ml-0 shrink-0 sm:shrink"
             >
               <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate flex-1 text-left">
+              <span className="hidden sm:inline truncate flex-1 text-left">
                 Buscar o ejecutar acción...
               </span>
               <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-400 border border-slate-700">
@@ -1292,6 +1305,7 @@ export const WorkspaceLayout: React.FC = () => {
                 )}
               </button>
             )}
+          </div>
           </div>
         </header>
 

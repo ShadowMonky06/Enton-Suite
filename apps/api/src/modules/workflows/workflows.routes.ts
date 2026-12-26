@@ -176,7 +176,7 @@ export const workflowsRoutes = new Hono<AppEnv>();
 
 workflowsRoutes.use('*', requireAuth, requireTenantContext);
 
-workflowsRoutes.get('/', async (c) => {
+workflowsRoutes.get('/', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const [wfRes, execRes, waRow] = await Promise.all([
     c.env.DB.prepare(
@@ -234,7 +234,8 @@ workflowsRoutes.get('/', async (c) => {
 
   return c.json({
     whatsapp_meta_connected:
-      waRow?.provider === 'META_CLOUD' && waRow?.status === 'connected',
+      (waRow?.provider === 'WHATSAPP_CLOUD' || waRow?.provider === 'META_CLOUD') &&
+      waRow?.status === 'connected',
     workflows,
     executions,
   });

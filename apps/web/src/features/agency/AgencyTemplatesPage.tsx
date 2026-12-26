@@ -233,7 +233,7 @@ export const AgencyTemplatesPage: React.FC = () => {
       </div>
 
       {/* Filtros */}
-      <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-1">
+      <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-1 overflow-x-auto no-scrollbar max-w-full">
         {(
           [
             { id: 'all', label: 'Todas' },
@@ -245,7 +245,7 @@ export const AgencyTemplatesPage: React.FC = () => {
             key={f.id}
             type="button"
             onClick={() => setScopeFilter(f.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
               scopeFilter === f.id
                 ? 'bg-indigo-600 text-white'
                 : 'text-slate-400 hover:text-slate-100'

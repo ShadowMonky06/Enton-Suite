@@ -421,6 +421,7 @@ profitabilityRoutes.patch('/config', requireOwnerOrAgency, async (c) => {
 
 profitabilityRoutes.get('/products', async (c) => {
   const tenantId = c.get('tenantId');
+  const canSeeCosts = c.get('user').role !== 'CLIENT_MEMBER';
   const q = c.req.query('q')?.trim().toLowerCase();
   const category = c.req.query('category')?.trim();
   const includeInactive = c.req.query('include_inactive') === '1';
@@ -458,7 +459,7 @@ profitabilityRoutes.get('/products', async (c) => {
       attributes: JSON.parse(String(v.attributes_json || '{}')),
       unit_price_cents:
         v.unit_price_cents != null ? Number(v.unit_price_cents) : null,
-      unit_cost_cents: Number(v.unit_cost_cents ?? 0),
+      unit_cost_cents: canSeeCosts ? Number(v.unit_cost_cents ?? 0) : 0,
       stock_qty: Number(v.stock_qty ?? 0),
       low_stock_threshold: Number(v.low_stock_threshold ?? 5),
       is_default: Number(v.is_default ?? 0) === 1,
@@ -507,9 +508,11 @@ profitabilityRoutes.get('/products', async (c) => {
         | 'physical'
         | 'service',
       unit_price_cents: Number(p.unit_price_cents ?? 0),
-      unit_cost_cents: Number(p.unit_cost_cents ?? 0),
-      packaging_cost_cents: Number(p.packaging_cost_cents ?? 0),
-      shipping_cost_cents: Number(p.shipping_cost_cents ?? 0),
+      unit_cost_cents: canSeeCosts ? Number(p.unit_cost_cents ?? 0) : 0,
+      packaging_cost_cents: canSeeCosts
+        ? Number(p.packaging_cost_cents ?? 0)
+        : 0,
+      shipping_cost_cents: canSeeCosts ? Number(p.shipping_cost_cents ?? 0) : 0,
       has_variants: Number(p.has_variants ?? 0) === 1 || variants.length > 1,
       track_inventory: Number(p.track_inventory ?? 1) === 1,
       stock_qty: totalStock,
@@ -519,11 +522,11 @@ profitabilityRoutes.get('/products', async (c) => {
       active: Number(p.active ?? 1) === 1,
       variants,
       variants_count: activeVariants.length,
-      min_cost_cents: minCost,
-      max_cost_cents: maxCost,
+      min_cost_cents: canSeeCosts ? minCost : 0,
+      max_cost_cents: canSeeCosts ? maxCost : 0,
       low_stock_variants_count: lowStockCount,
-      unit_max_cpa_cents: unitPreview.max_cpa_cents,
-      unit_margin_pct: unitPreview.contribution_margin_pct,
+      unit_max_cpa_cents: canSeeCosts ? unitPreview.max_cpa_cents : 0,
+      unit_margin_pct: canSeeCosts ? unitPreview.contribution_margin_pct : 0,
     };
   });
 
@@ -1121,6 +1124,7 @@ profitabilityRoutes.delete('/variants/:id', requireOwnerOrAgency, async (c) => {
 
 profitabilityRoutes.get('/offers', async (c) => {
   const tenantId = c.get('tenantId');
+  const canSeeCosts = c.get('user').role !== 'CLIENT_MEMBER';
   const includeInactive = c.req.query('include_inactive') === '1';
 
   const [offersRes, compsRes, variantsRes, taxConfig, tenantRow] =
@@ -1309,31 +1313,48 @@ profitabilityRoutes.get('/offers', async (c) => {
       tiers,
       components,
       allow_price_override: Number(o.allow_price_override ?? 0) === 1,
-      min_margin_pct: Number(o.min_margin_pct ?? 15),
-      estimated_shipping_cents: Number(o.estimated_shipping_cents ?? 0),
-      payment_fee_pct: Number(o.payment_fee_pct ?? 0),
+      min_margin_pct: canSeeCosts ? Number(o.min_margin_pct ?? 15) : 0,
+      estimated_shipping_cents: canSeeCosts
+        ? Number(o.estimated_shipping_cents ?? 0)
+        : 0,
+      payment_fee_pct: canSeeCosts ? Number(o.payment_fee_pct ?? 0) : 0,
       sales_commission_pct: Number(o.sales_commission_pct ?? 0),
       active: Number(o.active ?? 1) === 1,
-      economics_preview: {
-        reference_price_cents: referencePriceCents,
-        net_revenue_cents: finConservative.net_revenue_cents,
-        igv_net_min_cents: Math.min(
-          finBest.igv_net_payable_cents,
-          finConservative.igv_net_payable_cents
-        ),
-        igv_net_max_cents: Math.max(
-          finBest.igv_net_payable_cents,
-          finConservative.igv_net_payable_cents
-        ),
-        cogs_min_cents: cogsMin,
-        cogs_max_cents: cogsMax,
-        commission_cents: finConservative.commission_cents,
-        max_cpa_min_cents: finConservative.max_cpa_cents,
-        max_cpa_max_cents: finBest.max_cpa_cents,
-        breakeven_roas: finConservative.breakeven_roas,
-        margin_pct_min: finConservative.contribution_margin_pct,
-        margin_pct_max: finBest.contribution_margin_pct,
-      },
+      economics_preview: canSeeCosts
+        ? {
+            reference_price_cents: referencePriceCents,
+            net_revenue_cents: finConservative.net_revenue_cents,
+            igv_net_min_cents: Math.min(
+              finBest.igv_net_payable_cents,
+              finConservative.igv_net_payable_cents
+            ),
+            igv_net_max_cents: Math.max(
+              finBest.igv_net_payable_cents,
+              finConservative.igv_net_payable_cents
+            ),
+            cogs_min_cents: cogsMin,
+            cogs_max_cents: cogsMax,
+            commission_cents: finConservative.commission_cents,
+            max_cpa_min_cents: finConservative.max_cpa_cents,
+            max_cpa_max_cents: finBest.max_cpa_cents,
+            breakeven_roas: finConservative.breakeven_roas,
+            margin_pct_min: finConservative.contribution_margin_pct,
+            margin_pct_max: finBest.contribution_margin_pct,
+          }
+        : {
+            reference_price_cents: referencePriceCents,
+            net_revenue_cents: 0,
+            igv_net_min_cents: 0,
+            igv_net_max_cents: 0,
+            cogs_min_cents: 0,
+            cogs_max_cents: 0,
+            commission_cents: 0,
+            max_cpa_min_cents: 0,
+            max_cpa_max_cents: 0,
+            breakeven_roas: 0,
+            margin_pct_min: 0,
+            margin_pct_max: 0,
+          },
     };
   });
 
@@ -1561,7 +1582,7 @@ profitabilityRoutes.delete('/offers/:id', requireOwnerOrAgency, async (c) => {
 // 4. PANTALLA 3: RENTABILIDAD POR OFERTA + CRUCE ANUNCIO (ctwa_ad_id) -> OFERTA
 // ============================================================================
 
-profitabilityRoutes.get('/overview', async (c) => {
+profitabilityRoutes.get('/overview', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const range = c.req.query('range') || '30d';
   const fromParam = c.req.query('from');
@@ -1647,13 +1668,17 @@ profitabilityRoutes.get('/overview', async (c) => {
       .bind(tenantId)
       .first<Record<string, unknown>>(),
     c.env.DB.prepare(
-      `SELECT ad_account_id, ads_sync_enabled, last_ads_sync_at, last_ads_sync_status
+      `SELECT ad_account_id, ads_sync_enabled, ads_currency, ads_fx_rate_to_tenant,
+              last_ads_sync_preset, last_ads_sync_at, last_ads_sync_status
        FROM growth_meta_integrations WHERE tenant_id = ?`
     )
       .bind(tenantId)
       .first<{
         ad_account_id: string | null;
         ads_sync_enabled: number;
+        ads_currency: string | null;
+        ads_fx_rate_to_tenant: number | null;
+        last_ads_sync_preset: string | null;
         last_ads_sync_at: string | null;
         last_ads_sync_status: string | null;
       }>(),
@@ -1882,8 +1907,47 @@ profitabilityRoutes.get('/overview', async (c) => {
   let totalMetaSpendCents = 0;
   let generalNonCtwaSpendCents = 0;
 
+  // Conversión FX de moneda de Meta Ads -> moneda de la empresa + prorrateo cuando el rango filtrado es menor al preset sincronizado
+  const tenantCurrency = (tenantRow?.currency || 'PEN').toUpperCase();
+  const adsCurrency = (metaCfgRow?.ads_currency || tenantCurrency).toUpperCase();
+  const configuredFx = Number(metaCfgRow?.ads_fx_rate_to_tenant ?? 1);
+  let effectiveFxRate = 1;
+  if (adsCurrency !== tenantCurrency) {
+    if (configuredFx > 0 && configuredFx !== 1) {
+      effectiveFxRate = configuredFx;
+    } else if (adsCurrency === 'USD' && tenantCurrency === 'PEN') {
+      effectiveFxRate = 3.75;
+    } else if (adsCurrency === 'PEN' && tenantCurrency === 'USD') {
+      effectiveFxRate = 1 / 3.75;
+    }
+  }
+
+  const syncPreset = metaCfgRow?.last_ads_sync_preset || 'last_30d';
+  const nowDayOfMonth = Math.max(1, new Date().getUTCDate());
+  const syncedDays =
+    syncPreset === 'last_7d'
+      ? 7
+      : syncPreset === 'this_month'
+        ? nowDayOfMonth
+        : 30;
+  const windowDays =
+    win.range === 'today'
+      ? 1
+      : win.range === '7d'
+        ? 7
+        : win.range === 'this_month'
+          ? nowDayOfMonth
+          : syncedDays;
+  const spendRangeFactor =
+    win.range === 'all' || win.range === '30d' || windowDays >= syncedDays
+      ? 1
+      : Math.max(1 / 30, windowDays / Math.max(1, syncedDays));
+
   for (const cr of creativesRes.results) {
-    const spendCents = Math.round(Number(cr.spend ?? 0) * 100);
+    const rawSpendCents = Math.round(
+      Number(cr.spend ?? 0) * effectiveFxRate * spendRangeFactor * 100
+    );
+    const spendCents = Math.max(0, rawSpendCents);
     totalMetaSpendCents += spendCents;
     const adId = cr.external_ad_id?.trim() || null;
     if (adId) {
@@ -2517,6 +2581,8 @@ profitabilityRoutes.get('/overview', async (c) => {
 
 profitabilityRoutes.get('/fulfillment', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const statusFilter = c.req.query('status') || 'all';
   const q = c.req.query('q')?.trim().toLowerCase();
 
@@ -2556,6 +2622,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
          AND d.deleted_at IS NULL
          AND d.status = 'won'
          AND dos.fulfillment_status != 'cancelled'
+         ${repRestricted ? 'AND d.owner_id = ?' : ''}
        ORDER BY CASE dos.fulfillment_status
                   WHEN 'pending' THEN 0
                   WHEN 'shipped' THEN 1
@@ -2565,7 +2632,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
                 dos.sold_at DESC
        LIMIT 200`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
       .all<Record<string, unknown>>(),
     c.env.DB.prepare(
       `SELECT * FROM deal_offer_sale_variants
@@ -2726,6 +2793,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
 profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const saleId = c.req.param('saleId');
   const body = await c.req.json().catch(() => null);
   const parsed = patchFulfillmentSchema.safeParse(body);
@@ -2737,12 +2805,21 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
   }
 
   const sale = await c.env.DB.prepare(
-    `SELECT * FROM deal_offer_sales WHERE id = ? AND tenant_id = ?`
+    `SELECT dos.*, d.owner_id AS deal_owner_id
+     FROM deal_offer_sales dos
+     JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+     WHERE dos.id = ? AND dos.tenant_id = ?`
   )
     .bind(saleId, tenantId)
     .first<Record<string, unknown>>();
   if (!sale) {
     return c.json({ error: 'Pedido de venta no encontrado.' }, 404);
+  }
+  if (repRestricted && sale.deal_owner_id !== user.userId) {
+    return c.json(
+      { error: 'Solo puedes actualizar entregas de tus propios pedidos.' },
+      403
+    );
   }
 
   const prevStatus = String(sale.fulfillment_status);
@@ -3005,6 +3082,7 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
 profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const saleId = c.req.param('saleId');
   const body = await c.req.json().catch(() => null);
   const parsed = collectPaymentSchema.safeParse(body);
@@ -3020,7 +3098,7 @@ profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
 
   const sale = await c.env.DB.prepare(
     `SELECT dos.id, dos.deal_id, dos.gross_revenue_cents, dos.offer_name_snapshot,
-            d.currency, d.company_id, d.primary_contact_id
+            d.currency, d.company_id, d.primary_contact_id, d.owner_id
      FROM deal_offer_sales dos
      JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
      WHERE dos.id = ? AND dos.tenant_id = ? AND d.deleted_at IS NULL`
@@ -3034,10 +3112,17 @@ profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
       currency: string;
       company_id: string | null;
       primary_contact_id: string | null;
+      owner_id: string | null;
     }>();
 
   if (!sale) {
     return c.json({ error: 'Pedido no encontrado.' }, 404);
+  }
+  if (repRestricted && sale.owner_id !== user.userId) {
+    return c.json(
+      { error: 'Solo puedes registrar cobros de tus propios pedidos.' },
+      403
+    );
   }
 
   const d = parsed.data;
@@ -3106,7 +3191,7 @@ profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
 // 6. GASTOS FIJOS MENSUALES Y PUNTO DE EQUILIBRIO (P&L DE EMPRESA)
 // ============================================================================
 
-profitabilityRoutes.get('/expenses', async (c) => {
+profitabilityRoutes.get('/expenses', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const monthParam = c.req.query('month')?.trim();
   const periodMonth =

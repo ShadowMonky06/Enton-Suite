@@ -852,7 +852,7 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
           }}
           className="space-y-4"
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-300 mb-1.5">
                 Monto cobrado ({currency})

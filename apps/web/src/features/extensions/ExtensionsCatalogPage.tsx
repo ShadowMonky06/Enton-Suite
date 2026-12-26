@@ -261,7 +261,7 @@ export const ExtensionsCatalogPage: React.FC = () => {
         <div
           role="group"
           aria-label="Filtrar catálogo"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 self-start"
+          className="flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 self-start overflow-x-auto no-scrollbar max-w-full"
         >
           {(
             [
@@ -275,7 +275,7 @@ export const ExtensionsCatalogPage: React.FC = () => {
               type="button"
               aria-pressed={filterType === f.id}
               onClick={() => setFilterType(f.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                 filterType === f.id
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-400 hover:text-slate-100'

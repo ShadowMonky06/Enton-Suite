@@ -64,7 +64,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
   const [taxModalOpen, setTaxModalOpen] = useState(false);
   const [expensesModalOpen, setExpensesModalOpen] = useState(false);
 
-  const activeTab: ProfitabilityTab = embeddedInGrowth
+  const rawActiveTab: ProfitabilityTab = embeddedInGrowth
     ? embeddedTab
     : location.pathname.includes('/profitability/products')
       ? 'products'
@@ -75,6 +75,14 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
           : location.pathname.includes('/profitability/commissions')
             ? 'commissions'
             : 'overview';
+
+  // Privacidad estricta: CLIENT_MEMBER solo accede a sus Entregas y Mis Comisiones (cero COGS, márgenes ni IGV)
+  const activeTab: ProfitabilityTab =
+    !canManage &&
+    rawActiveTab !== 'fulfillment' &&
+    rawActiveTab !== 'commissions'
+      ? 'commissions'
+      : rawActiveTab;
 
   const switchTab = (tab: ProfitabilityTab) => {
     if (embeddedInGrowth) {
@@ -120,24 +128,34 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
         <div>
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight">
-              {embeddedInGrowth
-                ? 'Rentabilidad por Oferta y Productos'
-                : 'Rentabilidad'}
+              {!canManage
+                ? 'Entregas y Mis Comisiones'
+                : embeddedInGrowth
+                  ? 'Rentabilidad por Oferta y Productos'
+                  : 'Rentabilidad'}
             </h1>
-            <StatusBadge
-              label={`${taxConfig.tax_regime}${
-                taxConfig.igv_rate_pct > 0 &&
-                taxConfig.tax_regime !== 'NRUS' &&
-                taxConfig.tax_regime !== 'EXEMPT'
-                  ? ` · IGV ${taxConfig.igv_rate_pct}%`
-                  : ' · Sin IGV'
-              }`}
-              variant="amber"
-            />
+            {canManage && (
+              <StatusBadge
+                label={`${taxConfig.tax_regime}${
+                  taxConfig.igv_rate_pct > 0 &&
+                  taxConfig.tax_regime !== 'NRUS' &&
+                  taxConfig.tax_regime !== 'EXEMPT'
+                    ? ` · IGV ${taxConfig.igv_rate_pct}%`
+                    : ' · Sin IGV'
+                }`}
+                variant="amber"
+              />
+            )}
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Costo real por variante SKU, 5 modalidades de oferta (incl. Pack Libre), IGV desde el día 1 y{' '}
-            <strong className="text-emerald-400">CPA Máximo por Oferta</strong>.
+            {canManage ? (
+              <>
+                Costo real por variante SKU, 5 modalidades de oferta (incl. Pack Libre), IGV desde el día 1 y{' '}
+                <strong className="text-emerald-400">CPA Máximo por Oferta</strong>.
+              </>
+            ) : (
+              'Seguimiento de tus entregas COD asignadas, metas y liquidación de tus comisiones.'
+            )}
           </p>
         </div>
 
@@ -166,39 +184,52 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
         </div>
       </div>
 
-      {/* Navegación de las 3 pantallas del MVP */}
+      {/* Navegación horizontal deslizable en móvil */}
       <nav
         aria-label="Secciones de Rentabilidad"
-        className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 flex-wrap"
+        className="flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto no-scrollbar max-w-full"
       >
         {(
-          [
-            {
-              id: 'overview',
-              label: 'Rentabilidad por Oferta',
-              icon: PieChart,
-            },
-            {
-              id: 'offers',
-              label: 'Ofertas',
-              icon: Tag,
-            },
-            {
-              id: 'products',
-              label: 'Productos y Variantes',
-              icon: Package,
-            },
-            {
-              id: 'fulfillment',
-              label: 'Entregas',
-              icon: Truck,
-            },
-            {
-              id: 'commissions',
-              label: canManage ? 'Comisiones' : 'Mis Comisiones',
-              icon: Wallet,
-            },
-          ] as const
+          canManage
+            ? ([
+                {
+                  id: 'overview',
+                  label: 'Rentabilidad por Oferta',
+                  icon: PieChart,
+                },
+                {
+                  id: 'offers',
+                  label: 'Ofertas',
+                  icon: Tag,
+                },
+                {
+                  id: 'products',
+                  label: 'Productos y Variantes',
+                  icon: Package,
+                },
+                {
+                  id: 'fulfillment',
+                  label: 'Entregas',
+                  icon: Truck,
+                },
+                {
+                  id: 'commissions',
+                  label: 'Comisiones',
+                  icon: Wallet,
+                },
+              ] as const)
+            : ([
+                {
+                  id: 'commissions',
+                  label: 'Mis Comisiones',
+                  icon: Wallet,
+                },
+                {
+                  id: 'fulfillment',
+                  label: 'Entregas',
+                  icon: Truck,
+                },
+              ] as const)
         ).map((tab) => {
           const Icon = tab.icon;
           const isCurrent = activeTab === tab.id;
@@ -208,7 +239,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
               type="button"
               aria-current={isCurrent ? 'page' : undefined}
               onClick={() => switchTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 isCurrent
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'

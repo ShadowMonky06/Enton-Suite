@@ -14,6 +14,7 @@ import {
   Send,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Target,
   TrendingUp,
@@ -88,25 +89,25 @@ export const GrowthAddonPage: React.FC = () => {
   const { data: overviewData, isLoading: overviewLoading } = useQuery({
     queryKey: ['growth-overview', channel],
     queryFn: () => apiClient.getGrowthOverview(channel),
-    enabled: section === 'overview' || section === 'profitability',
+    enabled: canManage && (section === 'overview' || section === 'profitability'),
   });
 
   const { data: capiData, isLoading: capiLoading } = useQuery({
     queryKey: ['growth-capi'],
     queryFn: apiClient.getGrowthCapi,
-    enabled: section === 'capi',
+    enabled: canManage && section === 'capi',
   });
 
   const { data: creativesData, isLoading: creativesLoading } = useQuery({
     queryKey: ['growth-creatives', channel],
     queryFn: () => apiClient.getGrowthCreatives(channel),
-    enabled: section === 'creatives',
+    enabled: canManage && section === 'creatives',
   });
 
   const { data: metaConfigData } = useQuery({
     queryKey: ['growth-meta-config'],
     queryFn: apiClient.getGrowthMetaConfig,
-    enabled: section === 'creatives',
+    enabled: canManage && section === 'creatives',
   });
 
   const retryCapiMutation = useMutation({
@@ -158,7 +159,7 @@ export const GrowthAddonPage: React.FC = () => {
   const { data: recsData, isLoading: recsLoading } = useQuery({
     queryKey: ['growth-recommendations'],
     queryFn: apiClient.getGrowthRecommendations,
-    enabled: section === 'recommendations' || section === 'overview',
+    enabled: canManage && (section === 'recommendations' || section === 'overview'),
   });
 
   const recMutation = useMutation({
@@ -227,6 +228,16 @@ export const GrowthAddonPage: React.FC = () => {
       toast({ title: 'Etiqueta de anuncio actualizada' });
     },
   });
+
+  if (!canManage) {
+    return (
+      <EmptyState
+        icon={<ShieldCheck className="h-6 w-6 text-indigo-400" />}
+        title="Acceso reservado a dirección y administradores"
+        description="EntonGrowth concentra datos financieros, pauta publicitaria y márgenes confidenciales. Puedes consultar tus metas y comisiones desde Reportes → Mis Comisiones."
+      />
+    );
+  }
 
   // ============================================================================
   // SECCIÓN 1: RESUMEN Y METAS DEL MES (Paridad 03_mod1_resumen_metas_dark.png)
@@ -347,7 +358,7 @@ export const GrowthAddonPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
               <KpiCard
                 label="Ventas Totales"
                 value={fmtCurrency(summary.total_revenue, currency)}
@@ -802,7 +813,7 @@ export const GrowthAddonPage: React.FC = () => {
             description="Tus campañas y videos aparecerán aquí agrupados por ganadoras, fatiga y pruebas."
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
             {creatives.map((ad) => {
               const tagMeta = CREATIVE_TAG_META[ad.tag];
               return (
@@ -845,7 +856,7 @@ export const GrowthAddonPage: React.FC = () => {
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                     <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
                       <p className="text-[10px] text-slate-400">Inversión</p>
                       <p className="text-xs font-semibold tabular-nums text-slate-100 mt-0.5">
@@ -1037,7 +1048,7 @@ export const GrowthAddonPage: React.FC = () => {
               </button>
             )}
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto no-scrollbar max-w-full">
             {(
               [
                 { id: 'all', label: `Todas (${allRecs.length})` },
@@ -1054,7 +1065,7 @@ export const GrowthAddonPage: React.FC = () => {
                 type="button"
                 aria-pressed={recFilter === f.id}
                 onClick={() => setRecFilter(f.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                   recFilter === f.id
                     ? 'bg-indigo-600 text-white'
                     : 'text-slate-400 hover:text-slate-100'

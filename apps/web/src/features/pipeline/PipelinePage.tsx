@@ -7,7 +7,8 @@ import {
   DragOverlay,
   DragStartEvent,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   useDraggable,
   useDroppable,
   useSensor,
@@ -182,7 +183,7 @@ const DraggableDealCard: React.FC<{
       style={style}
       {...listeners}
       {...attributes}
-      className={`cursor-grab active:cursor-grabbing touch-none ${
+      className={`cursor-grab active:cursor-grabbing touch-pan-y select-none ${
         isDragging ? 'opacity-35' : 'opacity-100'
       }`}
     >
@@ -204,7 +205,7 @@ const KanbanColumn: React.FC<{
     <section
       ref={setNodeRef}
       aria-label={`Etapa ${stage.name} (${deals.length})`}
-      className={`w-72 shrink-0 flex flex-col rounded-xl border transition-colors ${
+      className={`w-[min(18rem,calc(100vw-2.25rem))] sm:w-72 shrink-0 flex flex-col rounded-xl border transition-colors ${
         isOver
           ? 'border-indigo-500 bg-indigo-500/10'
           : 'border-slate-800/90 bg-slate-900/50'
@@ -292,7 +293,10 @@ export const PipelinePage: React.FC = () => {
   const [source, setSource] = useState<LeadSource>('META');
 
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 8 },
+    }),
     useSensor(KeyboardSensor)
   );
 
@@ -652,7 +656,7 @@ export const PipelinePage: React.FC = () => {
           </div>
           <DragOverlay>
             {activeDragDeal ? (
-              <div className="w-72">
+              <div className="w-[min(18rem,calc(100vw-2.25rem))] sm:w-72">
                 <DealCardView deal={activeDragDeal} dragging />
               </div>
             ) : null}
@@ -806,7 +810,7 @@ export const PipelinePage: React.FC = () => {
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
                 Monto estimado ({currency})
@@ -839,7 +843,7 @@ export const PipelinePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
                 Cierre estimado

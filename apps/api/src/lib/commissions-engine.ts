@@ -322,15 +322,47 @@ export async function computeTenantCommissions(params: {
            AND d.deleted_at IS NULL
            AND d.status = 'won'
            AND dos.fulfillment_status != 'cancelled'
-           AND dos.sold_at >= ?
-           AND dos.sold_at <= ?
+           AND (
+             (dos.sold_at >= ? AND dos.sold_at <= ?)
+             OR (dos.delivered_at IS NOT NULL AND dos.delivered_at >= ? AND dos.delivered_at <= ?)
+             OR (cs.period_month = ?)
+             OR EXISTS (
+               SELECT 1 FROM deal_payments dp
+               WHERE dp.deal_id = dos.deal_id
+                 AND dp.tenant_id = dos.tenant_id
+                 AND dp.paid_at >= ?
+                 AND dp.paid_at <= ?
+             )
+           )
+           AND (cs.id IS NULL OR cs.period_month = ?)
            ${onlyUserId ? 'AND d.owner_id = ?' : ''}
          ORDER BY dos.sold_at DESC`
       )
       .bind(
         ...(onlyUserId
-          ? [tenantId, win.period_from, win.period_to, onlyUserId]
-          : [tenantId, win.period_from, win.period_to])
+          ? [
+              tenantId,
+              win.period_from,
+              win.period_to,
+              win.period_from,
+              win.period_to,
+              win.period_month,
+              win.period_from,
+              win.period_to,
+              win.period_month,
+              onlyUserId,
+            ]
+          : [
+              tenantId,
+              win.period_from,
+              win.period_to,
+              win.period_from,
+              win.period_to,
+              win.period_month,
+              win.period_from,
+              win.period_to,
+              win.period_month,
+            ])
       )
       .all<Record<string, unknown>>(),
     db

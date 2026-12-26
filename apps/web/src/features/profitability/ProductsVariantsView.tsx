@@ -1154,7 +1154,7 @@ export const ProductsVariantsView: React.FC<ProductsVariantsViewProps> = ({
                   </button>
 
                   {draftVariants.length > 0 && (
-                    <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/70">
+                    <div className="max-h-56 overflow-x-auto overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/70">
                       <table className="w-full text-left text-[11px]">
                         <thead className="bg-slate-950/90 text-slate-400 sticky top-0">
                           <tr>
@@ -1398,7 +1398,7 @@ export const ProductsVariantsView: React.FC<ProductsVariantsViewProps> = ({
               />
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs text-slate-300 mb-1">
                 Costo COGS

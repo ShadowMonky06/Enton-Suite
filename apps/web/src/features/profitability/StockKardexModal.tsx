@@ -446,7 +446,7 @@ export const StockKardexModal: React.FC<StockKardexModalProps> = ({
             )}
 
             {/* Tabla Kárdex */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 overflow-hidden max-h-[340px] overflow-y-auto">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 overflow-x-auto overflow-y-auto max-h-[340px]">
               {kardexLoading ? (
                 <p className="text-xs text-slate-400 text-center py-8">
                   Cargando historial de movimientos...
@@ -625,7 +625,7 @@ export const StockKardexModal: React.FC<StockKardexModalProps> = ({
               </div>
             )}
 
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 overflow-hidden max-h-[340px] overflow-y-auto">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 overflow-x-auto overflow-y-auto max-h-[340px]">
               {repLoading ? (
                 <p className="text-xs text-slate-400 text-center py-8">
                   Calculando rotación y sugerencias de reposición...

@@ -125,6 +125,8 @@ export const WorkflowBuilderCanvas: React.FC<WorkflowBuilderCanvasProps> = ({
   const [selectedId, setSelectedId] = useState<string>(
     initialDraft.steps[0]?.id ?? TRIGGER_SELECTION_ID
   );
+  // Vista activa en pantallas < lg (móvil/tablet): Diagrama vs Inspector
+  const [mobileView, setMobileView] = useState<'canvas' | 'inspector'>('canvas');
   // Índice del conector '+' actualmente abierto (0 = justo después del trigger, 1 = después de paso 1, etc.)
   const [pickerIndex, setPickerIndex] = useState<number | null>(null);
 
@@ -153,6 +155,7 @@ export const WorkflowBuilderCanvas: React.FC<WorkflowBuilderCanvasProps> = ({
       return next;
     });
     setSelectedId(newStep.id);
+    setMobileView('inspector');
     setPickerIndex(null);
   };
 
@@ -451,11 +454,42 @@ export const WorkflowBuilderCanvas: React.FC<WorkflowBuilderCanvasProps> = ({
         </div>
       </div>
 
+      {/* Switcher móvil (< lg): alterna entre Diagrama del Flujo e Inspector sin perder foco */}
+      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileView('canvas')}
+          className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+            mobileView === 'canvas'
+              ? 'bg-indigo-600 text-white'
+              : 'text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          Diagrama ({steps.length + 1})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileView('inspector')}
+          className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors truncate ${
+            mobileView === 'inspector'
+              ? 'bg-indigo-600 text-white'
+              : 'text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          Configurar:{' '}
+          {selectedId === TRIGGER_SELECTION_ID
+            ? 'Disparador'
+            : `Paso ${selectedStepIndex + 1}`}
+        </button>
+      </div>
+
       {/* ==================== LIENZO + INSPECTOR (2 COLUMNAS) ==================== */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* IZQUIERDA (7 cols): LIENZO VISUAL CON GRILLA DE PUNTOS */}
         <section
-          className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-950/75 overflow-hidden"
+          className={`${
+            mobileView === 'canvas' ? 'block' : 'hidden'
+          } lg:block lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-950/75 overflow-hidden`}
           style={{
             backgroundImage:
               'radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
@@ -486,6 +520,7 @@ export const WorkflowBuilderCanvas: React.FC<WorkflowBuilderCanvasProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedId(TRIGGER_SELECTION_ID);
+                  setMobileView('inspector');
                   setPickerIndex(null);
                 }}
                 className={`w-full text-left rounded-2xl border-2 bg-slate-900/95 p-4 transition-all shadow-md ${
@@ -562,6 +597,7 @@ export const WorkflowBuilderCanvas: React.FC<WorkflowBuilderCanvasProps> = ({
                         tabIndex={0}
                         onClick={() => {
                           setSelectedId(step.id);
+                          setMobileView('inspector');
                           setPickerIndex(null);
                         }}
                         onKeyDown={(e) => {
@@ -693,7 +729,11 @@ export const WorkflowBuilderCanvas: React.FC<WorkflowBuilderCanvasProps> = ({
         </section>
 
         {/* DERECHA (5 cols): INSPECTOR CONTEXTUAL DEL BLOQUE SELECCIONADO */}
-        <aside className="lg:col-span-5 lg:sticky lg:top-4 rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-4">
+        <aside
+          className={`${
+            mobileView === 'inspector' ? 'block' : 'hidden'
+          } lg:block lg:col-span-5 lg:sticky lg:top-4 rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-4`}
+        >
           {selectedId === TRIGGER_SELECTION_ID || !selectedStep ? (
             /* ==================== INSPECTOR DEL DISPARADOR ==================== */
             <div className="space-y-4">
@@ -1000,8 +1040,8 @@ const StepInspectorForm: React.FC<StepInspectorFormProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-2">
-                <div className="col-span-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
                   <label className="block text-[11px] text-slate-400 mb-1">
                     Nombre técnico de plantilla
                   </label>

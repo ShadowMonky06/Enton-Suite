@@ -107,9 +107,9 @@ export const Sheet: React.FC<SheetProps> = ({
         tabIndex={-1}
         className={`animate-eg-sheet-in w-full ${WIDTH_MAP[size]} h-full flex flex-col border-l border-slate-800 bg-slate-900 shadow-2xl focus:outline-none`}
       >
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-800 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 shrink-0">
           <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="text-base font-semibold text-slate-100 truncate">
+            <h2 id={titleId} className="text-sm sm:text-base font-semibold text-slate-100 line-clamp-2 sm:truncate">
               {title}
             </h2>
             {subtitle && (
@@ -131,10 +131,10 @@ export const Sheet: React.FC<SheetProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">{children}</div>
 
         {footer && (
-          <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-950/60 shrink-0 pb-safe">
+          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-800 bg-slate-950/60 shrink-0 pb-safe">
             {footer}
           </div>
         )}

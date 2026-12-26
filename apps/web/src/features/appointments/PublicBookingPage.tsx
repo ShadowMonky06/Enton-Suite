@@ -77,7 +77,7 @@ export const PublicBookingPage: React.FC = () => {
     <div className="min-h-screen relative flex items-center justify-center p-4 bg-slate-950 text-slate-100 overflow-hidden">
       <DynamicBrandBackdrop brand={activeBrand} />
 
-      <div className="relative z-10 w-full max-w-lg rounded-3xl border border-slate-800/80 bg-slate-900/90 backdrop-blur-xl p-6 sm:p-8 shadow-2xl">
+      <div className="relative z-10 w-full max-w-lg rounded-3xl border border-slate-800/80 bg-slate-900/90 backdrop-blur-xl p-4 sm:p-8 shadow-2xl">
         {isLoading ? (
           <p className="text-center text-sm text-slate-400 py-12">
             Cargando agenda en línea...
@@ -219,7 +219,7 @@ export const PublicBookingPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
                     Nombre *

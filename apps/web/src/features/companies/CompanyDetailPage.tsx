@@ -249,7 +249,7 @@ export const CompanyDetailPage: React.FC = () => {
         </div>
 
         {/* Mini KPIs 360 */}
-        <div className="grid grid-cols-3 gap-3 shrink-0">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0 w-full sm:w-auto">
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-center">
             <p className="text-[11px] text-slate-400">Contactos</p>
             <p className="text-lg font-bold text-slate-100 mt-0.5">
@@ -272,7 +272,7 @@ export const CompanyDetailPage: React.FC = () => {
       </div>
 
       {/* Tabs 360° */}
-      <div className="flex items-center gap-1 border-b border-slate-800 pb-2">
+      <div className="flex items-center gap-1 border-b border-slate-800 pb-2 overflow-x-auto no-scrollbar max-w-full">
         {(
           [
             { key: 'timeline', label: `Timeline Consolidado (${timeline.length})` },
@@ -284,7 +284,7 @@ export const CompanyDetailPage: React.FC = () => {
             key={tab.key}
             type="button"
             onClick={() => setActiveTab(tab.key)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
               activeTab === tab.key
                 ? 'bg-indigo-600 text-white'
                 : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'

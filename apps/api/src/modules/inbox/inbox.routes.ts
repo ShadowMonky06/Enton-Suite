@@ -771,6 +771,7 @@ inboxRoutes.get('/conversations/:id/delta', async (c) => {
 inboxRoutes.post('/conversations/:id/messages', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const convId = c.req.param('id');
   const body = await c.req.json().catch(() => null);
   const parsed = sendMessageSchema.safeParse(body);
@@ -804,6 +805,12 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
 
   if (!conv) {
     return c.json({ error: 'Conversación no encontrada.' }, 404);
+  }
+  if (repRestricted && conv.assigned_to_user_id !== user.userId) {
+    return c.json(
+      { error: 'No tienes acceso para responder esta conversación.' },
+      403
+    );
   }
 
   const d = parsed.data;
@@ -1014,6 +1021,8 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
 // Actualizar estado, asesor asignado o negocio vinculado
 inboxRoutes.patch('/conversations/:id', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const convId = c.req.param('id');
   const body = await c.req.json().catch(() => null);
   const parsed = patchConversationSchema.safeParse(body);
@@ -1030,8 +1039,21 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
   if (!existing) {
     return c.json({ error: 'Conversación no encontrada.' }, 404);
   }
+  if (repRestricted && existing.assigned_to_user_id !== user.userId) {
+    return c.json(
+      { error: 'No tienes permiso para modificar esta conversación.' },
+      403
+    );
+  }
 
   const d = parsed.data;
+  const nextAssigned =
+    repRestricted
+      ? existing.assigned_to_user_id
+      : d.assigned_to_user_id !== undefined
+        ? d.assigned_to_user_id
+        : existing.assigned_to_user_id;
+
   await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE conversations
@@ -1039,9 +1061,7 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
        WHERE id = ? AND tenant_id = ?`
     ).bind(
       d.status ?? existing.status,
-      d.assigned_to_user_id !== undefined
-        ? d.assigned_to_user_id
-        : existing.assigned_to_user_id,
+      nextAssigned,
       d.deal_id !== undefined ? d.deal_id : existing.deal_id,
       d.subject !== undefined ? d.subject : existing.subject,
       convId,
@@ -1053,8 +1073,19 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
   return c.json({ ok: true, id: convId });
 });
 
-// Simulador de respuesta entrante del lead (para pruebas locales / sandbox)
+// Simulador de respuesta entrante del lead (solo sandbox/desarrollo o Agencia)
 inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
+  const user = c.get('user');
+  const isProd = (c.env.APP_ENV ?? 'development') === 'production';
+  if (
+    user.role === 'CLIENT_MEMBER' ||
+    (isProd && user.role !== 'AGENCY_ADMIN')
+  ) {
+    return c.json(
+      { error: 'La simulación de mensajes entrantes no está disponible para este rol/entorno.' },
+      403
+    );
+  }
   const tenantId = c.get('tenantId');
   const convId = c.req.param('id');
   const body = await c.req.json().catch(() => null);

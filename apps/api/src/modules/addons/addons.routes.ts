@@ -45,6 +45,7 @@ const patchMetaConfigSchema = z.object({
   capi_enabled: z.boolean().optional(),
   ads_sync_enabled: z.boolean().optional(),
   capi_test_event_code: z.string().max(60).nullable().optional(),
+  ads_fx_rate_to_tenant: z.number().positive().max(1000).optional(),
 });
 
 const testCapiSchema = z.object({
@@ -289,6 +290,16 @@ function requireGrowthAccess(legacyAddon?: AddonId) {
       await next();
       return;
     }
+    if (user.role === 'CLIENT_MEMBER') {
+      return c.json(
+        {
+          error:
+            'EntonGrowth y la información financiera/pauta están reservados para dueños y administradores.',
+          code: 'FORBIDDEN_FINANCIAL_ACCESS',
+        },
+        403
+      );
+    }
     const activeExts = c.get('tenantActiveExtensions') ?? [];
     const activeAddons = c.get('tenantActiveAddons') ?? [];
     const enabledMods = c.get('tenantEnabledModules') ?? [];
@@ -355,6 +366,7 @@ addonsRoutes.get('/catalog', async (c) => {
 addonsRoutes.get(
   '/profitability',
   requireAddonOrExtension('addon_profitability', 'ext_entongrowth'),
+  requireOwnerOrAgency,
   async (c) => {
     const tenantId = c.get('tenantId');
     const channel = c.req.query('channel') || 'ALL';
@@ -906,6 +918,8 @@ addonsRoutes.get(
         has_dedicated_ads_token: Boolean(row?.ads_access_token_enc),
         ads_account_name: row?.ads_account_name ?? null,
         ads_currency: row?.ads_currency ?? null,
+        ads_fx_rate_to_tenant: Number(row?.ads_fx_rate_to_tenant ?? 1),
+        last_ads_sync_preset: row?.last_ads_sync_preset ?? 'last_30d',
         ads_sync_enabled: row?.ads_sync_enabled === 1,
         secrets_encrypted: Boolean(
           isEncryptedSecret(row?.capi_access_token_enc) ||
@@ -942,14 +956,15 @@ addonsRoutes.patch(
 
     if (!existing) {
       await c.env.DB.prepare(
-        `INSERT INTO growth_meta_integrations (tenant_id, capi_enabled, ads_sync_enabled, capi_test_event_code)
-         VALUES (?, ?, ?, ?)`
+        `INSERT INTO growth_meta_integrations (tenant_id, capi_enabled, ads_sync_enabled, capi_test_event_code, ads_fx_rate_to_tenant)
+         VALUES (?, ?, ?, ?, ?)`
       )
         .bind(
           tenantId,
           d.capi_enabled ? 1 : 0,
           d.ads_sync_enabled ? 1 : 0,
-          d.capi_test_event_code?.trim() || null
+          d.capi_test_event_code?.trim() || null,
+          d.ads_fx_rate_to_tenant ?? 1
         )
         .run();
     } else {
@@ -958,6 +973,7 @@ addonsRoutes.patch(
          SET capi_enabled = ?,
              ads_sync_enabled = ?,
              capi_test_event_code = ?,
+             ads_fx_rate_to_tenant = ?,
              updated_at = datetime('now')
          WHERE tenant_id = ?`
       )
@@ -975,6 +991,9 @@ addonsRoutes.patch(
           d.capi_test_event_code !== undefined
             ? d.capi_test_event_code?.trim() || null
             : existing.capi_test_event_code,
+          d.ads_fx_rate_to_tenant !== undefined
+            ? d.ads_fx_rate_to_tenant
+            : Number(existing.ads_fx_rate_to_tenant ?? 1),
           tenantId
         )
         .run();

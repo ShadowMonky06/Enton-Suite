@@ -76,9 +76,17 @@ catalogRoutes.get('/products', async (c) => {
     .bind(...params)
     .all<Record<string, unknown>>();
 
+  const canSeeCosts = c.get('user').role !== 'CLIENT_MEMBER';
   return c.json({
     products: results.map((p) => ({
       ...p,
+      ...(canSeeCosts
+        ? {}
+        : {
+            unit_cost_cents: 0,
+            packaging_cost_cents: 0,
+            shipping_cost_cents: 0,
+          }),
       active: Number(p.active ?? 1) === 1,
     })),
   });

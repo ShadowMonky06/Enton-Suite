@@ -91,11 +91,11 @@ export const EntonLogo: React.FC<EntonLogoProps> = ({
       </div>
 
       <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <p className="text-sm font-semibold tracking-tight text-slate-100 leading-none">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <p className="text-sm font-semibold tracking-tight text-slate-100 leading-none truncate">
             Enton<span className="text-indigo-400">Suite</span>
           </p>
-          {badge}
+          {badge && <span className="hidden sm:inline-flex shrink-0">{badge}</span>}
         </div>
         {subtitle && (
           <p className="text-[11px] text-slate-400 mt-1 truncate">{subtitle}</p>

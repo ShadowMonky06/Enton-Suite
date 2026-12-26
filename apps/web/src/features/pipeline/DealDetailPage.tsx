@@ -930,7 +930,7 @@ export const DealDetailPage: React.FC = () => {
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
             />
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
                 Cantidad
@@ -1132,19 +1132,19 @@ export const DealDetailPage: React.FC = () => {
         title="Cotización Comercial (Lista para PDF)"
         size="lg"
       >
-        <div className="space-y-5 bg-white text-slate-900 p-6 rounded-2xl">
+        <div className="space-y-5 bg-white text-slate-900 p-4 sm:p-6 rounded-2xl">
           <div
-            className="flex items-center justify-between pb-4 border-b-2"
+            className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b-2"
             style={{ borderColor: brand.brand_primary }}
           >
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <CompanyBrandEmblem brand={brand} size="md" />
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">{brand.name}</h2>
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">{brand.name}</h2>
                 <p className="text-xs text-slate-500">{brand.tagline}</p>
               </div>
             </div>
-            <div className="text-right">
+            <div className="text-left sm:text-right">
               <p className="text-xs uppercase font-bold tracking-wider text-slate-400">
                 COTIZACIÓN
               </p>
@@ -1155,7 +1155,7 @@ export const DealDetailPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
               <p className="font-bold text-slate-400 uppercase text-[10px]">
                 Preparada para
@@ -1173,7 +1173,7 @@ export const DealDetailPage: React.FC = () => {
                 <p className="text-slate-600">{deal.primary_contact_email}</p>
               )}
             </div>
-            <div className="text-right">
+            <div className="text-left sm:text-right">
               <p className="font-bold text-slate-400 uppercase text-[10px]">
                 Propuesta
               </p>
@@ -1184,7 +1184,8 @@ export const DealDetailPage: React.FC = () => {
             </div>
           </div>
 
-          <table className="w-full text-left text-xs border-t border-b border-slate-200">
+          <div className="overflow-x-auto -mx-1 px-1">
+          <table className="w-full min-w-[440px] text-left text-xs border-t border-b border-slate-200">
             <thead className="text-[10px] uppercase text-slate-500 bg-slate-50">
               <tr>
                 <th className="py-2 px-2">Descripción</th>
@@ -1230,6 +1231,7 @@ export const DealDetailPage: React.FC = () => {
               )}
             </tbody>
           </table>
+          </div>
 
           <div className="flex justify-end">
             <div className="w-60 space-y-1 text-xs">

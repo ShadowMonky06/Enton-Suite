@@ -102,11 +102,11 @@ export const Modal: React.FC<ModalProps> = ({
         aria-labelledby={titleId}
         aria-describedby={subtitle ? descId : undefined}
         tabIndex={-1}
-        className={`w-full ${SIZE_MAP[size]} max-h-[90vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden focus:outline-none`}
+        className={`w-full ${SIZE_MAP[size]} max-h-[90dvh] flex flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden focus:outline-none`}
       >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-800 shrink-0">
+        <div className="flex items-start justify-between gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 shrink-0">
           <div className="min-w-0">
-            <h3 id={titleId} className="text-base font-semibold text-slate-100">
+            <h3 id={titleId} className="text-sm sm:text-base font-semibold text-slate-100">
               {title}
             </h3>
             {subtitle && (
@@ -124,7 +124,7 @@ export const Modal: React.FC<ModalProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto">{children}</div>
+        <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain pb-safe">{children}</div>
       </div>
     </div>
   );

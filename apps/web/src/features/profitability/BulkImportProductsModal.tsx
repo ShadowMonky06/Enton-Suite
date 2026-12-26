@@ -334,7 +334,7 @@ export const BulkImportProductsModal: React.FC<BulkImportProductsModalProps> = (
       size="xl"
     >
       {/* Indicador de pasos */}
-      <div className="flex items-center gap-2 text-[11px] mb-4 pb-3 border-b border-slate-800">
+      <div className="flex items-center gap-2 text-[11px] mb-4 pb-3 border-b border-slate-800 overflow-x-auto no-scrollbar max-w-full">
         {(
           [
             { id: 'upload', label: '1. Subir Excel / CSV' },
@@ -344,7 +344,7 @@ export const BulkImportProductsModal: React.FC<BulkImportProductsModalProps> = (
         ).map((s, idx) => (
           <React.Fragment key={s.id}>
             <span
-              className={`px-2.5 py-1 rounded-lg font-semibold ${
+              className={`px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap shrink-0 ${
                 step === s.id
                   ? 'bg-indigo-600 text-white'
                   : 'bg-slate-900 text-slate-400 border border-slate-800'
@@ -352,7 +352,7 @@ export const BulkImportProductsModal: React.FC<BulkImportProductsModalProps> = (
             >
               {s.label}
             </span>
-            {idx < 2 && <ArrowRight className="h-3 w-3 text-slate-600" />}
+            {idx < 2 && <ArrowRight className="h-3 w-3 text-slate-600 shrink-0" />}
           </React.Fragment>
         ))}
       </div>

@@ -686,11 +686,11 @@ export const CommissionsPanel: React.FC = () => {
         /* ==================== VISTA EQUIPO (OWNER / AGENCY) ==================== */
         <div className="space-y-4">
           {/* Sub-pestañas Equipo / Historial de Planillas */}
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto no-scrollbar max-w-full">
             <button
               type="button"
               onClick={() => setSubTab('reps')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
                 subTab === 'reps'
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-400 hover:text-slate-100'
@@ -702,7 +702,7 @@ export const CommissionsPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => setSubTab('settlements')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
                 subTab === 'settlements'
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-400 hover:text-slate-100'

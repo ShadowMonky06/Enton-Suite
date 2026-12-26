@@ -66,7 +66,7 @@ export const SettingsPage: React.FC = () => {
   const growthEnabled = getTenantEnabledModules(activeTenant).has('growth');
   const currency = activeTenant?.currency || 'PEN';
 
-  const tab: SettingsTab =
+  const rawTab: SettingsTab =
     rawSection === 'team' ||
     rawSection === 'fields' ||
     rawSection === 'channels' ||
@@ -76,6 +76,15 @@ export const SettingsPage: React.FC = () => {
     rawSection === 'security'
       ? rawSection
       : 'pipeline';
+
+  const tab: SettingsTab =
+    !canManage &&
+    (rawTab === 'channels' ||
+      rawTab === 'growth' ||
+      rawTab === 'workflows' ||
+      rawTab === 'webhooks')
+      ? 'security'
+      : rawTab;
 
   const setTab = (next: SettingsTab) => {
     navigate(`/settings/${next}`);
@@ -99,17 +108,17 @@ export const SettingsPage: React.FC = () => {
   const { data: channelsData } = useQuery({
     queryKey: ['settings-channels'],
     queryFn: apiClient.getSettingsChannels,
-    enabled: tab === 'channels',
+    enabled: canManage && tab === 'channels',
   });
   const { data: quickRepliesData } = useQuery({
     queryKey: ['quick-replies'],
     queryFn: apiClient.getQuickReplies,
-    enabled: tab === 'channels',
+    enabled: canManage && tab === 'channels',
   });
   const { data: automationData } = useQuery({
     queryKey: ['settings-automation'],
     queryFn: apiClient.getSettingsAutomation,
-    enabled: tab === 'webhooks' || tab === 'team' || tab === 'pipeline',
+    enabled: canManage && (tab === 'webhooks' || tab === 'team' || tab === 'pipeline'),
   });
   const { data: customFieldsData } = useQuery({
     queryKey: ['custom-fields-admin'],
@@ -413,7 +422,11 @@ export const SettingsPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-5xl">
+    <div
+      className={`space-y-6 ${
+        tab === 'workflows' ? 'max-w-none' : 'max-w-6xl mx-auto'
+      }`}
+    >
       <div>
         <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight">
           {SECTION_HEADERS[tab].title}
@@ -424,18 +437,30 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Selector compacto solo en pantallas pequeñas (< lg); en escritorio la navegación vive en el sidebar contextual */}
-      <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 border-b border-slate-800">
+      <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 border-b border-slate-800 max-w-full">
         {(
           [
             { id: 'pipeline', label: 'Embudo y Etiquetas', icon: Sliders },
             { id: 'team', label: 'Equipo y Privacidad', icon: Users },
             { id: 'fields', label: 'Campos del Rubro', icon: SlidersHorizontal },
-            { id: 'channels', label: 'Canales y Meta', icon: MessageSquare },
-            ...(growthEnabled
+            ...(canManage
+              ? [
+                  {
+                    id: 'channels' as const,
+                    label: 'Canales y Meta',
+                    icon: MessageSquare,
+                  },
+                ]
+              : []),
+            ...(canManage && growthEnabled
               ? [{ id: 'growth' as const, label: 'EntonGrowth', icon: TrendingUp }]
               : []),
-            { id: 'workflows', label: 'Flujos', icon: GitBranch },
-            { id: 'webhooks', label: 'Webhooks', icon: Webhook },
+            ...(canManage
+              ? [
+                  { id: 'workflows' as const, label: 'Flujos', icon: GitBranch },
+                  { id: 'webhooks' as const, label: 'Webhooks', icon: Webhook },
+                ]
+              : []),
             { id: 'security', label: 'Seguridad', icon: KeyRound },
           ] as const
         ).map((item) => {
@@ -498,9 +523,9 @@ export const SettingsPage: React.FC = () => {
               {stagesDraft.map((stg, idx) => (
                 <div
                   key={stg.id || `new-${idx}`}
-                  className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-slate-950/70 border border-slate-800"
+                  className="grid grid-cols-12 gap-2 items-center p-3 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800"
                 >
-                  <div className="col-span-1 flex justify-center">
+                  <div className="col-span-2 sm:col-span-1 flex justify-center">
                     <input
                       type="color"
                       disabled={!canManage}
@@ -515,7 +540,7 @@ export const SettingsPage: React.FC = () => {
                       className="h-7 w-7 rounded bg-transparent cursor-pointer"
                     />
                   </div>
-                  <div className="col-span-3">
+                  <div className="col-span-10 sm:col-span-3">
                     <input
                       disabled={!canManage}
                       value={stg.name}
@@ -529,7 +554,10 @@ export const SettingsPage: React.FC = () => {
                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
                     />
                   </div>
-                  <div className="col-span-2">
+                  <div className="col-span-6 sm:col-span-2">
+                    <label className="block sm:hidden text-[10px] text-slate-500 mb-0.5">
+                      Probabilidad %
+                    </label>
                     <input
                       type="number"
                       min={0}
@@ -552,10 +580,13 @@ export const SettingsPage: React.FC = () => {
                           )
                         )
                       }
-                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
                     />
                   </div>
-                  <div className="col-span-2">
+                  <div className="col-span-6 sm:col-span-2">
+                    <label className="block sm:hidden text-[10px] text-slate-500 mb-0.5">
+                      Días estancado
+                    </label>
                     <input
                       type="number"
                       min={0}
@@ -579,10 +610,10 @@ export const SettingsPage: React.FC = () => {
                           )
                         )
                       }
-                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 disabled:opacity-40"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 disabled:opacity-40"
                     />
                   </div>
-                  <div className="col-span-2">
+                  <div className="col-span-7 sm:col-span-2">
                     <select
                       disabled={!canManage}
                       value={stg.stage_type}
@@ -598,14 +629,14 @@ export const SettingsPage: React.FC = () => {
                           )
                         )
                       }
-                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
                     >
                       <option value="open">Abierta</option>
                       <option value="won">Ganada</option>
                       <option value="lost">Perdida</option>
                     </select>
                   </div>
-                  <div className="col-span-2 flex items-center justify-end gap-1">
+                  <div className="col-span-5 sm:col-span-2 flex items-center justify-end gap-1">
                     {canManage && (
                       <>
                         <button
@@ -1405,7 +1436,7 @@ export const SettingsPage: React.FC = () => {
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Rol</label>
               <select
@@ -1461,7 +1492,7 @@ export const SettingsPage: React.FC = () => {
           }}
           className="space-y-3.5"
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
                 Proveedor

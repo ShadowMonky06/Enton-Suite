@@ -487,15 +487,35 @@ dealsRoutes.get('/:id', async (c) => {
     0
   );
 
+  const canSeeFinancials = user.role !== 'CLIENT_MEMBER';
   const offerSaleVarsById = new Map<string, Array<Record<string, unknown>>>();
   for (const v of offerSaleVariantsRes.results) {
     const sid = String(v.deal_offer_sale_id);
     const list = offerSaleVarsById.get(sid) ?? [];
-    list.push(v);
+    list.push(
+      canSeeFinancials
+        ? v
+        : {
+            ...v,
+            unit_cost_cents_snapshot: 0,
+            line_cost_cents_snapshot: 0,
+          }
+    );
     offerSaleVarsById.set(sid, list);
   }
   const hydratedOfferSales = offerSalesRes.results.map((s) => ({
-    ...s,
+    ...(canSeeFinancials
+      ? s
+      : {
+          ...s,
+          net_revenue_cents: 0,
+          igv_sales_cents: 0,
+          igv_credit_cents: 0,
+          igv_net_payable_cents: 0,
+          cogs_gross_cents: 0,
+          cogs_net_cents: 0,
+          contribution_margin_cents: 0,
+        }),
     variants: offerSaleVarsById.get(String(s.id)) ?? [],
   }));
 
@@ -1006,7 +1026,9 @@ dealsRoutes.post('/:id/offer-sales', async (c) => {
         ok: true,
         deal_id: dealId,
         amount_cents: prepared.totalGrossRevenueCents,
-        contribution_margin_cents: prepared.totalContributionMarginCents,
+        ...(user.role !== 'CLIENT_MEMBER'
+          ? { contribution_margin_cents: prepared.totalContributionMarginCents }
+          : {}),
         sale_ids: prepared.saleIds,
       },
       201

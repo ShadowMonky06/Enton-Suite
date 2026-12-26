@@ -401,7 +401,7 @@ export const OffersBuilderView: React.FC<OffersBuilderViewProps> = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4">
           {offers.map((o) => {
             const meta = OFFER_TYPE_META[o.offer_type];
             const ep = o.economics_preview;
@@ -861,7 +861,7 @@ export const OffersBuilderView: React.FC<OffersBuilderViewProps> = ({
                         )
                       )
                     }
-                    className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                    className="min-w-0 flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
                   >
                     <option value="">Selecciona un producto...</option>
                     {products.map((p) => (
@@ -931,7 +931,7 @@ export const OffersBuilderView: React.FC<OffersBuilderViewProps> = ({
                 </button>
               </div>
               {tiers.map((t, idx) => (
-                <div key={idx} className="grid grid-cols-4 gap-2 items-center">
+                <div key={idx} className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
                   <input
                     type="number"
                     min={1}
@@ -996,7 +996,7 @@ export const OffersBuilderView: React.FC<OffersBuilderViewProps> = ({
           )}
 
           {/* Envío y comisiones */}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs text-slate-300 mb-1">
                 Envío asumido ({currency})

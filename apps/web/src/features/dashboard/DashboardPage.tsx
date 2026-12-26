@@ -189,12 +189,16 @@ export const DashboardPage: React.FC = () => {
                   tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
+                  interval="preserveStartEnd"
+                  minTickGap={24}
                 />
                 <YAxis
                   tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
-                  tickFormatter={(v) => `$${Number(v).toLocaleString()}`}
+                  tickFormatter={(v) =>
+                    `${currency === 'PEN' ? 'S/' : '$'}${Number(v).toLocaleString()}`
+                  }
                 />
                 <Tooltip
                   cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}

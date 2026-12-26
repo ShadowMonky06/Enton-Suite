@@ -432,26 +432,26 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('simulator')}
-                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors ${
                   activeTab === 'simulator'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
-                <Calculator className="h-3.5 w-3.5" />
-                Simulador «¿Qué pasa si?»
+                <Calculator className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Simulador</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('chat')}
-                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors ${
                   activeTab === 'chat'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
-                <Bot className="h-3.5 w-3.5" />
-                Pregúntale a Enton
+                <Bot className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Pregúntale a Enton</span>
               </button>
             </div>
           </div>
@@ -466,7 +466,7 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                 aria-label="Seleccionar oferta o negocio a simular"
                 value={selectedScope}
                 onChange={(e) => setSelectedScope(e.target.value)}
-                className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-medium text-slate-100"
+                className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-medium text-slate-100"
               >
                 <option value="__business__">
                   Negocio completo ({ctx.simulator.business_baseline.delivered_orders_30d} entregas/30d)
@@ -1014,7 +1014,7 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                 e.preventDefault();
                 handleSendPrompt(inputText);
               }}
-              className="p-3 border-t border-slate-800 bg-slate-900/70 space-y-1.5 shrink-0"
+              className="p-3 pb-safe border-t border-slate-800 bg-slate-900/70 space-y-1.5 shrink-0"
             >
               <div className="flex items-center gap-2">
                 <input
@@ -1022,7 +1022,7 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder='Ej: "stock polo negro", "recompra", "punto de equilibrio"...'
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 focus:border-indigo-500/60 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500"
+                  className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 focus:border-indigo-500/60 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500"
                 />
                 <button
                   type="submit"
@@ -1033,9 +1033,9 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                   <Send className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <p className="text-[10px] text-slate-500 flex items-center justify-between px-0.5">
+              <p className="text-[10px] text-slate-500 flex flex-wrap items-center justify-between gap-1 px-0.5">
                 <span>Conectado en vivo a tu CRM</span>
-                <span className="text-sky-400/80">Motor IA conversacional listo para conectar</span>
+                <span className="text-sky-400/80">Motor IA listo para conectar</span>
               </p>
             </form>
           </div>

@@ -22,6 +22,8 @@ export interface GrowthMetaIntegrationRow {
   ads_access_token_enc: string | null;
   ads_account_name: string | null;
   ads_currency: string | null;
+  ads_fx_rate_to_tenant?: number | null;
+  last_ads_sync_preset?: string | null;
   ads_sync_enabled: number;
   last_capi_sent_at: string | null;
   last_capi_error: string | null;
@@ -501,12 +503,14 @@ export async function syncTenantMetaAds(params: {
   );
 
   const stmts: D1PreparedStatement[] = [];
+  const seenExtIds = new Set<string>();
   const pauseCandidates: Array<{ adName: string; spend: number }> = [];
   const scaleCandidates: Array<{ adName: string; roas: number; purchases: number }> = [];
 
   for (const r of rows) {
     const extId = r.ad_id?.trim();
     if (!extId) continue;
+    seenExtIds.add(extId);
 
     const adName = r.ad_name?.trim() || `Anuncio ${extId}`;
     const campaignName = r.campaign_name?.trim() || 'Campaña Meta';
@@ -665,6 +669,22 @@ export async function syncTenantMetaAds(params: {
     }
   }
 
+  // Limpiar gasto/métricas de anuncios Meta previos que ya no tuvieron actividad en el periodo sincronizado
+  for (const [extId, prev] of existingMap.entries()) {
+    if (!seenExtIds.has(extId)) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE growth_ad_creatives
+             SET spend = 0, impressions = 0, clicks = 0, purchases = 0,
+                 attributed_revenue = 0, updated_at = datetime('now')
+             WHERE id = ? AND tenant_id = ? AND channel = 'META'`
+          )
+          .bind(prev.id, tenantId)
+      );
+    }
+  }
+
   totalSpend = Math.round(totalSpend * 100) / 100;
   totalRevenue = Math.round(totalRevenue * 100) / 100;
   const summaryText = `${syncedAds} anuncios · Gasto ${totalSpend.toFixed(2)} · ${totalPurchases} compras (${datePreset})`;
@@ -676,10 +696,11 @@ export async function syncTenantMetaAds(params: {
          SET last_ads_sync_at = datetime('now'),
              last_ads_sync_status = 'ok',
              last_ads_sync_summary = ?,
+             last_ads_sync_preset = ?,
              updated_at = datetime('now')
          WHERE tenant_id = ?`
       )
-      .bind(summaryText, tenantId)
+      .bind(summaryText, datePreset, tenantId)
   );
 
   if (stmts.length > 0) {

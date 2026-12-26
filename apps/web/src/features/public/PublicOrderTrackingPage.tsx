@@ -183,7 +183,7 @@ export const PublicOrderTrackingPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-2">
               {STEPS.map((step, idx) => {
                 const Icon = step.icon;
                 const completed = idx <= activeStepIdx;
@@ -305,8 +305,10 @@ export const PublicOrderTrackingPage: React.FC = () => {
             rel="noreferrer"
             className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-colors"
           >
-            <MessageCircle className="h-4 w-4" />
-            ¿Tienes dudas o deseas coordinar tu horario? Escríbenos por WhatsApp
+            <MessageCircle className="h-4 w-4 shrink-0" />
+            <span className="text-center">
+              ¿Tienes dudas o deseas coordinar tu horario? Escríbenos por WhatsApp
+            </span>
           </a>
         )}
 

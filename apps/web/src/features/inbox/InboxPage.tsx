@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  ArrowLeft,
   Building2,
   Check,
   CheckCheck,
@@ -161,8 +162,15 @@ export const InboxPage: React.FC = () => {
   const [search, setSearch] = useState('');
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(
-    () => searchParams.get('conv') || null
+    () => searchParams.get('conv') || searchParams.get('conversation') || null
   );
+  // Navegación responsiva (< lg: Lista | Chat | CRM; en lg: Chat + drawer CRM; en xl: 3 columnas)
+  const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'crm'>(() =>
+    searchParams.get('conv') || searchParams.get('conversation')
+      ? 'chat'
+      : 'list'
+  );
+  const [showLgCrm, setShowLgCrm] = useState(false);
 
   // Composer state
   const [composerMode, setComposerMode] = useState<'outbound' | 'internal_note'>(
@@ -759,15 +767,16 @@ export const InboxPage: React.FC = () => {
 
   const handleSelectConversation = (id: string) => {
     setSelectedConvId(id);
+    setMobilePane('chat');
     setSearchParams({ conv: id });
   };
 
   return (
-    <div className="h-[calc(100vh-5.5rem)] flex flex-col gap-3">
+    <div className="h-[calc(100dvh-10.25rem)] lg:h-[calc(100dvh-5.75rem)] flex flex-col gap-2.5 sm:gap-3">
       {/* Cabecera compacta */}
-      <div className="flex items-center justify-between gap-3 flex-wrap shrink-0">
-        <div>
-          <h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2.5 flex-wrap shrink-0">
+        <div className="min-w-0">
+          <h1 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2 flex-wrap">
             Bandeja de Entrada Omnicanal
             {(listData?.unread_total ?? 0) > 0 && (
               <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30">
@@ -775,7 +784,7 @@ export const InboxPage: React.FC = () => {
               </span>
             )}
           </h1>
-          <p className="text-xs text-slate-400">
+          <p className="hidden sm:block text-xs text-slate-400">
             Responde a leads B2C (WhatsApp/Instagram/Webchat) y B2B (Correo/WhatsApp) sin salir del CRM.
           </p>
         </div>
@@ -783,7 +792,7 @@ export const InboxPage: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           <Link
             to="/settings/channels"
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${
+            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${
               whatsappLiveConnected
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300'
@@ -800,18 +809,48 @@ export const InboxPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setNewConvOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
           >
             <Plus className="h-4 w-4" />
-            Nueva conversación
+            <span className="hidden xs:inline sm:inline">Nueva conversación</span>
+            <span className="sm:hidden">Nuevo</span>
           </button>
         </div>
       </div>
 
-      {/* Layout 3 Columnas */}
+      {/* Selector móvil de vista (< lg): Lista | Chat | Info CRM */}
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 lg:hidden shrink-0">
+        {(
+          [
+            { id: 'list', label: 'Chats' },
+            { id: 'chat', label: 'Conversación' },
+            { id: 'crm', label: 'Info CRM' },
+          ] as const
+        ).map((pane) => (
+          <button
+            key={pane.id}
+            type="button"
+            disabled={pane.id !== 'list' && !selectedConvId}
+            onClick={() => setMobilePane(pane.id)}
+            className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 ${
+              mobilePane === pane.id
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            {pane.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Layout responsivo: 1 panel móvil (< lg) · 2 cols en lg · 3 cols en xl */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
         {/* COLUMNA 1: Lista de conversaciones */}
-        <div className="lg:col-span-3 flex flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden">
+        <div
+          className={`${
+            mobilePane === 'list' ? 'flex' : 'hidden'
+          } lg:flex lg:col-span-4 xl:col-span-3 flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden`}
+        >
           <div className="p-3 border-b border-slate-800 space-y-2.5">
             <div className="relative">
               <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -957,7 +996,11 @@ export const InboxPage: React.FC = () => {
         </div>
 
         {/* COLUMNA 2: Hilo de conversación + Compositor */}
-        <div className="lg:col-span-6 flex flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden">
+        <div
+          className={`${
+            mobilePane === 'chat' ? 'flex' : 'hidden'
+          } ${showLgCrm ? 'lg:hidden' : 'lg:flex'} xl:flex lg:col-span-8 xl:col-span-6 flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden`}
+        >
           {!selectedConvId ? (
             <div className="flex-1 flex flex-col items-center justify-center text-slate-500 p-6 text-center">
               <InboxIcon className="h-10 w-10 mb-3 opacity-40" />
@@ -975,35 +1018,45 @@ export const InboxPage: React.FC = () => {
           ) : (
             <>
               {/* Header hilo */}
-              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap bg-slate-950/50">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-semibold text-slate-100 truncate">
-                      {detail.crm_context.contact.first_name}{' '}
-                      {detail.crm_context.contact.last_name}
-                    </h2>
-                    {activeChannelMeta && (
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${activeChannelMeta.badge}`}
-                      >
-                        <activeChannelMeta.icon className="h-3 w-3" />
-                        {activeChannelMeta.label}
+              <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap bg-slate-950/50">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => setMobilePane('list')}
+                    aria-label="Volver a lista de chats"
+                    className="lg:hidden p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 shrink-0"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h2 className="text-sm font-semibold text-slate-100 truncate">
+                        {detail.crm_context.contact.first_name}{' '}
+                        {detail.crm_context.contact.last_name}
+                      </h2>
+                      {activeChannelMeta && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${activeChannelMeta.badge}`}
+                        >
+                          <activeChannelMeta.icon className="h-3 w-3" />
+                          {activeChannelMeta.label}
+                        </span>
+                      )}
+                      <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400 border border-slate-700">
+                        {detail.channel_status.status === 'connected'
+                          ? 'En vivo'
+                          : 'Modo Sandbox'}
                       </span>
+                    </div>
+                    {activeConv.subject && (
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                        Asunto: {activeConv.subject}
+                      </p>
                     )}
-                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400 border border-slate-700">
-                      {detail.channel_status.status === 'connected'
-                        ? 'En vivo'
-                        : 'Modo Sandbox'}
-                    </span>
                   </div>
-                  {activeConv.subject && (
-                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                      Asunto: {activeConv.subject}
-                    </p>
-                  )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap w-full sm:w-auto">
                   <select
                     value={activeConv.assigned_to_user_id ?? ''}
                     onChange={(e) =>
@@ -1011,7 +1064,7 @@ export const InboxPage: React.FC = () => {
                         assigned_to_user_id: e.target.value || null,
                       })
                     }
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                    className="min-w-0 flex-1 sm:flex-none max-w-[160px] px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
                     title="Asignar asesor"
                   >
                     <option value="">Sin asignar</option>
@@ -1021,6 +1074,15 @@ export const InboxPage: React.FC = () => {
                       </option>
                     ))}
                   </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowLgCrm(true)}
+                    className="hidden lg:inline-flex xl:hidden items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-sky-300"
+                  >
+                    <UserRound className="h-3.5 w-3.5" />
+                    Info CRM
+                  </button>
 
                   <button
                     type="button"
@@ -1168,7 +1230,7 @@ export const InboxPage: React.FC = () => {
                                 controls
                                 preload="metadata"
                                 src={m.attachment.signed_url}
-                                className="max-w-[260px]"
+                                className="w-full max-w-[240px]"
                               />
                             ) : (
                               <a
@@ -1479,7 +1541,26 @@ export const InboxPage: React.FC = () => {
         </div>
 
         {/* COLUMNA 3: Panel lateral Contexto CRM en vivo */}
-        <div className="lg:col-span-3 flex flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-y-auto p-4 space-y-4">
+        <div
+          className={`${
+            mobilePane === 'crm' ? 'flex' : 'hidden'
+          } ${showLgCrm ? 'lg:flex lg:col-span-8' : 'lg:hidden'} xl:flex xl:col-span-3 flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-y-auto p-4 space-y-4`}
+        >
+          {showLgCrm && (
+            <div className="hidden lg:flex xl:hidden items-center justify-between pb-2 border-b border-slate-800">
+              <span className="text-xs font-semibold text-slate-200">
+                Contexto CRM del Contacto
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowLgCrm(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-300"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                Volver al chat
+              </button>
+            </div>
+          )}
           {!detail ? (
             <p className="text-xs text-slate-500 text-center py-8">
               Contexto CRM del lead seleccionado.

@@ -47,8 +47,8 @@ export const PanelSkeleton: React.FC<{ rows?: number }> = ({ rows = 5 }) => (
     aria-label="Cargando contenido"
     className="surface-card rounded-xl border border-slate-800/80 bg-slate-900/85 p-5 space-y-3"
   >
-    <Skeleton className="h-4 w-48" />
-    <Skeleton className="h-3 w-72" />
+    <Skeleton className="h-4 w-48 max-w-full" />
+    <Skeleton className="h-3 w-72 max-w-full" />
     <div className="pt-2 space-y-2.5">
       {Array.from({ length: rows }).map((_, i) => (
         <Skeleton key={i} className="h-11 w-full rounded-xl" />

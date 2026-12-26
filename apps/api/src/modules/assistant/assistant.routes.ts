@@ -330,13 +330,15 @@ assistantRoutes.get('/context', async (c) => {
            FROM deal_offer_sales dos
            JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
            WHERE dos.tenant_id = ? AND d.deleted_at IS NULL AND d.status = 'won'
-             AND dos.fulfillment_status = 'delivered'
+             AND dos.fulfillment_status = 'delivered'${
+               repRestricted ? ' AND d.owner_id = ?' : ''
+             }
              AND dos.gross_revenue_cents > COALESCE(
                (SELECT SUM(dp.amount_cents) FROM deal_payments dp
                 WHERE dp.deal_id = dos.deal_id AND dp.tenant_id = dos.tenant_id), 0
              )`
         )
-          .bind(tenantId)
+          .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
           .first<{ cnt: number }>()
       : Promise.resolve({ cnt: 0 }),
     c.env.DB.prepare(
@@ -363,12 +365,18 @@ assistantRoutes.get('/context', async (c) => {
              JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
              WHERE dos.tenant_id = ? AND d.deleted_at IS NULL AND d.status = 'won'
                AND dos.fulfillment_status = 'delivered'
-               AND d.primary_contact_id IS NOT NULL
+               AND d.primary_contact_id IS NOT NULL${
+                 repRestricted ? ' AND d.owner_id = ?' : ''
+               }
              GROUP BY d.primary_contact_id
              HAVING (julianday('now') - julianday(MAX(COALESCE(dos.delivered_at, dos.sold_at)))) >= ?
            )`
         )
-          .bind(tenantId, repurchaseDays)
+          .bind(
+            ...(repRestricted
+              ? [tenantId, user.userId, repurchaseDays]
+              : [tenantId, repurchaseDays])
+          )
           .first<{ cnt: number }>()
       : Promise.resolve({ cnt: 0 }),
   ]);
@@ -990,11 +998,13 @@ assistantRoutes.post('/ask', async (c) => {
        JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
        LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
        WHERE dos.tenant_id = ? AND d.deleted_at IS NULL AND d.status = 'won'
-         AND dos.fulfillment_status IN ('pending', 'shipped')
+         AND dos.fulfillment_status IN ('pending', 'shipped')${
+           repRestricted ? ' AND d.owner_id = ?' : ''
+         }
        ORDER BY CASE dos.fulfillment_status WHEN 'pending' THEN 0 ELSE 1 END, dos.sold_at DESC
        LIMIT 8`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
       .all<{
         id: string;
         deal_id: string;
@@ -1054,11 +1064,13 @@ assistantRoutes.post('/ask', async (c) => {
        JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
        LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
        WHERE dos.tenant_id = ? AND d.deleted_at IS NULL AND d.status = 'won'
-         AND dos.fulfillment_status = 'delivered'
+         AND dos.fulfillment_status = 'delivered'${
+           repRestricted ? ' AND d.owner_id = ?' : ''
+         }
        ORDER BY dos.sold_at DESC
        LIMIT 50`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
       .all<{
         id: string;
         deal_id: string;
@@ -1248,7 +1260,7 @@ assistantRoutes.post('/ask', async (c) => {
             ? `${Math.floor(cv.wait_min / 60)}h espera`
             : `${Math.max(1, cv.wait_min)} min`,
         badge_tone: cv.wait_min >= 30 ? 'rose' : 'amber',
-        route: `/inbox?conversation=${cv.id}`,
+        route: `/inbox?conv=${cv.id}`,
       })),
       actions: [{ label: 'Abrir Bandeja', route: '/inbox' }],
       follow_up_prompts: buildQuickPrompts(canSeeFinancials).slice(0, 3),

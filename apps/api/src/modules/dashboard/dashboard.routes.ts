@@ -11,6 +11,8 @@ dashboardRoutes.use('*', requireAuth, requireTenantContext);
 
 dashboardRoutes.get('/summary', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const now = new Date();
   const todayPrefix = now.toISOString().slice(0, 10);
   const monthPrefix = now.toISOString().slice(0, 7); // YYYY-MM
@@ -44,9 +46,11 @@ dashboardRoutes.get('/summary', async (c) => {
          COUNT(CASE WHEN d.status = 'lost' THEN 1 END) AS total_lost_count
        FROM deals d
        JOIN pipeline_stages ps ON ps.id = d.stage_id AND ps.tenant_id = d.tenant_id
-       WHERE d.tenant_id = ? AND d.deleted_at IS NULL`
+       WHERE d.tenant_id = ? AND d.deleted_at IS NULL${
+         repRestricted ? ' AND d.owner_id = ?' : ''
+       }`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
       .first<{
         open_deals_count: number;
         open_pipeline_cents: number;
@@ -60,9 +64,15 @@ dashboardRoutes.get('/summary', async (c) => {
          COALESCE(SUM(amount_cents), 0) AS won_month_cents
        FROM deals
        WHERE tenant_id = ? AND deleted_at IS NULL AND status = 'won'
-         AND substr(COALESCE(closed_at, updated_at), 1, 7) = ?`
+         AND substr(COALESCE(closed_at, updated_at), 1, 7) = ?${
+           repRestricted ? ' AND owner_id = ?' : ''
+         }`
     )
-      .bind(tenantId, monthPrefix)
+      .bind(
+        ...(repRestricted
+          ? [tenantId, monthPrefix, user.userId]
+          : [tenantId, monthPrefix])
+      )
       .first<{ won_month_count: number; won_month_cents: number }>(),
     c.env.DB.prepare(
       `SELECT
@@ -70,20 +80,34 @@ dashboardRoutes.get('/summary', async (c) => {
          COUNT(CASE WHEN completed_at IS NULL AND due_at IS NOT NULL AND substr(due_at, 1, 10) = ? THEN 1 END) AS today_tasks_count,
          COUNT(CASE WHEN completed_at IS NULL THEN 1 END) AS total_pending_tasks_count
        FROM activities
-       WHERE tenant_id = ? AND type = 'task'`
+       WHERE tenant_id = ? AND type = 'task'${
+         repRestricted ? ' AND assigned_to_user_id = ?' : ''
+       }`
     )
-      .bind(todayPrefix, todayPrefix, tenantId)
+      .bind(
+        ...(repRestricted
+          ? [todayPrefix, todayPrefix, tenantId, user.userId]
+          : [todayPrefix, todayPrefix, tenantId])
+      )
       .first<{
         overdue_tasks_count: number;
         today_tasks_count: number;
         total_pending_tasks_count: number;
       }>(),
     c.env.DB.prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM companies WHERE tenant_id = ? AND deleted_at IS NULL) AS companies_count,
-         (SELECT COUNT(*) FROM contacts WHERE tenant_id = ? AND deleted_at IS NULL) AS contacts_count`
+      repRestricted
+        ? `SELECT
+             (SELECT COUNT(*) FROM companies WHERE tenant_id = ? AND owner_id = ? AND deleted_at IS NULL) AS companies_count,
+             (SELECT COUNT(*) FROM contacts WHERE tenant_id = ? AND owner_id = ? AND deleted_at IS NULL) AS contacts_count`
+        : `SELECT
+             (SELECT COUNT(*) FROM companies WHERE tenant_id = ? AND deleted_at IS NULL) AS companies_count,
+             (SELECT COUNT(*) FROM contacts WHERE tenant_id = ? AND deleted_at IS NULL) AS contacts_count`
     )
-      .bind(tenantId, tenantId)
+      .bind(
+        ...(repRestricted
+          ? [tenantId, user.userId, tenantId, user.userId]
+          : [tenantId, tenantId])
+      )
       .first<{ companies_count: number; contacts_count: number }>(),
     c.env.DB.prepare(
       `SELECT ps.id AS stage_id,
@@ -96,12 +120,14 @@ dashboardRoutes.get('/summary', async (c) => {
               COALESCE(SUM(d.amount_cents), 0) AS amount_cents
        FROM pipeline_stages ps
        JOIN pipelines p ON p.id = ps.pipeline_id AND p.tenant_id = ps.tenant_id
-       LEFT JOIN deals d ON d.stage_id = ps.id AND d.tenant_id = ps.tenant_id AND d.deleted_at IS NULL
+       LEFT JOIN deals d ON d.stage_id = ps.id AND d.tenant_id = ps.tenant_id AND d.deleted_at IS NULL${
+         repRestricted ? ' AND d.owner_id = ?' : ''
+       }
        WHERE ps.tenant_id = ? AND p.is_default = 1
        GROUP BY ps.id, ps.name, ps.color, ps.position, ps.stage_type, ps.probability_pct
        ORDER BY ps.position ASC`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [user.userId, tenantId] : [tenantId]))
       .all(),
     c.env.DB.prepare(
       `SELECT a.id, a.title, a.due_at, a.priority, a.company_id, a.contact_id, a.deal_id,
@@ -113,11 +139,13 @@ dashboardRoutes.get('/summary', async (c) => {
        LEFT JOIN contacts ct ON ct.id = a.contact_id AND ct.tenant_id = a.tenant_id
        LEFT JOIN deals d ON d.id = a.deal_id AND d.tenant_id = a.tenant_id
        LEFT JOIN users u ON u.id = a.assigned_to_user_id
-       WHERE a.tenant_id = ? AND a.type = 'task' AND a.completed_at IS NULL
+       WHERE a.tenant_id = ? AND a.type = 'task' AND a.completed_at IS NULL${
+         repRestricted ? ' AND a.assigned_to_user_id = ?' : ''
+       }
        ORDER BY COALESCE(a.due_at, '9999-12-31') ASC
        LIMIT 6`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
       .all(),
     c.env.DB.prepare(
       `SELECT d.id, d.title, d.amount_cents, d.currency, d.status, d.expected_close_date, d.updated_at,
@@ -130,11 +158,13 @@ dashboardRoutes.get('/summary', async (c) => {
        LEFT JOIN companies cp ON cp.id = d.company_id AND cp.tenant_id = d.tenant_id
        LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
        LEFT JOIN users u ON u.id = d.owner_id
-       WHERE d.tenant_id = ? AND d.deleted_at IS NULL
+       WHERE d.tenant_id = ? AND d.deleted_at IS NULL${
+         repRestricted ? ' AND d.owner_id = ?' : ''
+       }
        ORDER BY d.updated_at DESC
        LIMIT 6`
     )
-      .bind(tenantId)
+      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
       .all(),
   ]);
 

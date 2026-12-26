@@ -325,7 +325,7 @@ async function loadLiveWhatsAppChannel(
 
   if (
     !row ||
-    row.provider !== 'META_CLOUD' ||
+    (row.provider !== 'WHATSAPP_CLOUD' && row.provider !== 'META_CLOUD') ||
     row.status !== 'connected' ||
     !row.external_id
   ) {
