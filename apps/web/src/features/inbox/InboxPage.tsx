@@ -17,6 +17,7 @@ import {
   Lock,
   Mail,
   MessageCircle,
+  MoreVertical,
   Paperclip,
   Plus,
   RotateCcw,
@@ -164,13 +165,16 @@ export const InboxPage: React.FC = () => {
   const [selectedConvId, setSelectedConvId] = useState<string | null>(
     () => searchParams.get('conv') || searchParams.get('conversation') || null
   );
-  // Navegación responsiva (< lg: Lista | Chat | CRM; en lg: Chat + drawer CRM; en xl: 3 columnas)
+  // Navegación responsiva (< lg: Lista | Chat full-screen | CRM full-screen; en lg: 2 cols + toggle CRM; en xl: 3 cols)
   const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'crm'>(() =>
     searchParams.get('conv') || searchParams.get('conversation')
       ? 'chat'
       : 'list'
   );
   const [showLgCrm, setShowLgCrm] = useState(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Composer state
   const [composerMode, setComposerMode] = useState<'outbound' | 'internal_note'>(
@@ -471,8 +475,12 @@ export const InboxPage: React.FC = () => {
     onSuccess: (res) => {
       setSendError(null);
       setDraftBody('');
+      if (composerInputRef.current) {
+        composerInputRef.current.style.height = 'auto';
+      }
       setPendingAttachment(null);
       setShowQuickReplies(false);
+      setMobileActionsOpen(false);
       invalidateInbox();
       if (res.message.delivery_status === 'failed' && res.message.error_message) {
         toast({
@@ -768,31 +776,37 @@ export const InboxPage: React.FC = () => {
   const handleSelectConversation = (id: string) => {
     setSelectedConvId(id);
     setMobilePane('chat');
+    setMobileActionsOpen(false);
+    setMobileHeaderMenuOpen(false);
+    setShowQuickReplies(false);
     setSearchParams({ conv: id });
   };
 
   return (
-    <div className="h-[calc(100dvh-10.25rem)] lg:h-[calc(100dvh-5.75rem)] flex flex-col gap-2.5 sm:gap-3">
-      {/* Cabecera compacta */}
-      <div className="flex items-center justify-between gap-2.5 flex-wrap shrink-0">
+    <div className="h-[calc(100dvh-9.5rem)] lg:h-[calc(100dvh-5.75rem)] flex flex-col gap-2.5 lg:gap-3">
+      {/* Cabecera compacta (en móvil solo visible en Lista; al abrir chat es pantalla completa tipo app nativa) */}
+      <div className="flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
-          <h1 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2 flex-wrap">
-            Bandeja de Entrada Omnicanal
+          <h1 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
+            <span className="truncate">
+              <span className="sm:hidden">Bandeja</span>
+              <span className="hidden sm:inline">Bandeja de Entrada Omnicanal</span>
+            </span>
             {(listData?.unread_total ?? 0) > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30 shrink-0">
                 {listData?.unread_total} sin leer
               </span>
             )}
           </h1>
-          <p className="hidden sm:block text-xs text-slate-400">
+          <p className="hidden lg:block text-xs text-slate-400">
             Responde a leads B2C (WhatsApp/Instagram/Webchat) y B2B (Correo/WhatsApp) sin salir del CRM.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 shrink-0">
           <Link
             to="/settings/channels"
-            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${
+            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${
               whatsappLiveConnected
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300'
@@ -809,41 +823,16 @@ export const InboxPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setNewConvOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-sm"
           >
             <Plus className="h-4 w-4" />
-            <span className="hidden xs:inline sm:inline">Nueva conversación</span>
+            <span className="hidden sm:inline">Nueva conversación</span>
             <span className="sm:hidden">Nuevo</span>
           </button>
         </div>
       </div>
 
-      {/* Selector móvil de vista (< lg): Lista | Chat | Info CRM */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800 lg:hidden shrink-0">
-        {(
-          [
-            { id: 'list', label: 'Chats' },
-            { id: 'chat', label: 'Conversación' },
-            { id: 'crm', label: 'Info CRM' },
-          ] as const
-        ).map((pane) => (
-          <button
-            key={pane.id}
-            type="button"
-            disabled={pane.id !== 'list' && !selectedConvId}
-            onClick={() => setMobilePane(pane.id)}
-            className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 ${
-              mobilePane === pane.id
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            {pane.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Layout responsivo: 1 panel móvil (< lg) · 2 cols en lg · 3 cols en xl */}
+      {/* Layout responsivo: Lista o Pantalla Completa Nativa en móvil (< lg) · 2 cols en lg · 3 cols en xl */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
         {/* COLUMNA 1: Lista de conversaciones */}
         <div
@@ -995,11 +984,13 @@ export const InboxPage: React.FC = () => {
           </div>
         </div>
 
-        {/* COLUMNA 2: Hilo de conversación + Compositor */}
+        {/* COLUMNA 2: Hilo de conversación + Compositor (en móvil < lg ocupa pantalla completa nativa 100dvh) */}
         <div
           className={`${
-            mobilePane === 'chat' ? 'flex' : 'hidden'
-          } ${showLgCrm ? 'lg:hidden' : 'lg:flex'} xl:flex lg:col-span-8 xl:col-span-6 flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-hidden`}
+            mobilePane === 'chat'
+              ? 'fixed inset-0 z-40 flex bg-slate-950 rounded-none border-0'
+              : 'hidden'
+          } ${showLgCrm ? 'lg:hidden' : 'lg:flex'} xl:flex lg:static lg:z-auto lg:col-span-8 xl:col-span-6 flex-col min-h-0 lg:rounded-2xl lg:border lg:border-slate-800 lg:bg-slate-900/70 overflow-hidden`}
         >
           {!selectedConvId ? (
             <div className="flex-1 flex flex-col items-center justify-center text-slate-500 p-6 text-center">
@@ -1012,51 +1003,227 @@ export const InboxPage: React.FC = () => {
               </p>
             </div>
           ) : detailLoading || !detail || !activeConv ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
-              Cargando hilo de mensajes...
+            <div className="flex-1 flex flex-col">
+              <div className="lg:hidden h-14 px-2.5 border-b border-slate-800 flex items-center gap-2 bg-slate-900/95 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobilePane('list')}
+                  aria-label="Volver a chats"
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-full text-slate-200 hover:bg-slate-800"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+                <span className="text-sm font-semibold text-slate-200">
+                  Cargando conversación...
+                </span>
+              </div>
+              <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+                Cargando hilo de mensajes...
+              </div>
             </div>
           ) : (
             <>
-              {/* Header hilo */}
-              <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap bg-slate-950/50">
+              {/* Header hilo: 1 sola fila compacta tipo app móvil (56px) + controles completos en escritorio */}
+              <div className="relative h-14 lg:h-auto px-2 sm:px-4 lg:py-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/95 lg:bg-slate-950/50 shrink-0">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
                     type="button"
-                    onClick={() => setMobilePane('list')}
+                    onClick={() => {
+                      setMobileActionsOpen(false);
+                      setMobileHeaderMenuOpen(false);
+                      setMobilePane('list');
+                    }}
                     aria-label="Volver a lista de chats"
-                    className="lg:hidden p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 shrink-0"
+                    className="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-full text-slate-200 hover:bg-slate-800 active:scale-95 transition-transform shrink-0"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <ArrowLeft className="h-4 w-4" />
                   </button>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <h2 className="text-sm font-semibold text-slate-100 truncate">
-                        {detail.crm_context.contact.first_name}{' '}
-                        {detail.crm_context.contact.last_name}
-                      </h2>
+
+                  {/* Avatar + Nombre (en móvil tocar abre Info CRM como en WhatsApp) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.innerWidth < 1024) {
+                        setMobileHeaderMenuOpen(false);
+                        setMobileActionsOpen(false);
+                        setMobilePane('crm');
+                      }
+                    }}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left lg:cursor-default"
+                  >
+                    <div className="relative h-9 w-9 rounded-full bg-indigo-600/20 border border-indigo-500/35 text-indigo-300 text-xs font-bold flex items-center justify-center shrink-0 lg:hidden">
+                      {getInitials(
+                        `${detail.crm_context.contact.first_name} ${detail.crm_context.contact.last_name}`
+                      )}
                       {activeChannelMeta && (
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${activeChannelMeta.badge}`}
+                          className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center"
+                          title={activeChannelMeta.label}
                         >
-                          <activeChannelMeta.icon className="h-3 w-3" />
-                          {activeChannelMeta.label}
+                          <activeChannelMeta.icon className="h-2.5 w-2.5 text-emerald-400" />
                         </span>
                       )}
-                      <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400 border border-slate-700">
-                        {detail.channel_status.status === 'connected'
-                          ? 'En vivo'
-                          : 'Modo Sandbox'}
-                      </span>
                     </div>
-                    {activeConv.subject && (
-                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                        Asunto: {activeConv.subject}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <h2 className="text-sm font-semibold text-slate-100 truncate">
+                          {detail.crm_context.contact.first_name}{' '}
+                          {detail.crm_context.contact.last_name}
+                        </h2>
+                        {activeChannelMeta && (
+                          <span
+                            className={`hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${activeChannelMeta.badge}`}
+                          >
+                            <activeChannelMeta.icon className="h-3 w-3" />
+                            {activeChannelMeta.label}
+                          </span>
+                        )}
+                        <span className="hidden lg:inline-flex px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
+                          {detail.channel_status.status === 'connected'
+                            ? 'En vivo'
+                            : 'Modo Sandbox'}
+                        </span>
+                      </div>
+
+                      {/* Subtítulo compacto móvil (canal + estado/ventana 24h) */}
+                      <p className="lg:hidden text-[11px] text-slate-400 truncate leading-tight mt-0.5">
+                        {activeChannelMeta?.label}
+                        {activeConv.status === 'resolved'
+                          ? ' · Resuelta'
+                          : activeConv.channel === 'WHATSAPP' &&
+                              detail.whatsapp_window?.is_open
+                            ? ` · 24h (${formatWindowRemaining(detail.whatsapp_window.remaining_minutes)})`
+                            : activeConv.channel === 'WHATSAPP' &&
+                                detail.whatsapp_window?.requires_template
+                              ? ' · Requiere plantilla Meta'
+                              : detail.channel_status.status === 'connected'
+                                ? ' · En vivo'
+                                : ' · Sandbox'}
                       </p>
-                    )}
-                  </div>
+
+                      {activeConv.subject && (
+                        <p className="hidden lg:block text-[11px] text-slate-400 truncate mt-0.5">
+                          Asunto: {activeConv.subject}
+                        </p>
+                      )}
+                    </div>
+                  </button>
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap w-full sm:w-auto">
+                {/* Acciones rápidas móviles (iconos limpios 36×36px estilo app nativa) */}
+                <div className="flex lg:hidden items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchConvMutation.mutate({
+                        status:
+                          activeConv.status === 'resolved' ? 'open' : 'resolved',
+                      })
+                    }
+                    aria-label={
+                      activeConv.status === 'resolved'
+                        ? 'Reabrir conversación'
+                        : 'Resolver conversación'
+                    }
+                    title={
+                      activeConv.status === 'resolved'
+                        ? 'Reabrir conversación'
+                        : 'Resolver conversación'
+                    }
+                    className={`h-9 w-9 inline-flex items-center justify-center rounded-full transition-colors ${
+                      activeConv.status === 'resolved'
+                        ? 'text-slate-300 hover:bg-slate-800'
+                        : 'text-emerald-400 hover:bg-emerald-500/15'
+                    }`}
+                  >
+                    {activeConv.status === 'resolved' ? (
+                      <RotateCcw className="h-4 w-4" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileHeaderMenuOpen(false);
+                      setMobileActionsOpen(false);
+                      setMobilePane('crm');
+                    }}
+                    aria-label="Ver ficha CRM del contacto"
+                    title="Ver ficha CRM del contacto"
+                    className="h-9 w-9 inline-flex items-center justify-center rounded-full text-sky-400 hover:bg-sky-500/15"
+                  >
+                    <UserRound className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMobileHeaderMenuOpen((prev) => !prev)
+                    }
+                    aria-label="Más opciones del chat"
+                    aria-expanded={mobileHeaderMenuOpen}
+                    className="h-9 w-9 inline-flex items-center justify-center rounded-full text-slate-300 hover:bg-slate-800"
+                  >
+                    <MoreVertical className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Menú desplegable móvil (⋮) para asignar asesor / estado sin ocupar espacio permanente */}
+                {mobileHeaderMenuOpen && (
+                  <div className="lg:hidden absolute top-full right-2.5 mt-1.5 w-64 rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-3 space-y-2.5 z-30">
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                        Asesor asignado
+                      </label>
+                      <select
+                        value={activeConv.assigned_to_user_id ?? ''}
+                        onChange={(e) => {
+                          patchConvMutation.mutate({
+                            assigned_to_user_id: e.target.value || null,
+                          });
+                          setMobileHeaderMenuOpen(false);
+                        }}
+                        className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                      >
+                        <option value="">Sin asignar</option>
+                        {(teamData?.members ?? []).map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        patchConvMutation.mutate({
+                          status:
+                            activeConv.status === 'resolved' ? 'open' : 'resolved',
+                        });
+                        setMobileHeaderMenuOpen(false);
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200"
+                    >
+                      {activeConv.status === 'resolved' ? (
+                        <>
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reabrir conversación
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                          Marcar como resuelta
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {/* Controles de escritorio (lg+) */}
+                <div className="hidden lg:flex items-center gap-2 shrink-0">
                   <select
                     value={activeConv.assigned_to_user_id ?? ''}
                     onChange={(e) =>
@@ -1064,7 +1231,7 @@ export const InboxPage: React.FC = () => {
                         assigned_to_user_id: e.target.value || null,
                       })
                     }
-                    className="min-w-0 flex-1 sm:flex-none max-w-[160px] px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                    className="min-w-0 max-w-[160px] px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
                     title="Asignar asesor"
                   >
                     <option value="">Sin asignar</option>
@@ -1113,8 +1280,14 @@ export const InboxPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Mensajes */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-950/35">
+              {/* Mensajes (ocupa ~80% de la pantalla en celular) */}
+              <div
+                onClick={() => {
+                  if (mobileActionsOpen) setMobileActionsOpen(false);
+                  if (mobileHeaderMenuOpen) setMobileHeaderMenuOpen(false);
+                }}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 sm:p-4 space-y-2.5 sm:space-y-3 bg-slate-950/35"
+              >
                 {detail.has_more_messages && (
                   <div className="text-center pb-2">
                     <button
@@ -1272,13 +1445,22 @@ export const InboxPage: React.FC = () => {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Compositor de respuesta */}
-              <div className="p-3 border-t border-slate-800 bg-slate-900/90 relative">
+              {/* Compositor de respuesta: 1 sola fila compacta tipo app nativa en móvil + barra completa en escritorio */}
+              <div className="px-2.5 py-2 pb-safe lg:p-3 border-t border-slate-800 bg-slate-900/95 relative shrink-0">
                 {showQuickReplies && (
-                  <div className="absolute bottom-full left-3 right-3 mb-2 rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2 max-h-56 overflow-y-auto z-20">
-                    <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Respuestas rápidas (clic para insertar)
-                    </p>
+                  <div className="absolute bottom-full left-2.5 right-2.5 lg:left-3 lg:right-3 mb-2 rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2 max-h-56 overflow-y-auto z-30">
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Respuestas rápidas (toca para insertar)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickReplies(false)}
+                        className="p-0.5 text-slate-400 hover:text-slate-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                     {quickReplies.length === 0 ? (
                       <p className="px-2 py-3 text-xs text-slate-500">
                         Sin plantillas creadas aún. Configúralas en Configuración → Canales.
@@ -1295,7 +1477,7 @@ export const InboxPage: React.FC = () => {
                             <span className="text-xs font-semibold text-indigo-300">
                               /{qr.shortcut}
                             </span>
-                            <span className="text-[11px] text-slate-400">
+                            <span className="text-[11px] text-slate-400 truncate">
                               {qr.title}
                             </span>
                           </div>
@@ -1308,7 +1490,100 @@ export const InboxPage: React.FC = () => {
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                {/* Bandeja flotante '+' en móvil (Adjuntar, Plantilla Meta, Respuestas rápidas, Nota interna) */}
+                {mobileActionsOpen && (
+                  <div className="lg:hidden absolute bottom-full left-2.5 right-2.5 mb-2 rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2.5 z-30">
+                    <div className="grid grid-cols-2 gap-2">
+                      <label
+                        className={`flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-100 ${
+                          uploadingAttachment
+                            ? 'opacity-60 pointer-events-none'
+                            : 'cursor-pointer'
+                        }`}
+                      >
+                        <span className="h-7 w-7 rounded-lg bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                          <Paperclip className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="truncate">
+                          {uploadingAttachment ? 'Subiendo...' : 'Adjuntar'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,video/mp4,video/3gpp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,audio/*"
+                          disabled={uploadingAttachment}
+                          onChange={(e) => {
+                            setMobileActionsOpen(false);
+                            handleUploadInboxAttachment(e);
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileActionsOpen(false);
+                          setShowQuickReplies((prev) => !prev);
+                        }}
+                        className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-100 text-left"
+                      >
+                        <span className="h-7 w-7 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                          <Zap className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="truncate">Resp. rápidas</span>
+                      </button>
+
+                      {activeConv.channel === 'WHATSAPP' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            openTemplateModal();
+                          }}
+                          className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/90 hover:bg-slate-800 border border-emerald-500/30 text-xs font-medium text-emerald-300 text-left"
+                        >
+                          <span className="h-7 w-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                            <FileText className="h-3.5 w-3.5" />
+                          </span>
+                          <span className="truncate">Plantilla Meta</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setComposerMode((prev) =>
+                            prev === 'internal_note' ? 'outbound' : 'internal_note'
+                          );
+                          setMobileActionsOpen(false);
+                        }}
+                        className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-medium text-left ${
+                          composerMode === 'internal_note'
+                            ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                            : 'bg-slate-950/90 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        <span
+                          className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 ${
+                            composerMode === 'internal_note'
+                              ? 'bg-indigo-500/20 text-indigo-300'
+                              : 'bg-amber-500/15 text-amber-400'
+                          }`}
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="truncate">
+                          {composerMode === 'internal_note'
+                            ? 'Modo Responder'
+                            : 'Nota interna'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Barra de herramientas completa en escritorio (lg+) */}
+                <div className="hidden lg:flex items-center justify-between gap-2 mb-2 flex-wrap">
                   <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
                     <button
                       type="button"
@@ -1386,12 +1661,33 @@ export const InboxPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Indicador oficial de Ventana de 24 horas de Meta WhatsApp */}
+                {/* Aviso compacto móvil solo cuando está en modo Nota Interna */}
+                {composerMode === 'internal_note' && (
+                  <div className="lg:hidden mb-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 flex items-center justify-between gap-2 text-[11px] text-amber-200">
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      <Lock className="h-3 w-3" />
+                      Nota interna (solo equipo)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setComposerMode('outbound')}
+                      className="text-[10px] font-semibold underline text-amber-100"
+                    >
+                      Responder al lead
+                    </button>
+                  </div>
+                )}
+
+                {/* Indicador oficial de Ventana de 24 horas de Meta WhatsApp (en móvil solo muestra banner si está CERRADA) */}
                 {activeConv.channel === 'WHATSAPP' &&
                   detail.whatsapp_window &&
                   composerMode === 'outbound' && (
                     <div
-                      className={`mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 flex-wrap ${
+                      className={`${
+                        detail.whatsapp_window.requires_template
+                          ? 'flex'
+                          : 'hidden lg:flex'
+                      } mb-2 px-3 py-1.5 lg:py-2 rounded-xl border text-[11px] items-center justify-between gap-2 flex-wrap ${
                         detail.whatsapp_window.requires_template
                           ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                           : detail.whatsapp_window.is_open
@@ -1402,7 +1698,7 @@ export const InboxPage: React.FC = () => {
                       <span className="inline-flex items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 shrink-0" />
                         {detail.whatsapp_window.requires_template
-                          ? 'Ventana de 24 h de Meta cerrada. Envía una plantilla aprobada para reactivar este chat.'
+                          ? 'Ventana 24 h cerrada · envía una plantilla Meta.'
                           : detail.whatsapp_window.is_open
                             ? `Ventana de 24 h abierta · quedan ${formatWindowRemaining(
                                 detail.whatsapp_window.remaining_minutes
@@ -1415,7 +1711,7 @@ export const InboxPage: React.FC = () => {
                           onClick={openTemplateModal}
                           className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold border border-amber-400/40 shrink-0"
                         >
-                          Elegir plantilla Meta
+                          Plantilla Meta
                         </button>
                       )}
                     </div>
@@ -1424,14 +1720,14 @@ export const InboxPage: React.FC = () => {
                 {sendError && (
                   <p
                     role="alert"
-                    className="mb-2 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5"
+                    className="mb-1.5 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5"
                   >
                     {sendError}
                   </p>
                 )}
 
                 {pendingAttachment && (
-                  <div className="mb-2 px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-between gap-2 text-[11px] text-sky-200">
+                  <div className="mb-1.5 px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-between gap-2 text-[11px] text-sky-200">
                     <span className="inline-flex items-center gap-1.5 min-w-0">
                       <Paperclip className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                       <span className="truncate font-medium">
@@ -1458,7 +1754,7 @@ export const InboxPage: React.FC = () => {
                       value={draftSubject}
                       onChange={(e) => setDraftSubject(e.target.value)}
                       placeholder="Asunto del correo..."
-                      className="w-full mb-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500"
+                      className="w-full mb-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500"
                     />
                   )}
 
@@ -1475,18 +1771,41 @@ export const InboxPage: React.FC = () => {
                     }
                     sendMutation.mutate();
                   }}
-                  className="flex items-end gap-2"
+                  className="flex items-end gap-1.5 lg:gap-2"
                 >
+                  {/* Botón '+' nativo móvil para adjuntar / plantillas / respuestas rápidas / nota */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickReplies(false);
+                      setMobileActionsOpen((prev) => !prev);
+                    }}
+                    aria-label="Más acciones de mensaje"
+                    aria-expanded={mobileActionsOpen}
+                    className={`lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-full border shrink-0 transition-all active:scale-95 ${
+                      mobileActionsOpen
+                        ? 'bg-indigo-600 border-indigo-500 text-white rotate-45'
+                        : 'bg-slate-950 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+
                   <textarea
-                    rows={2}
+                    ref={composerInputRef}
+                    rows={1}
                     disabled={
                       composerMode === 'outbound' &&
                       Boolean(detail.whatsapp_window?.requires_template)
                     }
                     value={draftBody}
                     onChange={(e) => {
-                      setDraftBody(e.target.value);
+                      const val = e.target.value;
+                      setDraftBody(val);
                       if (sendError) setSendError(null);
+                      if (val === '/') setShowQuickReplies(true);
+                      e.target.style.height = 'auto';
+                      e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
@@ -1504,14 +1823,14 @@ export const InboxPage: React.FC = () => {
                     }}
                     placeholder={
                       composerMode === 'internal_note'
-                        ? 'Escribe una nota interna solo visible para tu equipo...'
+                        ? 'Nota interna para tu equipo...'
                         : detail.whatsapp_window?.requires_template
-                          ? 'Ventana de 24 h cerrada · usa "Plantilla Meta" para reactivar la conversación.'
+                          ? 'Usa Plantilla Meta...'
                           : pendingAttachment
-                            ? 'Agrega un comentario opcional para el archivo adjunto... (Enter para enviar)'
-                            : `Escribe tu respuesta por ${activeChannelMeta?.label}... (Enter para enviar)`
+                            ? 'Comentario opcional...'
+                            : 'Escribe un mensaje...'
                     }
-                    className={`flex-1 px-3 py-2 rounded-xl border text-xs resize-none focus:outline-none disabled:opacity-60 ${
+                    className={`min-w-0 flex-1 min-h-[40px] max-h-28 px-3.5 py-2 rounded-2xl lg:rounded-xl border text-sm lg:text-xs leading-snug resize-none focus:outline-none disabled:opacity-60 ${
                       composerMode === 'internal_note'
                         ? 'bg-amber-500/5 border-amber-500/30 text-amber-100 placeholder:text-amber-200/40 focus:border-amber-400'
                         : 'bg-slate-950 border-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-indigo-500'
@@ -1519,20 +1838,21 @@ export const InboxPage: React.FC = () => {
                   />
                   <button
                     type="submit"
+                    aria-label="Enviar mensaje"
                     disabled={
                       sendMutation.isPending ||
                       (!draftBody.trim() && !pendingAttachment) ||
                       (composerMode === 'outbound' &&
                         Boolean(detail.whatsapp_window?.requires_template))
                     }
-                    className={`px-4 py-2.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                    className={`h-10 w-10 lg:h-auto lg:w-auto lg:px-4 lg:py-2.5 rounded-full lg:rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45 active:scale-95 transition-all ${
                       composerMode === 'internal_note'
                         ? 'bg-amber-600 hover:bg-amber-500'
                         : 'bg-indigo-600 hover:bg-indigo-500'
                     }`}
                   >
-                    <Send className="h-3.5 w-3.5" />
-                    Enviar
+                    <Send className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                    <span className="hidden lg:inline">Enviar</span>
                   </button>
                 </form>
               </div>
@@ -1540,12 +1860,30 @@ export const InboxPage: React.FC = () => {
           )}
         </div>
 
-        {/* COLUMNA 3: Panel lateral Contexto CRM en vivo */}
+        {/* COLUMNA 3: Panel lateral Contexto CRM en vivo (pantalla completa con barra atrás en móvil < lg) */}
         <div
           className={`${
-            mobilePane === 'crm' ? 'flex' : 'hidden'
-          } ${showLgCrm ? 'lg:flex lg:col-span-8' : 'lg:hidden'} xl:flex xl:col-span-3 flex-col min-h-0 rounded-2xl border border-slate-800 bg-slate-900/70 overflow-y-auto p-4 space-y-4`}
+            mobilePane === 'crm'
+              ? 'fixed inset-0 z-40 flex bg-slate-950 rounded-none border-0'
+              : 'hidden'
+          } ${showLgCrm ? 'lg:flex lg:col-span-8' : 'lg:hidden'} xl:flex lg:static lg:z-auto xl:col-span-3 flex-col min-h-0 lg:rounded-2xl lg:border lg:border-slate-800 lg:bg-slate-900/70 overflow-hidden`}
         >
+          {/* Barra superior móvil (< lg) para volver directo al chat */}
+          <div className="lg:hidden h-14 px-2.5 border-b border-slate-800 bg-slate-900/95 flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobilePane('chat')}
+              aria-label="Volver a la conversación"
+              className="h-9 w-9 inline-flex items-center justify-center rounded-full text-slate-200 hover:bg-slate-800 shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <span className="text-sm font-semibold text-slate-100 truncate">
+              Información del Contacto
+            </span>
+          </div>
+
+          <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-safe space-y-4">
           {showLgCrm && (
             <div className="hidden lg:flex xl:hidden items-center justify-between pb-2 border-b border-slate-800">
               <span className="text-xs font-semibold text-slate-200">
@@ -1704,6 +2042,8 @@ export const InboxPage: React.FC = () => {
                     setDraftBody((prev) =>
                       prev.trim() ? `${prev.trim()}\n${text}` : text
                     );
+                    setMobilePane('chat');
+                    setShowLgCrm(false);
                     toast({
                       title: 'Texto insertado en el compositor',
                       variant: 'info',
@@ -1829,6 +2169,7 @@ export const InboxPage: React.FC = () => {
               </div>
             </>
           )}
+          </div>
         </div>
       </div>
 
