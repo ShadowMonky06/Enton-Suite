@@ -27,6 +27,7 @@ export type ApiLogDomain =
   | 'WORKFLOWS'
   | 'COMMISSIONS'
   | 'BROADCASTS'
+  | 'CONFIRMATIONS'
   | 'HTTP';
 
 export type ApiLogLevel = 'info' | 'warn' | 'error';

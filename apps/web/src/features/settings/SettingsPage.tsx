@@ -28,6 +28,7 @@ import { ChangePasswordForm } from '../../components/security/ChangePasswordForm
 import { MetaGrowthConfigPanel } from '../growth/MetaGrowthConfigPanel';
 import { WorkflowsPanel } from '../workflows/WorkflowsPanel';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
+import { SlaBusinessHoursCard } from './SlaBusinessHoursCard';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import { getTenantEnabledModules } from '../../lib/modules';
@@ -130,7 +131,9 @@ export const SettingsPage: React.FC = () => {
   const { data: automationData } = useQuery({
     queryKey: ['settings-automation'],
     queryFn: apiClient.getSettingsAutomation,
-    enabled: canManage && (tab === 'webhooks' || tab === 'team' || tab === 'pipeline'),
+    enabled:
+      canManage &&
+      (tab === 'channels' || tab === 'webhooks' || tab === 'team' || tab === 'pipeline'),
   });
   const { data: customFieldsData } = useQuery({
     queryKey: ['custom-fields-admin'],
@@ -1318,6 +1321,14 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
             </section>
+          )}
+
+          {canManage && automationData && (
+            <SlaBusinessHoursCard
+              automation={automationData.automation}
+              timezone={automationData.timezone}
+              businessStatus={automationData.business_hours_status}
+            />
           )}
         </div>
       )}

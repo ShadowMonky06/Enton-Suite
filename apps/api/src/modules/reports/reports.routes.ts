@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
 import {
+  computeConversationSlaState,
+  loadTenantSlaConfig,
+} from '../../lib/sla-business-hours';
+import {
   requireAuth,
   requireModule,
   requireTenantContext,
@@ -1305,5 +1309,213 @@ reportsRoutes.get('/commercial', async (c) => {
     attribution,
     lost_reasons: lostReasons,
     funnel_stages: funnelRes.results,
+  });
+});
+
+/**
+ * 4. REPORTE DE SLA DE ATENCIÓN Y TIEMPO DE PRIMERA RESPUESTA (FRT) POR ASESOR
+ */
+reportsRoutes.get('/sla', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const rangeParam = c.req.query('range')?.trim() || '30d';
+  const days =
+    rangeParam === '7d' ? 7 : rangeParam === '90d' ? 90 : 30;
+  const fromDate = isoDateDaysAgo(days - 1);
+  const toDate = new Date().toISOString().slice(0, 10);
+
+  const [slaBundle, usersRes, openConvsRes, convMetricsRes, reassignedRow] =
+    await Promise.all([
+      loadTenantSlaConfig(c.env.DB, tenantId),
+      c.env.DB.prepare(
+        `SELECT id, name, role_label
+         FROM users
+         WHERE tenant_id = ? AND active = 1 AND role IN ('CLIENT_OWNER', 'CLIENT_MEMBER')
+         ORDER BY name ASC`
+      )
+        .bind(tenantId)
+        .all<{ id: string; name: string; role_label: string }>(),
+      c.env.DB.prepare(
+        `SELECT id, assigned_to_user_id, status, waiting_since
+         FROM conversations
+         WHERE tenant_id = ? AND status != 'resolved' AND waiting_since IS NOT NULL
+         ${repRestricted ? 'AND assigned_to_user_id = ?' : ''}`
+      )
+        .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
+        .all<{
+          id: string;
+          assigned_to_user_id: string | null;
+          status: string;
+          waiting_since: string | null;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT id, assigned_to_user_id, first_response_seconds
+         FROM conversations
+         WHERE tenant_id = ?
+           AND first_response_seconds IS NOT NULL
+           AND substr(COALESCE(first_human_response_at, updated_at), 1, 10) >= ?
+           AND substr(COALESCE(first_human_response_at, updated_at), 1, 10) <= ?
+           ${repRestricted ? 'AND assigned_to_user_id = ?' : ''}`
+      )
+        .bind(
+          ...(repRestricted
+            ? [tenantId, fromDate, toDate, user.userId]
+            : [tenantId, fromDate, toDate])
+        )
+        .all<{
+          id: string;
+          assigned_to_user_id: string | null;
+          first_response_seconds: number;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM messages
+         WHERE tenant_id = ?
+           AND direction = 'internal_note'
+           AND metadata_json LIKE '%"sla_auto_reassign":true%'
+           AND substr(created_at, 1, 10) >= ?`
+      )
+        .bind(tenantId, fromDate)
+        .first<{ cnt: number }>(),
+    ]);
+
+  // También respaldarse con cálculo desde `messages` para chats históricos previos a Fase 24
+  const historicalSla = await computeFirstResponseSla(
+    c.env.DB,
+    tenantId,
+    fromDate,
+    toDate,
+    repRestricted ? user.userId : undefined
+  );
+
+  const nowMs = Date.now();
+  const breachThresholdMin = slaBundle.config.sla_breach_minutes;
+  let waitingOk = 0;
+  let waitingWarning = 0;
+  let waitingBreach = 0;
+  const repWaiting = new Map<string, { waiting: number; breached: number }>();
+
+  for (const cv of openConvsRes.results) {
+    const state = computeConversationSlaState(
+      cv.waiting_since,
+      cv.status,
+      slaBundle.config,
+      nowMs
+    );
+    if (state.sla_state === 'breach') waitingBreach++;
+    else if (state.sla_state === 'warning') waitingWarning++;
+    else if (state.sla_state === 'ok') waitingOk++;
+
+    if (cv.assigned_to_user_id) {
+      const cur = repWaiting.get(cv.assigned_to_user_id) ?? {
+        waiting: 0,
+        breached: 0,
+      };
+      cur.waiting++;
+      if (state.sla_state === 'breach') cur.breached++;
+      repWaiting.set(cv.assigned_to_user_id, cur);
+    }
+  }
+
+  // Combinar muestras exactas (`first_response_seconds`) con respaldo histórico
+  const sampleMinutes: number[] = [];
+  const repSamples = new Map<string, number[]>();
+
+  if (convMetricsRes.results.length > 0) {
+    for (const row of convMetricsRes.results) {
+      const mins = Math.max(
+        0,
+        Math.round((Number(row.first_response_seconds ?? 0) / 60) * 10) / 10
+      );
+      sampleMinutes.push(mins);
+      if (row.assigned_to_user_id) {
+        const arr = repSamples.get(row.assigned_to_user_id) ?? [];
+        arr.push(mins);
+        repSamples.set(row.assigned_to_user_id, arr);
+      }
+    }
+  } else {
+    for (const [uid, entry] of historicalSla.byRep.entries()) {
+      const arr = Array.from({ length: entry.count }, () => entry.avgMinutes);
+      repSamples.set(uid, arr);
+      sampleMinutes.push(...arr);
+    }
+  }
+
+  const sorted = [...sampleMinutes].sort((a, b) => a - b);
+  const avgFrt =
+    sorted.length > 0
+      ? Math.round(
+          (sorted.reduce((s, v) => s + v, 0) / sorted.length) * 10
+        ) / 10
+      : historicalSla.globalAvgMinutes;
+  const medianFrt =
+    sorted.length > 0
+      ? sorted[Math.floor(sorted.length / 2)]
+      : null;
+  const withinSlaCount = sorted.filter((m) => m <= breachThresholdMin).length;
+  const slaCompliancePct =
+    sorted.length > 0
+      ? Math.round((withinSlaCount / sorted.length) * 1000) / 10
+      : null;
+
+  const visibleUsers = repRestricted
+    ? usersRes.results.filter((u) => u.id === user.userId)
+    : usersRes.results;
+
+  const byRep = visibleUsers
+    .map((u) => {
+      const arr = repSamples.get(u.id) ?? [];
+      const fallback = historicalSla.byRep.get(u.id);
+      const count = arr.length || fallback?.count || 0;
+      const avg =
+        arr.length > 0
+          ? Math.round((arr.reduce((s, v) => s + v, 0) / arr.length) * 10) / 10
+          : (fallback?.avgMinutes ?? null);
+      const okCount = arr.filter((m) => m <= breachThresholdMin).length;
+      const compliance =
+        arr.length > 0
+          ? Math.round((okCount / arr.length) * 1000) / 10
+          : avg !== null
+            ? avg <= breachThresholdMin
+              ? 100
+              : 0
+            : null;
+      const liveWait = repWaiting.get(u.id) ?? { waiting: 0, breached: 0 };
+      return {
+        user_id: u.id,
+        name: u.name,
+        role_label: u.role_label,
+        measured_chats: count,
+        avg_frt_minutes: avg,
+        sla_compliance_pct: compliance,
+        currently_waiting: liveWait.waiting,
+        currently_breached: liveWait.breached,
+      };
+    })
+    .sort((a, b) => {
+      if (a.avg_frt_minutes === null && b.avg_frt_minutes === null) return 0;
+      if (a.avg_frt_minutes === null) return 1;
+      if (b.avg_frt_minutes === null) return -1;
+      return a.avg_frt_minutes - b.avg_frt_minutes;
+    });
+
+  return c.json({
+    period: { range: rangeParam, from: fromDate, to: toDate },
+    sla_config: slaBundle.config,
+    business_hours_status: slaBundle.business_status,
+    summary: {
+      avg_first_response_minutes: avgFrt,
+      median_first_response_minutes: medianFrt,
+      sla_compliance_pct: slaCompliancePct,
+      measured_conversations: sorted.length || historicalSla.measuredConversations,
+      auto_reassigned_count: Number(reassignedRow?.cnt ?? 0),
+      waiting_ok: waitingOk,
+      waiting_warning: waitingWarning,
+      waiting_breach: waitingBreach,
+      waiting_total: waitingOk + waitingWarning + waitingBreach,
+    },
+    by_rep: byRep,
   });
 });

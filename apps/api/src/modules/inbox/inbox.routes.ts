@@ -27,6 +27,12 @@ import {
   readMediaBytes,
 } from '../../lib/media-storage';
 import {
+  computeConversationSlaState,
+  loadTenantSlaConfig,
+  maybeSendOffHoursAutoReply,
+  runTenantSlaAutoReassign,
+} from '../../lib/sla-business-hours';
+import {
   computeWhatsAppWindow,
   fetchMetaWhatsAppTemplates,
   markMetaWhatsAppMessageRead,
@@ -261,7 +267,7 @@ inboxRoutes.get('/unread-count', async (c) => {
   });
 });
 
-// Lista de conversaciones paginada (LIMIT+1 sin COUNT(*) completo) con filtros
+// Lista de conversaciones paginada (LIMIT+1 sin COUNT(*) completo) con filtros + SLA en vivo
 inboxRoutes.get('/conversations', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
@@ -269,6 +275,7 @@ inboxRoutes.get('/conversations', async (c) => {
   const status = c.req.query('status')?.trim() || 'open';
   const channel = c.req.query('channel')?.trim();
   const assigned = c.req.query('assigned')?.trim() || 'all';
+  const slaFilter = c.req.query('sla')?.trim() || 'all';
   const q = c.req.query('q')?.trim();
   const limitRaw = Number(c.req.query('limit') || 50);
   const limit = Number.isFinite(limitRaw)
@@ -277,6 +284,9 @@ inboxRoutes.get('/conversations', async (c) => {
   const offsetRaw = Number(c.req.query('offset') || 0);
   const offset =
     Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+
+  const slaBundle = await loadTenantSlaConfig(c.env.DB, tenantId);
+  const nowMs = Date.now();
 
   const whereParts = ['cv.tenant_id = ?'];
   const params: unknown[] = [tenantId];
@@ -298,6 +308,19 @@ inboxRoutes.get('/conversations', async (c) => {
   } else if (assigned === 'unassigned') {
     whereParts.push('cv.assigned_to_user_id IS NULL');
   }
+  if (slaFilter === 'waiting') {
+    whereParts.push("cv.waiting_since IS NOT NULL AND cv.status != 'resolved'");
+  } else if (slaFilter === 'warning') {
+    whereParts.push(
+      `cv.waiting_since IS NOT NULL AND cv.status != 'resolved' AND cv.waiting_since <= datetime('now', '-' || ? || ' minutes')`
+    );
+    params.push(slaBundle.config.sla_warning_minutes);
+  } else if (slaFilter === 'breach') {
+    whereParts.push(
+      `cv.waiting_since IS NOT NULL AND cv.status != 'resolved' AND cv.waiting_since <= datetime('now', '-' || ? || ' minutes')`
+    );
+    params.push(slaBundle.config.sla_breach_minutes);
+  }
   if (q) {
     const like = `%${q.toLowerCase()}%`;
     whereParts.push(
@@ -306,7 +329,7 @@ inboxRoutes.get('/conversations', async (c) => {
     params.push(like, like, like, like, like, like, like, like);
   }
 
-  const [listRes, unreadRow, versionRow] = await Promise.all([
+  const [listRes, unreadRow, versionRow, slaCountsRow] = await Promise.all([
     c.env.DB.prepare(
       `SELECT cv.*,
               TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
@@ -330,7 +353,7 @@ inboxRoutes.get('/conversations', async (c) => {
        LIMIT ? OFFSET ?`
     )
       .bind(...params, limit + 1, offset)
-      .all(),
+      .all<Record<string, unknown>>(),
     repRestricted
       ? c.env.DB.prepare(
           `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
@@ -351,10 +374,51 @@ inboxRoutes.get('/conversations', async (c) => {
     )
       .bind(tenantId)
       .first<{ inbox_version: number }>(),
+    c.env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN waiting_since IS NOT NULL THEN 1 ELSE 0 END) AS waiting_count,
+         SUM(CASE WHEN waiting_since IS NOT NULL AND waiting_since <= datetime('now', '-' || ? || ' minutes') THEN 1 ELSE 0 END) AS warning_count,
+         SUM(CASE WHEN waiting_since IS NOT NULL AND waiting_since <= datetime('now', '-' || ? || ' minutes') THEN 1 ELSE 0 END) AS breach_count
+       FROM conversations
+       WHERE tenant_id = ? AND status != 'resolved'${repRestricted ? ' AND assigned_to_user_id = ?' : ''}`
+    )
+      .bind(
+        ...(repRestricted
+          ? [
+              slaBundle.config.sla_warning_minutes,
+              slaBundle.config.sla_breach_minutes,
+              tenantId,
+              user.userId,
+            ]
+          : [
+              slaBundle.config.sla_warning_minutes,
+              slaBundle.config.sla_breach_minutes,
+              tenantId,
+            ])
+      )
+      .first<{
+        waiting_count: number | null;
+        warning_count: number | null;
+        breach_count: number | null;
+      }>(),
   ]);
 
   const hasMore = listRes.results.length > limit;
-  const pageItems = hasMore ? listRes.results.slice(0, limit) : listRes.results;
+  const pageItems = (hasMore ? listRes.results.slice(0, limit) : listRes.results).map(
+    (row) => {
+      const sla = computeConversationSlaState(
+        typeof row.waiting_since === 'string' ? row.waiting_since : null,
+        String(row.status ?? 'open'),
+        slaBundle.config,
+        nowMs
+      );
+      return {
+        ...row,
+        waiting_minutes: sla.waiting_minutes,
+        sla_state: sla.sla_state,
+      };
+    }
+  );
 
   return c.json({
     conversations: pageItems,
@@ -362,6 +426,13 @@ inboxRoutes.get('/conversations', async (c) => {
     inbox_version: Number(versionRow?.inbox_version ?? 1),
     has_more: hasMore,
     next_offset: hasMore ? offset + limit : null,
+    sla_config: slaBundle.config,
+    business_hours_status: slaBundle.business_status,
+    sla_summary: {
+      waiting_count: Number(slaCountsRow?.waiting_count ?? 0),
+      warning_count: Number(slaCountsRow?.warning_count ?? 0),
+      breach_count: Number(slaCountsRow?.breach_count ?? 0),
+    },
   });
 });
 
@@ -732,11 +803,81 @@ inboxRoutes.get('/conversations/:id', async (c) => {
     })
   );
 
+  const [slaBundle, confirmationsRes] = await Promise.all([
+    loadTenantSlaConfig(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      `SELECT oc.*,
+              mf.id AS mf_id, mf.category AS mf_category, mf.filename AS mf_filename,
+              mf.content_type AS mf_content_type, mf.size_bytes AS mf_size_bytes,
+              mf.storage_backend AS mf_storage_backend, mf.is_public AS mf_is_public,
+              mf.created_at AS mf_created_at
+       FROM order_confirmations oc
+       LEFT JOIN media_files mf ON mf.id = oc.voucher_media_id AND mf.tenant_id = oc.tenant_id
+       WHERE oc.tenant_id = ? AND (oc.conversation_id = ? OR oc.contact_id = ?)
+       ORDER BY oc.created_at DESC
+       LIMIT 8`
+    )
+      .bind(tenantId, convId, contactId)
+      .all<Record<string, unknown>>(),
+  ]);
+
+  const hydratedConfirmations = await Promise.all(
+    confirmationsRes.results.map(async (row) => {
+      const {
+        mf_id,
+        mf_category,
+        mf_filename,
+        mf_content_type,
+        mf_size_bytes,
+        mf_storage_backend,
+        mf_is_public,
+        mf_created_at,
+        ...rest
+      } = row;
+      const voucher = mf_id
+        ? await hydrateMediaSummary(
+            {
+              id: String(mf_id),
+              tenant_id: tenantId,
+              category: String(mf_category) as MediaCategory,
+              filename: String(mf_filename),
+              content_type: String(mf_content_type),
+              size_bytes: Number(mf_size_bytes ?? 0),
+              storage_backend:
+                mf_storage_backend === 'r2' ? 'r2' : 'd1',
+              is_public: Number(mf_is_public ?? 0),
+              created_at: String(mf_created_at),
+            },
+            origin,
+            c.env.JWT_SECRET
+          )
+        : null;
+      return {
+        ...rest,
+        expected_amount_cents: Number(rest.expected_amount_cents ?? 0),
+        paid_amount_cents: Number(rest.paid_amount_cents ?? 0),
+        confirm_path: `/confirm/${String(rest.token)}`,
+        voucher,
+      };
+    })
+  );
+
+  const convSla = computeConversationSlaState(
+    typeof conv.waiting_since === 'string' ? conv.waiting_since : null,
+    String(conv.status ?? 'open'),
+    slaBundle.config
+  );
+
   return c.json({
-    conversation: conv,
+    conversation: {
+      ...conv,
+      waiting_minutes: convSla.waiting_minutes,
+      sla_state: convSla.sla_state,
+    },
     messages: hydratedMessages,
     has_more_messages: hasMoreMessages,
     whatsapp_window: whatsappWindow,
+    order_confirmations: hydratedConfirmations,
     channel_status: channelRow
       ? {
           id: channelRow.id,
@@ -1170,8 +1311,22 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     stmts.push(
       c.env.DB.prepare(
         `UPDATE conversations
-         SET last_message_preview = ?, last_message_at = datetime('now'),
-             unread_count = 0, assigned_to_user_id = ?, subject = COALESCE(?, subject),
+         SET last_message_preview = ?,
+             last_message_at = datetime('now'),
+             last_outbound_at = datetime('now'),
+             waiting_since = NULL,
+             first_human_response_at = CASE
+               WHEN first_human_response_at IS NULL AND first_inbound_at IS NOT NULL THEN datetime('now')
+               ELSE first_human_response_at
+             END,
+             first_response_seconds = CASE
+               WHEN first_human_response_at IS NULL AND first_inbound_at IS NOT NULL
+                 THEN MAX(0, CAST(ROUND((julianday('now') - julianday(first_inbound_at)) * 86400) AS INTEGER))
+               ELSE first_response_seconds
+             END,
+             unread_count = 0,
+             assigned_to_user_id = ?,
+             subject = COALESCE(?, subject),
              updated_at = datetime('now')
          WHERE id = ? AND tenant_id = ?`
       ).bind(preview, autoAssign, effectiveSubject, conv.id, tenantId)
@@ -1645,13 +1800,18 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
         ? d.assigned_to_user_id
         : existing.assigned_to_user_id;
 
+  const nextStatus = d.status ?? String(existing.status);
+
   await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE conversations
-       SET status = ?, assigned_to_user_id = ?, deal_id = ?, subject = ?, updated_at = datetime('now')
+       SET status = ?,
+           waiting_since = CASE WHEN ? = 'resolved' THEN NULL ELSE waiting_since END,
+           assigned_to_user_id = ?, deal_id = ?, subject = ?, updated_at = datetime('now')
        WHERE id = ? AND tenant_id = ?`
     ).bind(
-      d.status ?? existing.status,
+      nextStatus,
+      nextStatus,
       nextAssigned,
       d.deal_id !== undefined ? d.deal_id : existing.deal_id,
       d.subject !== undefined ? d.subject : existing.subject,
@@ -1693,14 +1853,21 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
   }
 
   const conv = await c.env.DB.prepare(
-    'SELECT id, subject, assigned_to_user_id, channel FROM conversations WHERE id = ? AND tenant_id = ?'
+    `SELECT cv.id, cv.subject, cv.assigned_to_user_id, cv.channel, cv.external_thread_id,
+            ct.phone AS contact_phone, ct.email AS contact_email
+     FROM conversations cv
+     JOIN contacts ct ON ct.id = cv.contact_id AND ct.tenant_id = cv.tenant_id
+     WHERE cv.id = ? AND cv.tenant_id = ?`
   )
     .bind(convId, tenantId)
     .first<{
       id: string;
       subject: string | null;
       assigned_to_user_id: string | null;
-      channel: string;
+      channel: 'WHATSAPP' | 'EMAIL' | 'INSTAGRAM' | 'WEBCHAT';
+      external_thread_id: string | null;
+      contact_phone: string | null;
+      contact_email: string | null;
     }>();
 
   if (!conv) {
@@ -1723,6 +1890,8 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
            last_message_preview = ?,
            last_message_at = datetime('now'),
            last_inbound_at = datetime('now'),
+           waiting_since = COALESCE(waiting_since, datetime('now')),
+           first_inbound_at = COALESCE(first_inbound_at, datetime('now')),
            updated_at = datetime('now')
        WHERE id = ? AND tenant_id = ?`
     ).bind(textBody.slice(0, 140), conv.id, tenantId),
@@ -1737,7 +1906,40 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
     channel: conv.channel,
   });
 
-  return c.json({ ok: true, message_id: msgId }, 201);
+  const autoReply = await maybeSendOffHoursAutoReply({
+    env: c.env,
+    ctx: getSafeExecutionCtx(c),
+    tenantId,
+    conversationId: conv.id,
+    channel: conv.channel,
+    recipientPhone: conv.contact_phone,
+    recipientEmail: conv.contact_email,
+    externalThreadId: conv.external_thread_id,
+    subject: conv.subject,
+  }).catch(() => ({ sent: false }));
+
+  return c.json(
+    { ok: true, message_id: msgId, off_hours_auto_replied: autoReply.sent },
+    201
+  );
+});
+
+// Ejecutar verificación y reasignación inteligente de chats con SLA vencido
+inboxRoutes.post('/sla/check-reassign', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  if (user.role === 'CLIENT_MEMBER') {
+    return c.json(
+      { error: 'Solo el dueño de empresa o Agencia puede ejecutar reasignación SLA.' },
+      403
+    );
+  }
+  const result = await runTenantSlaAutoReassign({
+    env: c.env,
+    ctx: getSafeExecutionCtx(c),
+    tenantId,
+  });
+  return c.json({ ok: true, ...result });
 });
 
 // Plantillas aprobadas de Meta WhatsApp del tenant (para reactivar chats fuera de ventana 24 h)

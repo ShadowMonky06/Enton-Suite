@@ -549,6 +549,11 @@ export interface ConversationListItem {
   last_message_preview: string;
   last_message_at: string;
   last_inbound_at: string | null;
+  last_outbound_at?: string | null;
+  waiting_since?: string | null;
+  waiting_minutes?: number | null;
+  sla_state?: ConversationSlaState;
+  first_response_seconds?: number | null;
   updated_at?: string;
   contact_name: string;
   contact_phone: string | null;
@@ -670,6 +675,7 @@ export interface ConversationDetail {
   messages: InboxMessage[];
   has_more_messages?: boolean;
   whatsapp_window?: WhatsAppWindowState | null;
+  order_confirmations?: OrderConfirmationItem[];
   channel_status: {
     channel: InboxChannel;
     provider: string;
@@ -757,6 +763,15 @@ export interface TenantAutomationConfig {
   restrict_reps_to_own_records: boolean;
   allow_member_csv_export: boolean;
   lost_reasons: string[];
+  sla_enabled?: boolean;
+  sla_warning_minutes?: number;
+  sla_breach_minutes?: number;
+  sla_auto_reassign_enabled?: boolean;
+  sla_auto_reassign_minutes?: number;
+  business_hours_enabled?: boolean;
+  business_hours?: BusinessHoursConfig;
+  off_hours_auto_reply_enabled?: boolean;
+  off_hours_auto_reply_text?: string;
 }
 
 // --- FASE 3: REPORTES, CAMPOS PERSONALIZADOS, CATÁLOGO Y CITAS ---
@@ -790,6 +805,8 @@ export interface WorkspaceConfig {
   tax_config?: ProfitabilityTaxConfig;
   active_offers_count?: number;
   require_offer_on_won_active?: boolean;
+  sla_config?: TenantSlaConfig;
+  business_hours_status?: BusinessHoursLiveStatus;
   custom_fields: CustomFieldDefinition[];
 }
 
@@ -1760,6 +1777,18 @@ export interface FulfillmentItem {
     quantity: number;
     stock_deducted: boolean;
   }>;
+  confirmation?: {
+    id: string;
+    token: string;
+    status: string;
+    confirmed_at: string | null;
+    payment_mode: string | null;
+    paid_amount_cents: number;
+    payment_reference_code: string | null;
+    payment_applied_id: string | null;
+    voucher_signed_url: string | null;
+    voucher_filename: string | null;
+  } | null;
 }
 
 export interface FulfillmentQueueResponse {
@@ -2571,4 +2600,156 @@ export interface AgencySaasOverviewResponse {
     recommendation: string;
   };
   tenants: AgencySaasTenantRow[];
+}
+
+// --- FASE 24: AUTO-CONFIRMACIÓN DE ENVÍO + VOUCHER (/confirm/:token), SLA Y HORARIO LABORAL ---
+
+export type ConversationSlaState = 'none' | 'ok' | 'warning' | 'breach';
+
+export interface BusinessHoursConfig {
+  days: number[];
+  start: string;
+  end: string;
+}
+
+export interface TenantSlaConfig {
+  sla_enabled: boolean;
+  sla_warning_minutes: number;
+  sla_breach_minutes: number;
+  sla_auto_reassign_enabled: boolean;
+  sla_auto_reassign_minutes: number;
+  business_hours_enabled: boolean;
+  business_hours: BusinessHoursConfig;
+  off_hours_auto_reply_enabled: boolean;
+  off_hours_auto_reply_text: string;
+}
+
+export interface BusinessHoursLiveStatus {
+  enabled: boolean;
+  is_open: boolean;
+  timezone: string;
+  local_time: string;
+  local_day: number;
+}
+
+export type OrderConfirmationShippingType =
+  | 'lima_delivery'
+  | 'provincia_shalom'
+  | 'provincia_olva'
+  | 'pickup'
+  | 'other';
+
+export type OrderConfirmationPaymentMode =
+  | 'cod'
+  | 'yape_plin'
+  | 'transfer'
+  | 'card'
+  | 'other';
+
+export interface OrderConfirmationItem {
+  id: string;
+  tenant_id: string;
+  token: string;
+  confirm_path: string;
+  public_url?: string;
+  conversation_id: string | null;
+  contact_id: string | null;
+  deal_id: string | null;
+  deal_offer_sale_id: string | null;
+  status: 'pending' | 'confirmed' | 'expired' | 'cancelled';
+  order_summary_text: string;
+  expected_amount_cents: number;
+  currency: string;
+  customer_full_name: string | null;
+  customer_document_id: string | null;
+  customer_phone: string | null;
+  shipping_type: OrderConfirmationShippingType | null;
+  courier_name: string | null;
+  city: string | null;
+  district: string | null;
+  shipping_address: string | null;
+  shipping_reference: string | null;
+  selected_variant_notes: string | null;
+  payment_mode: OrderConfirmationPaymentMode | null;
+  paid_amount_cents: number;
+  payment_reference_code: string | null;
+  voucher_media_id: string | null;
+  payment_applied_id: string | null;
+  customer_notes: string | null;
+  confirmed_at: string | null;
+  expires_at: string;
+  created_at: string;
+  voucher?: MediaFileSummary | null;
+}
+
+export interface PublicOrderConfirmResponse {
+  brand: {
+    name: string;
+    logo_url: string | null;
+    brand_primary: string;
+    brand_secondary: string;
+    currency: string;
+    tagline: string;
+    support_whatsapp: string | null;
+  };
+  confirmation: {
+    id: string;
+    token: string;
+    status: 'pending' | 'confirmed' | 'expired' | 'cancelled';
+    expires_at: string;
+    confirmed_at: string | null;
+    order_summary_text: string;
+    expected_amount_cents: number;
+    tracking_token: string | null;
+    variants: Array<{
+      product_name: string;
+      variant_label: string;
+      quantity: number;
+    }>;
+    prefill: {
+      customer_full_name: string;
+      customer_document_id: string;
+      customer_phone: string;
+      shipping_type: OrderConfirmationShippingType;
+      courier_name: string;
+      city: string;
+      district: string;
+      shipping_address: string;
+      shipping_reference: string;
+      selected_variant_notes: string;
+      payment_mode: OrderConfirmationPaymentMode;
+      paid_amount_cents: number;
+      payment_reference_code: string;
+      voucher_media_id: string | null;
+      voucher_filename: string | null;
+      customer_notes: string;
+    };
+  };
+}
+
+export interface SlaReportResponse {
+  period: { range: string; from: string; to: string };
+  sla_config: TenantSlaConfig;
+  business_hours_status: BusinessHoursLiveStatus;
+  summary: {
+    avg_first_response_minutes: number | null;
+    median_first_response_minutes: number | null;
+    sla_compliance_pct: number | null;
+    measured_conversations: number;
+    auto_reassigned_count: number;
+    waiting_ok: number;
+    waiting_warning: number;
+    waiting_breach: number;
+    waiting_total: number;
+  };
+  by_rep: Array<{
+    user_id: string;
+    name: string;
+    role_label: string;
+    measured_chats: number;
+    avg_frt_minutes: number | null;
+    sla_compliance_pct: number | null;
+    currently_waiting: number;
+    currently_breached: number;
+  }>;
 }

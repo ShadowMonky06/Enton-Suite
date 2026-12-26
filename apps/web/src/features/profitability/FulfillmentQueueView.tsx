@@ -5,8 +5,11 @@ import {
   AlertTriangle,
   Banknote,
   CheckCircle2,
+  ClipboardCheck,
   Download,
+  ExternalLink,
   GitBranch,
+  Image as ImageIcon,
   Link2,
   MapPin,
   PackageCheck,
@@ -189,6 +192,57 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
   const [addressInput, setAddressInput] = useState('');
   const [referenceInput, setReferenceInput] = useState('');
   const [guideCodeInput, setGuideCodeInput] = useState('');
+
+  // Fase 24: enlace de auto-confirmación /confirm/:token + validación de voucher
+  const createConfirmLinkMutation = useMutation({
+    mutationFn: (item: FulfillmentItem) =>
+      apiClient.createOrderConfirmation({
+        contact_id: item.contact_id ?? null,
+        deal_id: item.deal_id,
+        deal_offer_sale_id: item.id,
+        order_summary_text: `${item.quantity_packs > 1 ? `${item.quantity_packs}× ` : ''}${item.offer_name}`,
+        expected_amount_cents: item.gross_revenue_cents,
+        send_to_conversation: false,
+      }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
+      navigator.clipboard.writeText(res.public_url).catch(() => undefined);
+      toast({
+        title: 'Link de auto-confirmación copiado',
+        description:
+          'Envíaselo al cliente para que confirme DNI, dirección/agencia y suba su voucher.',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo generar el enlace',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const applyConfirmPaymentMutation = useMutation({
+    mutationFn: (confId: string) =>
+      apiClient.applyOrderConfirmationPayment(confId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
+      qc.invalidateQueries({ queryKey: ['profitability-overview'] });
+      toast({
+        title: 'Abono validado en Caja',
+        description: 'El saldo del pedido se actualizó automáticamente.',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo validar el abono',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
 
   const { data, isLoading } = useQuery({
     queryKey: ['profitability-fulfillment', statusFilter, q],
@@ -731,6 +785,18 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
                         CAPI enviado
                       </span>
                     )}
+                    {item.confirmation?.status === 'confirmed' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                        <ClipboardCheck className="h-2.5 w-2.5" />
+                        Confirmado por cliente
+                      </span>
+                    )}
+                    {item.confirmation?.status === 'pending' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                        <ClipboardCheck className="h-2.5 w-2.5" />
+                        Confirmación pendiente
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3 flex-wrap text-xs text-slate-400">
@@ -841,6 +907,71 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
                     <Printer className="h-3.5 w-3.5" />
                     Rótulo
                   </button>
+
+                  {item.confirmation?.voucher_signed_url && (
+                    <a
+                      href={item.confirmation.voucher_signed_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={`Ver comprobante: ${item.confirmation.voucher_filename || 'voucher'}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Ver voucher
+                      <ExternalLink className="h-3 w-3 opacity-80" />
+                    </a>
+                  )}
+
+                  {item.confirmation?.status === 'confirmed' &&
+                    item.confirmation.paid_amount_cents > 0 &&
+                    !item.confirmation.payment_applied_id && (
+                      <button
+                        type="button"
+                        disabled={applyConfirmPaymentMutation.isPending}
+                        onClick={() =>
+                          applyConfirmPaymentMutation.mutate(
+                            item.confirmation!.id
+                          )
+                        }
+                        title="Validar comprobante del cliente y registrar el abono en Caja"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Validar abono (
+                        {formatMoneyFromCents(
+                          item.confirmation.paid_amount_cents,
+                          currency
+                        )}
+                        )
+                      </button>
+                    )}
+
+                  {item.confirmation?.status !== 'confirmed' && (
+                    <button
+                      type="button"
+                      disabled={createConfirmLinkMutation.isPending}
+                      onClick={() => {
+                        if (item.confirmation?.token) {
+                          const url = `${window.location.origin}/confirm/${item.confirmation.token}`;
+                          navigator.clipboard.writeText(url).catch(() => undefined);
+                          toast({
+                            title: 'Link de auto-confirmación copiado',
+                            description: 'Listo para pegar en WhatsApp.',
+                            variant: 'success',
+                          });
+                        } else {
+                          createConfirmLinkMutation.mutate(item);
+                        }
+                      }}
+                      title="Generar o copiar link /confirm/:token para que el cliente confirme DNI, dirección y voucher"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/35 text-xs font-medium text-emerald-300"
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      {item.confirmation?.token
+                        ? 'Copiar confirmación'
+                        : 'Pedir confirmación'}
+                    </button>
+                  )}
 
                   {item.tracking_token && (
                     <button

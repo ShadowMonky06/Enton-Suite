@@ -4,25 +4,33 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
+  Banknote,
   Building2,
   Check,
   CheckCheck,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
+  Copy,
+  ExternalLink,
   FileText,
+  Flame,
   Globe,
   Handshake,
+  Image as ImageIcon,
   Inbox as InboxIcon,
   Instagram,
   Lock,
   Mail,
   MessageCircle,
   Mic,
+  Moon,
   MoreVertical,
   Paperclip,
   Pause,
   Pencil,
   Plus,
+  RefreshCw,
   Reply,
   RotateCcw,
   Search,
@@ -195,11 +203,13 @@ const DeliveryIcon: React.FC<{ msg: InboxMessage }> = ({ msg }) => {
 
 export const InboxPage: React.FC = () => {
   const qc = useQueryClient();
-  const { activeTenant } = useAuth();
+  const { activeTenant, user } = useAuth();
   const inboxRealtime = useInboxRealtime();
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const currency = activeTenant?.currency || 'USD';
+  const canManageSla =
+    user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
 
   const [statusFilter, setStatusFilter] = useState<ConversationStatus | 'all'>(
     'open'
@@ -210,7 +220,20 @@ export const InboxPage: React.FC = () => {
   const [channelFilter, setChannelFilter] = useState<InboxChannel | 'ALL'>(
     'ALL'
   );
+  const [slaFilter, setSlaFilter] = useState<'all' | 'waiting' | 'breach'>(
+    'all'
+  );
   const [search, setSearch] = useState('');
+
+  // Fase 24: Modal rápido para enviar enlace /confirm/:token al cliente
+  const [confirmModalOpen, setConfirmModalOpen] = useState(false);
+  const [confirmSummaryInput, setConfirmSummaryInput] = useState('');
+  const [confirmAmountInput, setConfirmAmountInput] = useState('');
+  const [confirmDealId, setConfirmDealId] = useState('');
+  const [confirmSendToChat, setConfirmSendToChat] = useState(true);
+  const [lastCreatedConfirmUrl, setLastCreatedConfirmUrl] = useState<
+    string | null
+  >(null);
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(
     () => searchParams.get('conv') || searchParams.get('conversation') || null
@@ -352,7 +375,7 @@ export const InboxPage: React.FC = () => {
 
   useEffect(() => {
     setListLimit(50);
-  }, [statusFilter, assignedFilter, channelFilter, search]);
+  }, [statusFilter, assignedFilter, channelFilter, slaFilter, search]);
 
   useEffect(() => {
     setMsgLimit(80);
@@ -367,6 +390,7 @@ export const InboxPage: React.FC = () => {
         status: statusFilter,
         assigned: assignedFilter,
         channel: channelFilter,
+        sla: slaFilter,
         q: search,
         limit: listLimit,
       },
@@ -376,6 +400,7 @@ export const InboxPage: React.FC = () => {
         status: statusFilter,
         assigned: assignedFilter,
         channel: channelFilter,
+        sla: slaFilter,
         q: search || undefined,
         limit: listLimit,
       }),
@@ -691,6 +716,115 @@ export const InboxPage: React.FC = () => {
     qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
     qc.invalidateQueries({ queryKey: ['inbox-unread-count'] });
   };
+
+  const checkSlaReassignMutation = useMutation({
+    mutationFn: apiClient.checkInboxSlaReassign,
+    onSuccess: (res) => {
+      invalidateInbox();
+      if (res.reassigned_count > 0) {
+        toast({
+          title: `${res.reassigned_count} chat(s) reasignado(s) por SLA`,
+          description:
+            'Se rotaron al siguiente asesor activo y se dejó nota interna.',
+          variant: 'success',
+        });
+      } else {
+        toast({
+          title: 'Sin chats para reasignar',
+          description:
+            res.skipped_reason === 'disabled'
+              ? 'Activa la reasignación automática en Ajustes → Canales → SLA.'
+              : res.skipped_reason === 'outside_business_hours'
+                ? 'Actualmente estás fuera de horario laboral.'
+                : 'Ningún chat asignado supera el umbral de reasignación.',
+          variant: 'info',
+        });
+      }
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'Error verificando SLA',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const createConfirmationMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedConvId || !detail) {
+        throw new Error('Selecciona una conversación activa.');
+      }
+      return apiClient.createOrderConfirmation({
+        conversation_id: selectedConvId,
+        contact_id: detail.crm_context.contact.id,
+        deal_id: confirmDealId || detail.conversation.deal_id || null,
+        order_summary_text: confirmSummaryInput.trim(),
+        expected_amount_cents: Math.max(
+          0,
+          Math.round((Number(confirmAmountInput) || 0) * 100)
+        ),
+        send_to_conversation: confirmSendToChat,
+      });
+    },
+    onSuccess: (res) => {
+      setLastCreatedConfirmUrl(res.public_url);
+      navigator.clipboard.writeText(res.public_url).catch(() => undefined);
+      invalidateInbox();
+      if (res.sent_message) {
+        toast({
+          title: 'Enlace de confirmación enviado al cliente',
+          description:
+            'También se copió al portapapeles. Verás los datos y voucher aquí en cuanto confirme.',
+          variant: 'success',
+        });
+        setConfirmModalOpen(false);
+      } else if (res.message_skipped_reason === 'WINDOW_EXPIRED') {
+        toast({
+          title: 'Enlace creado y copiado (ventana 24h cerrada)',
+          description:
+            'Pega el enlace en una Plantilla Meta o compártelo manualmente.',
+          variant: 'info',
+        });
+      } else {
+        toast({
+          title: 'Enlace de confirmación copiado',
+          description: 'Listo para enviar al cliente.',
+          variant: 'success',
+        });
+      }
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo generar el enlace',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const applyConfirmPaymentMutation = useMutation({
+    mutationFn: (payload: { confirmationId: string; dealId?: string }) =>
+      apiClient.applyOrderConfirmationPayment(payload.confirmationId, {
+        deal_id: payload.dealId,
+      }),
+    onSuccess: () => {
+      invalidateInbox();
+      qc.invalidateQueries({ queryKey: ['profitability-fulfillment'] });
+      toast({
+        title: 'Abono validado y registrado en Caja',
+        description: 'El voucher quedó contabilizado en el negocio.',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo validar el abono',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
 
   const sendMutation = useMutation({
     mutationFn: () =>
@@ -1688,6 +1822,71 @@ export const InboxPage: React.FC = () => {
                 <option value="WEBCHAT">Webchat</option>
               </select>
             </div>
+
+            {/* Fase 24: Semáforo SLA rápido + aviso fuera de horario */}
+            <div className="flex items-center gap-1 flex-wrap">
+              {(
+                [
+                  { id: 'all', label: 'Todos' },
+                  {
+                    id: 'waiting',
+                    label: `Sin resp.${listData?.sla_summary?.waiting_count ? ` (${listData.sla_summary.waiting_count})` : ''}`,
+                  },
+                  {
+                    id: 'breach',
+                    label: `SLA venc.${listData?.sla_summary?.breach_count ? ` (${listData.sla_summary.breach_count})` : ''}`,
+                  },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setSlaFilter(f.id)}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border transition-colors ${
+                    slaFilter === f.id
+                      ? f.id === 'breach'
+                        ? 'bg-rose-600 border-rose-500 text-white'
+                        : 'bg-indigo-600 border-indigo-500 text-white'
+                      : f.id === 'breach' &&
+                          (listData?.sla_summary?.breach_count ?? 0) > 0
+                        ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+
+              {canManageSla &&
+                listData?.sla_config?.sla_auto_reassign_enabled &&
+                (listData?.sla_summary?.breach_count ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={checkSlaReassignMutation.isPending}
+                    onClick={() => checkSlaReassignMutation.mutate()}
+                    title="Reasignar chats vencidos al siguiente asesor activo"
+                    className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[10px] font-semibold text-amber-300"
+                  >
+                    <RefreshCw
+                      className={`h-2.5 w-2.5 ${checkSlaReassignMutation.isPending ? 'animate-spin' : ''}`}
+                    />
+                    Rotar SLA
+                  </button>
+                )}
+            </div>
+
+            {listData?.business_hours_status?.enabled &&
+              !listData.business_hours_status.is_open && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-300 flex items-center gap-1.5">
+                  <Moon className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    Fuera de horario ({listData.business_hours_status.local_time})
+                    {listData.sla_config?.off_hours_auto_reply_enabled
+                      ? ' · Auto-respuesta ON'
+                      : ''}
+                  </span>
+                </div>
+              )}
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
@@ -1755,12 +1954,43 @@ export const InboxPage: React.FC = () => {
                         {cv.last_message_preview || 'Sin mensajes'}
                       </p>
                       <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] text-slate-500">
-                        <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${chMeta.badge}`}
-                        >
-                          <ChIcon className="h-2.5 w-2.5" />
-                          {chMeta.label}
-                        </span>
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${chMeta.badge}`}
+                          >
+                            <ChIcon className="h-2.5 w-2.5" />
+                            {chMeta.label}
+                          </span>
+                          {cv.sla_state &&
+                            cv.sla_state !== 'none' &&
+                            cv.waiting_minutes != null && (
+                              <span
+                                title={
+                                  cv.sla_state === 'breach'
+                                    ? 'SLA vencido: sin respuesta del equipo'
+                                    : cv.sla_state === 'warning'
+                                      ? 'Alerta SLA: responder pronto'
+                                      : 'Esperando respuesta'
+                                }
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border font-semibold tabular-nums ${
+                                  cv.sla_state === 'breach'
+                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                    : cv.sla_state === 'warning'
+                                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                {cv.sla_state === 'breach' ? (
+                                  <Flame className="h-2.5 w-2.5" />
+                                ) : (
+                                  <Clock className="h-2.5 w-2.5" />
+                                )}
+                                {cv.waiting_minutes < 60
+                                  ? `${cv.waiting_minutes}m`
+                                  : `${Math.floor(cv.waiting_minutes / 60)}h`}
+                              </span>
+                            )}
+                        </div>
                         <span className="truncate">
                           {formatDateTime(cv.last_message_at)}
                         </span>
@@ -2511,6 +2741,38 @@ export const InboxPage: React.FC = () => {
                         </span>
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileActionsOpen(false);
+                          const firstDeal = detail.crm_context.deals[0];
+                          setConfirmDealId(
+                            detail.conversation.deal_id ?? firstDeal?.id ?? ''
+                          );
+                          setConfirmSummaryInput(
+                            firstDeal?.title ||
+                              detail.crm_context.contact.interest ||
+                              ''
+                          );
+                          setConfirmAmountInput(
+                            firstDeal?.amount_cents
+                              ? (firstDeal.amount_cents / 100).toFixed(2)
+                              : ''
+                          );
+                          setConfirmSendToChat(
+                            !detail.whatsapp_window?.requires_template
+                          );
+                          setLastCreatedConfirmUrl(null);
+                          setConfirmModalOpen(true);
+                        }}
+                        className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 text-left"
+                      >
+                        <span className="h-7 w-7 rounded-lg bg-emerald-500/25 text-emerald-300 flex items-center justify-center shrink-0">
+                          <ClipboardCheck className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="truncate">Confirmar envío</span>
+                      </button>
+
                       {activeConv.channel === 'WHATSAPP' && (
                         <button
                           type="button"
@@ -2639,6 +2901,35 @@ export const InboxPage: React.FC = () => {
                       {suggestReplyMutation.isPending
                         ? 'Redactando IA...'
                         : 'Sugerir IA'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const firstDeal = detail.crm_context.deals[0];
+                        setConfirmDealId(
+                          detail.conversation.deal_id ?? firstDeal?.id ?? ''
+                        );
+                        setConfirmSummaryInput(
+                          firstDeal?.title ||
+                            detail.crm_context.contact.interest ||
+                            ''
+                        );
+                        setConfirmAmountInput(
+                          firstDeal?.amount_cents
+                            ? (firstDeal.amount_cents / 100).toFixed(2)
+                            : ''
+                        );
+                        setConfirmSendToChat(
+                          !detail.whatsapp_window?.requires_template
+                        );
+                        setLastCreatedConfirmUrl(null);
+                        setConfirmModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] text-emerald-300 border border-emerald-500/35 font-semibold"
+                      title="Enviar enlace /confirm/:token para que el cliente confirme DNI, dirección/agencia y suba su voucher"
+                    >
+                      <ClipboardCheck className="h-3 w-3" />
+                      Confirmar envío
                     </button>
                     {detail.channel_status.status !== 'connected' && (
                       <button
@@ -3433,6 +3724,136 @@ export const InboxPage: React.FC = () => {
                 />
               )}
 
+              {/* Fase 24: Auto-Confirmaciones de Envío y Vouchers del Cliente */}
+              {(detail.order_confirmations?.length ?? 0) > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                      <ClipboardCheck className="h-3 w-3 text-emerald-400" />
+                      Confirmaciones y Vouchers ({detail.order_confirmations!.length})
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    {detail.order_confirmations!.slice(0, 3).map((conf) => {
+                      const openOrLatestDeal =
+                        conf.deal_id || detail.crm_context.deals[0]?.id;
+                      return (
+                        <div
+                          key={conf.id}
+                          className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                conf.status === 'confirmed'
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
+                              {conf.status === 'confirmed'
+                                ? 'Confirmado ✅'
+                                : 'Pendiente'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const url = `${window.location.origin}${conf.confirm_path}`;
+                                navigator.clipboard
+                                  .writeText(url)
+                                  .catch(() => undefined);
+                                toast({
+                                  title: 'Enlace copiado',
+                                  variant: 'success',
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 text-[10px] text-indigo-400 hover:underline"
+                            >
+                              <Copy className="h-2.5 w-2.5" />
+                              Link
+                            </button>
+                          </div>
+
+                          {conf.status === 'confirmed' ? (
+                            <div className="space-y-1 text-slate-300">
+                              <p className="font-semibold text-slate-100 truncate">
+                                {conf.customer_full_name} · DNI{' '}
+                                {conf.customer_document_id}
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                <strong>{conf.courier_name}</strong> ·{' '}
+                                {conf.shipping_address}
+                                {conf.district ? `, ${conf.district}` : ''}
+                                {conf.city ? ` (${conf.city})` : ''}
+                              </p>
+                              {conf.selected_variant_notes && (
+                                <p className="text-[10px] text-indigo-300">
+                                  Tallas/Detalle: {conf.selected_variant_notes}
+                                </p>
+                              )}
+                              {conf.paid_amount_cents > 0 && (
+                                <p className="text-[10px] text-emerald-300 font-semibold tabular-nums">
+                                  Reportó pago:{' '}
+                                  {formatMoneyFromCents(
+                                    conf.paid_amount_cents,
+                                    conf.currency || currency
+                                  )}
+                                  {conf.payment_reference_code
+                                    ? ` · Op: ${conf.payment_reference_code}`
+                                    : ''}
+                                </p>
+                              )}
+                              <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                                {conf.voucher?.signed_url && (
+                                  <a
+                                    href={conf.voucher.signed_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] font-semibold text-emerald-200"
+                                  >
+                                    <ImageIcon className="h-3 w-3" />
+                                    Ver voucher
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                )}
+                                {conf.paid_amount_cents > 0 &&
+                                  !conf.payment_applied_id &&
+                                  openOrLatestDeal && (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        applyConfirmPaymentMutation.isPending
+                                      }
+                                      onClick={() =>
+                                        applyConfirmPaymentMutation.mutate({
+                                          confirmationId: conf.id,
+                                          dealId: openOrLatestDeal,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-semibold text-white"
+                                    >
+                                      <Banknote className="h-3 w-3" />
+                                      Validar en Caja
+                                    </button>
+                                  )}
+                                {conf.payment_applied_id && (
+                                  <span className="text-[10px] text-emerald-400 font-medium">
+                                    ✓ Abono en Caja
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-[10px] text-slate-400">
+                              Esperando que el cliente complete DNI, dirección y voucher.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Oportunidades con cambio rápido de etapa */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -3895,6 +4316,127 @@ export const InboxPage: React.FC = () => {
             </form>
           );
         })()}
+      </Modal>
+
+      <Modal
+        open={confirmModalOpen}
+        onClose={() => setConfirmModalOpen(false)}
+        title="Enviar Auto-Confirmación de Envío + Voucher"
+        subtitle="El cliente confirma su DNI, dirección/agencia (Shalom/Olva/Delivery) y sube su captura de Yape/Plin sin errores de tipeo."
+        size="md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createConfirmationMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          {detail && detail.crm_context.deals.length > 0 && (
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Vincular a oportunidad / pedido (auto-rellena el Rótulo QR)
+              </label>
+              <select
+                value={confirmDealId}
+                onChange={(e) => {
+                  setConfirmDealId(e.target.value);
+                  const found = detail.crm_context.deals.find(
+                    (d) => d.id === e.target.value
+                  );
+                  if (found) {
+                    setConfirmSummaryInput(found.title);
+                    if (found.amount_cents) {
+                      setConfirmAmountInput(
+                        (found.amount_cents / 100).toFixed(2)
+                      );
+                    }
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              >
+                <option value="">Sin vincular todavía (lead previo a cierre)</option>
+                {detail.crm_context.deals.map((dl) => (
+                  <option key={dl.id} value={dl.id}>
+                    {dl.title} · {formatMoneyFromCents(dl.amount_cents, dl.currency)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">
+                Resumen visible para el cliente (opcional)
+              </label>
+              <input
+                type="text"
+                value={confirmSummaryInput}
+                onChange={(e) => setConfirmSummaryInput(e.target.value)}
+                placeholder="Ej. Pack 3×100 Track Pants"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Total ({currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={confirmAmountInput}
+                onChange={(e) => setConfirmAmountInput(e.target.value)}
+                placeholder="100.00"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={confirmSendToChat}
+              onChange={(e) => setConfirmSendToChat(e.target.checked)}
+              className="rounded border-slate-700 bg-slate-900 text-emerald-500"
+            />
+            Enviar enlace automáticamente al chat ahora mismo
+          </label>
+
+          {lastCreatedConfirmUrl && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-1">
+              <p className="font-semibold text-emerald-300">
+                Enlace generado y copiado:
+              </p>
+              <code className="block text-[11px] text-slate-200 break-all">
+                {lastCreatedConfirmUrl}
+              </code>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setConfirmModalOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cerrar
+            </button>
+            <button
+              type="submit"
+              disabled={createConfirmationMutation.isPending}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
+            >
+              <ClipboardCheck className="h-3.5 w-3.5" />
+              {createConfirmationMutation.isPending
+                ? 'Generando...'
+                : confirmSendToChat
+                  ? 'Generar y enviar al chat'
+                  : 'Generar y copiar enlace'}
+            </button>
+          </div>
+        </form>
       </Modal>
 
       <WonOfferSaleModal

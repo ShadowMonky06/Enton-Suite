@@ -18,6 +18,8 @@ import {
   BroadcastCampaignsResponse,
   BulkImportProductRow,
   BulkImportProductsResponse,
+  BusinessHoursConfig,
+  BusinessHoursLiveStatus,
   BusinessModel,
   CatalogExtensionItem,
   CommercialReportResponse,
@@ -73,6 +75,9 @@ import {
   OfferTierRule,
   OfferType,
   OperationalReportResponse,
+  OrderConfirmationItem,
+  OrderConfirmationPaymentMode,
+  OrderConfirmationShippingType,
   PaymentMethod,
   Pipeline,
   PipelineStage,
@@ -81,12 +86,14 @@ import {
   ProfitabilityProduct,
   ProfitabilityResponse,
   ProfitabilityTaxConfig,
+  PublicOrderConfirmResponse,
   PublicOrderTrackingResponse,
   QuickReply,
   RepCommissionRule,
   ReplenishmentResponse,
   RepurchaseAudienceResponse,
   SalesOffer,
+  SlaReportResponse,
   StockKardexResponse,
   Tag,
   TaskPriority,
@@ -100,6 +107,7 @@ import {
   TenantChannelConfig,
   TenantExtensionRecord,
   TenantPlan,
+  TenantSlaConfig,
   TenantStatus,
   WonSalePayload,
   WorkflowActionType,
@@ -815,6 +823,7 @@ export const apiClient = {
     status?: ConversationStatus | 'all';
     channel?: InboxChannel | 'ALL';
     assigned?: 'me' | 'unassigned' | 'all';
+    sla?: 'all' | 'waiting' | 'warning' | 'breach';
     q?: string;
     limit?: number;
     offset?: number;
@@ -825,7 +834,22 @@ export const apiClient = {
       inbox_version?: number;
       has_more?: boolean;
       next_offset?: number | null;
+      sla_config?: TenantSlaConfig;
+      business_hours_status?: BusinessHoursLiveStatus;
+      sla_summary?: {
+        waiting_count: number;
+        warning_count: number;
+        breach_count: number;
+      };
     }>(`/api/v1/inbox/conversations${buildQuery(params ?? {})}`),
+
+  checkInboxSlaReassign: () =>
+    request<{
+      ok: boolean;
+      reassigned_count: number;
+      reassigned_ids: string[];
+      skipped_reason?: string;
+    }>('/api/v1/inbox/sla/check-reassign', { method: 'POST' }),
 
   openConversation: (payload: {
     contact_id: string;
@@ -1132,9 +1156,12 @@ export const apiClient = {
     }>('/api/v1/settings/channels/whatsapp/templates'),
 
   getSettingsAutomation: () =>
-    request<{ tenant_slug: string; automation: TenantAutomationConfig }>(
-      '/api/v1/settings/automation'
-    ),
+    request<{
+      tenant_slug: string;
+      timezone?: string;
+      business_hours_status?: BusinessHoursLiveStatus;
+      automation: TenantAutomationConfig;
+    }>('/api/v1/settings/automation'),
 
   patchSettingsAutomation: (payload: {
     round_robin_enabled?: boolean;
@@ -1144,6 +1171,15 @@ export const apiClient = {
     restrict_reps_to_own_records?: boolean;
     allow_member_csv_export?: boolean;
     lost_reasons?: string[];
+    sla_enabled?: boolean;
+    sla_warning_minutes?: number;
+    sla_breach_minutes?: number;
+    sla_auto_reassign_enabled?: boolean;
+    sla_auto_reassign_minutes?: number;
+    business_hours_enabled?: boolean;
+    business_hours?: BusinessHoursConfig;
+    off_hours_auto_reply_enabled?: boolean;
+    off_hours_auto_reply_text?: string;
   }) =>
     request<{
       ok: boolean;
@@ -1152,6 +1188,7 @@ export const apiClient = {
       restrict_reps_to_own_records: boolean;
       allow_member_csv_export: boolean;
       lost_reasons: string[];
+      business_hours_status?: BusinessHoursLiveStatus;
     }>('/api/v1/settings/automation', {
       method: 'PATCH',
       body: payload,
@@ -1200,6 +1237,9 @@ export const apiClient = {
     request<CommercialReportResponse>(
       `/api/v1/reports/commercial${buildQuery(params ?? {})}`
     ),
+
+  getSlaReport: (range: '7d' | '30d' | '90d' = '30d') =>
+    request<SlaReportResponse>(`/api/v1/reports/sla${buildQuery({ range })}`),
 
   // --- FASE 3: CATÁLOGO, ÍTEMS Y ABONOS ---
   getProducts: (params?: { q?: string; include_inactive?: boolean }) =>
@@ -2495,4 +2535,138 @@ export const apiClient = {
         skipTenantHeader: true,
       }
     ),
+
+  // --- FASE 24: AUTO-CONFIRMACIÓN DE ENVÍO + VOUCHER (/confirm/:token) ---
+  getOrderConfirmations: (params?: {
+    conversation_id?: string;
+    deal_id?: string;
+    deal_offer_sale_id?: string;
+    status?: string;
+  }) =>
+    request<{ confirmations: OrderConfirmationItem[] }>(
+      `/api/v1/confirmations${buildQuery(params ?? {})}`
+    ),
+
+  createOrderConfirmation: (payload: {
+    conversation_id?: string | null;
+    contact_id?: string | null;
+    deal_id?: string | null;
+    deal_offer_sale_id?: string | null;
+    order_summary_text?: string;
+    expected_amount_cents?: number;
+    expires_in_days?: number;
+    send_to_conversation?: boolean;
+    custom_message?: string;
+    public_base_url?: string;
+  }) =>
+    request<{
+      confirmation: OrderConfirmationItem;
+      public_url: string;
+      confirm_path: string;
+      sent_message: { id: string; body: string; delivery_status: string; mode: string } | null;
+      message_skipped_reason: string | null;
+    }>('/api/v1/confirmations', {
+      method: 'POST',
+      body: {
+        ...payload,
+        public_base_url:
+          payload.public_base_url ??
+          (typeof window !== 'undefined' ? window.location.origin : undefined),
+      },
+    }),
+
+  applyOrderConfirmationPayment: (
+    id: string,
+    payload?: {
+      deal_id?: string;
+      amount_cents?: number;
+      payment_method?: PaymentMethod;
+      reference_code?: string | null;
+      notes?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      payment_id: string;
+      deal_id: string;
+      amount_cents: number;
+      payment_method: PaymentMethod;
+    }>(`/api/v1/confirmations/${encodeURIComponent(id)}/apply-payment`, {
+      method: 'POST',
+      body: payload ?? {},
+    }),
+
+  getPublicOrderConfirm: (token: string) =>
+    request<PublicOrderConfirmResponse>(
+      `/api/v1/public/confirm/${encodeURIComponent(token)}`,
+      { skipAuth: true, skipTenantHeader: true }
+    ),
+
+  uploadPublicConfirmVoucher: async (
+    token: string,
+    file: File
+  ): Promise<{
+    voucher_media_id: string;
+    filename: string;
+    size_bytes: number;
+    storage_backend: 'r2' | 'd1';
+  }> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/public/confirm/${encodeURIComponent(token)}/voucher`,
+      {
+        method: 'POST',
+        body: form,
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        (data as { error?: string }).error || 'No se pudo subir el comprobante.',
+        data
+      );
+    }
+    return data as {
+      voucher_media_id: string;
+      filename: string;
+      size_bytes: number;
+      storage_backend: 'r2' | 'd1';
+    };
+  },
+
+  submitPublicOrderConfirm: (
+    token: string,
+    payload: {
+      customer_full_name: string;
+      customer_document_id: string;
+      customer_phone: string;
+      shipping_type: OrderConfirmationShippingType;
+      courier_name?: string | null;
+      city: string;
+      district?: string | null;
+      shipping_address: string;
+      shipping_reference?: string | null;
+      selected_variant_notes?: string | null;
+      payment_mode: OrderConfirmationPaymentMode;
+      paid_amount_cents?: number;
+      payment_reference_code?: string | null;
+      voucher_media_id?: string | null;
+      customer_notes?: string | null;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      status: string;
+      tracking_token: string | null;
+      courier_name: string;
+      shipping_address: string;
+      has_voucher: boolean;
+    }>(`/api/v1/public/confirm/${encodeURIComponent(token)}`, {
+      method: 'POST',
+      body: payload,
+      skipAuth: true,
+      skipTenantHeader: true,
+    }),
 };

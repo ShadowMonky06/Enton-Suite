@@ -14,6 +14,7 @@ import {
 import { apiLogger } from '../../lib/logger';
 import { storeInboundMediaBytes } from '../../lib/media-storage';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
+import { maybeSendOffHoursAutoReply } from '../../lib/sla-business-hours';
 import {
   downloadMetaWhatsAppMedia,
   isMetaBsuid,
@@ -223,8 +224,8 @@ async function upsertConversationAndInboundMessage(params: {
           `INSERT INTO conversations (
              id, tenant_id, contact_id, company_id, deal_id, channel, external_thread_id,
              subject, status, assigned_to_user_id, unread_count, last_message_preview,
-             last_message_at, last_inbound_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 1, ?, datetime('now'), datetime('now'))`
+             last_message_at, last_inbound_at, waiting_since, first_inbound_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 1, ?, datetime('now'), datetime('now'), datetime('now'), datetime('now'))`
         )
         .bind(
           convId,
@@ -249,6 +250,8 @@ async function upsertConversationAndInboundMessage(params: {
                last_message_preview = ?,
                last_message_at = datetime('now'),
                last_inbound_at = datetime('now'),
+               waiting_since = COALESCE(waiting_since, datetime('now')),
+               first_inbound_at = COALESCE(first_inbound_at, datetime('now')),
                external_thread_id = COALESCE(?, external_thread_id),
                deal_id = COALESCE(deal_id, ?),
                subject = COALESCE(?, subject),
@@ -1100,6 +1103,15 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             preview: parsedMsg.body.trim().slice(0, 140),
             contact_name: profileName,
           });
+          await maybeSendOffHoursAutoReply({
+            env: c.env,
+            ctx: getSafeExecutionCtx(c),
+            tenantId: tenant.id,
+            conversationId: upserted.conversationId,
+            channel: 'WHATSAPP',
+            recipientPhone: externalThreadId,
+            externalThreadId,
+          }).catch(() => undefined);
         }
       }
     }
@@ -1321,6 +1333,18 @@ webhooksRoutes.post('/inbound/:tenant_slug', async (c) => {
       contact_name: d.from_name,
       channel: d.channel,
     });
+    await maybeSendOffHoursAutoReply({
+      env: c.env,
+      ctx: getSafeExecutionCtx(c),
+      tenantId: tenant.id,
+      conversationId: result.conversationId,
+      channel: d.channel,
+      recipientPhone: d.from_phone?.trim() || null,
+      recipientEmail: d.from_email?.trim() || null,
+      externalThreadId:
+        d.from_phone?.trim() || d.from_email?.trim() || d.from_handle?.trim() || null,
+      subject: d.subject?.trim() || null,
+    }).catch(() => undefined);
   }
 
   return c.json(

@@ -12,6 +12,11 @@ import { createId, generateSecretToken, slugify } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { loadTenantTaxConfig } from '../../lib/profitability-engine';
 import {
+  DEFAULT_OFF_HOURS_REPLY,
+  loadTenantSlaConfig,
+  parseBusinessHoursJson,
+} from '../../lib/sla-business-hours';
+import {
   checkMetaWabaSubscription,
   fetchMetaWhatsAppTemplates,
   META_GRAPH_VERSION,
@@ -87,6 +92,21 @@ const patchAutomationSchema = z.object({
   restrict_reps_to_own_records: z.boolean().optional(),
   allow_member_csv_export: z.boolean().optional(),
   lost_reasons: z.array(z.string().min(1).max(80)).min(1).max(20).optional(),
+  sla_enabled: z.boolean().optional(),
+  sla_warning_minutes: z.number().int().min(1).max(1440).optional(),
+  sla_breach_minutes: z.number().int().min(2).max(2880).optional(),
+  sla_auto_reassign_enabled: z.boolean().optional(),
+  sla_auto_reassign_minutes: z.number().int().min(2).max(2880).optional(),
+  business_hours_enabled: z.boolean().optional(),
+  business_hours: z
+    .object({
+      days: z.array(z.number().int().min(0).max(6)).max(7),
+      start: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
+      end: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
+    })
+    .optional(),
+  off_hours_auto_reply_enabled: z.boolean().optional(),
+  off_hours_auto_reply_text: z.string().min(5).max(1000).optional(),
 });
 
 const createCustomFieldSchema = z.object({
@@ -125,7 +145,7 @@ settingsRoutes.use('*', requireAuth, requireTenantContext);
 // Configuración no sensible accesible para todo el equipo del tenant (privacidad, motivos, campos personalizados, módulos y Add-Ons)
 settingsRoutes.get('/workspace-config', async (c) => {
   const tenantId = c.get('tenantId');
-  const [settingsRow, customFieldsRes, addonsRes, taxConfig, activeOffersRow] =
+  const [settingsRow, customFieldsRes, addonsRes, taxConfig, activeOffersRow, slaBundle] =
     await Promise.all([
     c.env.DB.prepare(
       `SELECT restrict_reps_to_own_records, allow_member_csv_export, lost_reasons_json,
@@ -168,6 +188,7 @@ settingsRoutes.get('/workspace-config', async (c) => {
     )
       .bind(tenantId)
       .first<{ cnt: number }>(),
+    loadTenantSlaConfig(c.env.DB, tenantId),
   ]);
 
   const activeExtensions = c.get('tenantActiveExtensions') ?? [];
@@ -203,6 +224,8 @@ settingsRoutes.get('/workspace-config', async (c) => {
     active_offers_count: activeOffersCount,
     require_offer_on_won_active:
       hasProfitability && taxConfig.require_offer_on_won && activeOffersCount > 0,
+    sla_config: slaBundle.config,
+    business_hours_status: slaBundle.business_status,
     custom_fields: customFieldsRes.results.map((cf) => ({
       ...cf,
       required: Number(cf.required ?? 0) === 1,
@@ -1040,8 +1063,12 @@ settingsRoutes.get('/automation', requireOwnerOrAgency, async (c) => {
     };
   }
 
+  const slaBundle = await loadTenantSlaConfig(c.env.DB, tenantId);
+
   return c.json({
     tenant_slug: tenantRow?.slug ?? '',
+    timezone: slaBundle.timezone,
+    business_hours_status: slaBundle.business_status,
     automation: {
       lead_webhook_secret: settings.lead_webhook_secret,
       round_robin_enabled: settings.round_robin_enabled === 1,
@@ -1052,6 +1079,7 @@ settingsRoutes.get('/automation', requireOwnerOrAgency, async (c) => {
       allow_member_csv_export:
         Number(settings.allow_member_csv_export ?? 0) === 1,
       lost_reasons: parseLostReasons(settings.lost_reasons_json),
+      ...slaBundle.config,
     },
   });
 });
@@ -1079,6 +1107,15 @@ settingsRoutes.patch('/automation', requireOwnerOrAgency, async (c) => {
       restrict_reps_to_own_records: number;
       allow_member_csv_export: number;
       lost_reasons_json: string;
+      sla_enabled?: number;
+      sla_warning_minutes?: number;
+      sla_breach_minutes?: number;
+      sla_auto_reassign_enabled?: number;
+      sla_auto_reassign_minutes?: number;
+      business_hours_enabled?: number;
+      business_hours_json?: string;
+      off_hours_auto_reply_enabled?: number;
+      off_hours_auto_reply_text?: string;
     }>();
 
   if (!existing) {
@@ -1136,12 +1173,66 @@ settingsRoutes.patch('/automation', requireOwnerOrAgency, async (c) => {
     ? JSON.stringify(d.lost_reasons.map((r) => r.trim()).filter(Boolean))
     : existing.lost_reasons_json || JSON.stringify(DEFAULT_LOST_REASONS);
 
+  const nextSlaEnabled =
+    typeof d.sla_enabled === 'boolean'
+      ? d.sla_enabled
+        ? 1
+        : 0
+      : Number(existing.sla_enabled ?? 1);
+  const nextSlaWarning = Math.max(
+    1,
+    d.sla_warning_minutes ?? Number(existing.sla_warning_minutes ?? 5)
+  );
+  const nextSlaBreach = Math.max(
+    nextSlaWarning + 1,
+    d.sla_breach_minutes ?? Number(existing.sla_breach_minutes ?? 15)
+  );
+  const nextAutoReassign =
+    typeof d.sla_auto_reassign_enabled === 'boolean'
+      ? d.sla_auto_reassign_enabled
+        ? 1
+        : 0
+      : Number(existing.sla_auto_reassign_enabled ?? 0);
+  const nextAutoReassignMin = Math.max(
+    2,
+    d.sla_auto_reassign_minutes ?? Number(existing.sla_auto_reassign_minutes ?? 20)
+  );
+  const nextBhEnabled =
+    typeof d.business_hours_enabled === 'boolean'
+      ? d.business_hours_enabled
+        ? 1
+        : 0
+      : Number(existing.business_hours_enabled ?? 0);
+  const nextBhJson = d.business_hours
+    ? JSON.stringify({
+        days: Array.from(new Set(d.business_hours.days)).sort((a, b) => a - b),
+        start: d.business_hours.start,
+        end: d.business_hours.end,
+      })
+    : existing.business_hours_json ||
+      JSON.stringify(parseBusinessHoursJson(null));
+  const nextOffHoursEnabled =
+    typeof d.off_hours_auto_reply_enabled === 'boolean'
+      ? d.off_hours_auto_reply_enabled
+        ? 1
+        : 0
+      : Number(existing.off_hours_auto_reply_enabled ?? 0);
+  const nextOffHoursText =
+    d.off_hours_auto_reply_text?.trim() ||
+    existing.off_hours_auto_reply_text?.trim() ||
+    DEFAULT_OFF_HOURS_REPLY;
+
   await c.env.DB.prepare(
     `UPDATE tenant_settings
      SET lead_webhook_secret = ?, round_robin_enabled = ?,
          conversion_webhook_url = ?, conversion_webhook_secret = ?,
          restrict_reps_to_own_records = ?, allow_member_csv_export = ?,
-         lost_reasons_json = ?, updated_at = datetime('now')
+         lost_reasons_json = ?,
+         sla_enabled = ?, sla_warning_minutes = ?, sla_breach_minutes = ?,
+         sla_auto_reassign_enabled = ?, sla_auto_reassign_minutes = ?,
+         business_hours_enabled = ?, business_hours_json = ?,
+         off_hours_auto_reply_enabled = ?, off_hours_auto_reply_text = ?,
+         updated_at = datetime('now')
      WHERE tenant_id = ?`
   )
     .bind(
@@ -1152,9 +1243,20 @@ settingsRoutes.patch('/automation', requireOwnerOrAgency, async (c) => {
       nextRestrictReps,
       nextAllowCsv,
       nextLostReasonsJson,
+      nextSlaEnabled,
+      nextSlaWarning,
+      nextSlaBreach,
+      nextAutoReassign,
+      nextAutoReassignMin,
+      nextBhEnabled,
+      nextBhJson,
+      nextOffHoursEnabled,
+      nextOffHoursText,
       tenantId
     )
     .run();
+
+  const updatedSla = await loadTenantSlaConfig(c.env.DB, tenantId);
 
   return c.json({
     ok: true,
@@ -1163,6 +1265,8 @@ settingsRoutes.patch('/automation', requireOwnerOrAgency, async (c) => {
     restrict_reps_to_own_records: nextRestrictReps === 1,
     allow_member_csv_export: nextAllowCsv === 1,
     lost_reasons: parseLostReasons(nextLostReasonsJson),
+    business_hours_status: updatedSla.business_status,
+    ...updatedSla.config,
   });
 });
 

@@ -5,6 +5,7 @@ import { recordAuditLog } from '../../lib/audit';
 import { dispatchDealPurchaseCapi } from '../../lib/deal-capi';
 import { buildFulfillmentStockToggleStatements } from '../../lib/deal-offer-sales';
 import { createId, slugify } from '../../lib/ids';
+import { hydrateMediaSummary, MediaCategory } from '../../lib/media-storage';
 import {
   computeSaleFinancials,
   loadTenantTaxConfig,
@@ -2586,7 +2587,8 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
   const statusFilter = c.req.query('status') || 'all';
   const q = c.req.query('q')?.trim().toLowerCase();
 
-  const [tenantRow, taxConfig, salesRes, varsRes] = await Promise.all([
+  const [tenantRow, taxConfig, salesRes, varsRes, confirmationsRes] =
+    await Promise.all([
     c.env.DB.prepare('SELECT name, currency FROM tenants WHERE id = ?')
       .bind(tenantId)
       .first<{ name: string; currency: string }>(),
@@ -2645,7 +2647,80 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
     )
       .bind(tenantId)
       .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT oc.id, oc.token, oc.deal_offer_sale_id, oc.status, oc.confirmed_at,
+              oc.payment_mode, oc.paid_amount_cents, oc.payment_reference_code,
+              oc.payment_applied_id, oc.voucher_media_id,
+              mf.id AS mf_id, mf.category AS mf_category, mf.filename AS mf_filename,
+              mf.content_type AS mf_content_type, mf.size_bytes AS mf_size_bytes,
+              mf.storage_backend AS mf_storage_backend, mf.is_public AS mf_is_public,
+              mf.created_at AS mf_created_at
+       FROM order_confirmations oc
+       LEFT JOIN media_files mf ON mf.id = oc.voucher_media_id AND mf.tenant_id = oc.tenant_id
+       WHERE oc.tenant_id = ? AND oc.deal_offer_sale_id IS NOT NULL
+       ORDER BY oc.created_at DESC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
   ]);
+
+  const origin = new URL(c.req.url).origin;
+  const latestConfBySale = new Map<
+    string,
+    {
+      id: string;
+      token: string;
+      status: string;
+      confirmed_at: string | null;
+      payment_mode: string | null;
+      paid_amount_cents: number;
+      payment_reference_code: string | null;
+      payment_applied_id: string | null;
+      voucher_signed_url: string | null;
+      voucher_filename: string | null;
+    }
+  >();
+  for (const row of confirmationsRes.results) {
+    const sid = String(row.deal_offer_sale_id);
+    if (latestConfBySale.has(sid)) continue;
+    let voucherUrl: string | null = null;
+    let voucherFilename: string | null = null;
+    if (row.mf_id) {
+      const hydrated = await hydrateMediaSummary(
+        {
+          id: String(row.mf_id),
+          tenant_id: tenantId,
+          category: String(row.mf_category) as MediaCategory,
+          filename: String(row.mf_filename),
+          content_type: String(row.mf_content_type),
+          size_bytes: Number(row.mf_size_bytes ?? 0),
+          storage_backend: row.mf_storage_backend === 'r2' ? 'r2' : 'd1',
+          is_public: Number(row.mf_is_public ?? 0),
+          created_at: String(row.mf_created_at),
+        },
+        origin,
+        c.env.JWT_SECRET
+      );
+      voucherUrl = hydrated.signed_url;
+      voucherFilename = hydrated.filename;
+    }
+    latestConfBySale.set(sid, {
+      id: String(row.id),
+      token: String(row.token),
+      status: String(row.status),
+      confirmed_at: row.confirmed_at ? String(row.confirmed_at) : null,
+      payment_mode: row.payment_mode ? String(row.payment_mode) : null,
+      paid_amount_cents: Number(row.paid_amount_cents ?? 0),
+      payment_reference_code: row.payment_reference_code
+        ? String(row.payment_reference_code)
+        : null,
+      payment_applied_id: row.payment_applied_id
+        ? String(row.payment_applied_id)
+        : null,
+      voucher_signed_url: voucherUrl,
+      voucher_filename: voucherFilename,
+    });
+  }
 
   const varsBySale = new Map<string, Array<Record<string, unknown>>>();
   for (const v of varsRes.results) {
@@ -2776,6 +2851,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
       delivered_at: r.delivered_at ? String(r.delivered_at) : null,
       returned_at: r.returned_at ? String(r.returned_at) : null,
       variants: varsBySale.get(String(r.id)) ?? [],
+      confirmation: latestConfBySale.get(String(r.id)) ?? null,
     };
   });
 

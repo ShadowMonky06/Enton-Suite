@@ -70,6 +70,11 @@ const PublicOrderTrackingPage = lazy(() =>
     default: m.PublicOrderTrackingPage,
   }))
 );
+const PublicOrderConfirmPage = lazy(() =>
+  import('./features/public/PublicOrderConfirmPage').then((m) => ({
+    default: m.PublicOrderConfirmPage,
+  }))
+);
 const CatalogPage = lazy(() =>
   import('./features/catalog/CatalogPage').then((m) => ({
     default: m.CatalogPage,
@@ -226,6 +231,7 @@ const AppRoutes: React.FC = () => {
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/book/:tenantSlug" element={<PublicBookingPage />} />
           <Route path="/track/:token" element={<PublicOrderTrackingPage />} />
+          <Route path="/confirm/:token" element={<PublicOrderConfirmPage />} />
 
           {/* Vista de Agencia (Multi-Tenant Super Admin) */}
           <Route

@@ -38,6 +38,7 @@ import {
   getContactWhatsAppDisplay,
 } from '../../lib/formatters';
 import { CommissionsPanel } from '../profitability/CommissionsPanel';
+import { SlaVelocityPanel } from './SlaVelocityPanel';
 
 type ReportTab = 'daily' | 'operational' | 'commercial' | 'commissions';
 type CommercialRange = '7d' | '30d' | '90d' | 'month' | 'all' | 'custom';
@@ -657,6 +658,7 @@ export const ReportsPage: React.FC = () => {
       {/* ==================== PESTAÑA 2: REPORTE OPERACIONAL ==================== */}
       {tab === 'operational' && (
         <div className="space-y-5">
+          <SlaVelocityPanel />
           {opLoading || !opData ? (
             <p className="text-center text-xs text-slate-400 py-10">
               Analizando cuellos de botella y SLA en tiempo real...
