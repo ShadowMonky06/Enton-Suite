@@ -434,26 +434,40 @@ export const AgencySaasPage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             {
-              label: 'D1 Tamaño DB (Free 500 MB)',
+              label: 'D1 Tamaño DB',
+              cadence: 'Acumulado',
+              cadenceCls:
+                'bg-amber-500/10 border-amber-500/30 text-amber-300',
               value: `${cf.d1_est_mb} / ${cf.d1_free_limit_mb} MB`,
+              hint: 'Tope fijo total por BD · no se reinicia',
               pct: cf.d1_free_size_pct,
               icon: Database,
             },
             {
-              label: 'D1 Escrituras hoy (Free 100k)',
-              value: `~${cf.d1_est_writes_today.toLocaleString('es-PE')} / 100k`,
+              label: 'D1 Escrituras',
+              cadence: 'Diario',
+              cadenceCls: 'bg-sky-500/10 border-sky-500/30 text-sky-300',
+              value: `~${cf.d1_est_writes_today.toLocaleString('es-PE')} / 100k al día`,
+              hint: 'Se reinicia todos los días (00:00 UTC)',
               pct: cf.d1_free_writes_pct,
               icon: ShieldCheck,
             },
             {
-              label: 'R2 Media (Free 10 GB)',
-              value: `${cf.r2_used_gb} / ${cf.r2_free_limit_gb} GB`,
+              label: 'R2 Media',
+              cadence: 'Mensual',
+              cadenceCls:
+                'bg-violet-500/10 border-violet-500/30 text-violet-300',
+              value: `${cf.r2_used_gb} / ${cf.r2_free_limit_gb} GB / mes`,
+              hint: 'Cuota mensual de almacenamiento · $0 tráfico',
               pct: cf.r2_free_pct,
               icon: HardDrive,
             },
             {
-              label: 'Workers AI hoy (Free 10k Neurons)',
-              value: `~${cf.ai_est_neurons_today.toLocaleString('es-PE')} / 10k`,
+              label: 'Workers AI',
+              cadence: 'Diario',
+              cadenceCls: 'bg-sky-500/10 border-sky-500/30 text-sky-300',
+              value: `~${cf.ai_est_neurons_today.toLocaleString('es-PE')} / 10k al día`,
+              hint: 'Neurons diarios · se reinicia 00:00 UTC',
               pct: cf.ai_free_pct,
               icon: Cpu,
             },
@@ -465,13 +479,20 @@ export const AgencySaasPage: React.FC = () => {
                 className="p-3 rounded-xl bg-slate-950/80 border border-slate-800/80 space-y-2"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 text-slate-400 font-medium truncate">
+                  <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold truncate">
                     <Icon className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
                     {m.label}
                   </span>
-                  <span className="font-bold tabular-nums text-slate-200 shrink-0">
-                    {m.pct}%
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md border text-[10px] font-semibold leading-none ${m.cadenceCls}`}
+                    >
+                      {m.cadence}
+                    </span>
+                    <span className="font-bold tabular-nums text-slate-200">
+                      {m.pct}%
+                    </span>
+                  </div>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
@@ -479,9 +500,14 @@ export const AgencySaasPage: React.FC = () => {
                     style={{ width: `${Math.max(2, m.pct)}%` }}
                   />
                 </div>
-                <p className="text-[11px] font-semibold tabular-nums text-slate-300">
-                  {m.value}
-                </p>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-semibold tabular-nums text-slate-200">
+                    {m.value}
+                  </p>
+                  <p className="text-[10px] text-slate-400 leading-tight">
+                    {m.hint}
+                  </p>
+                </div>
               </div>
             );
           })}
