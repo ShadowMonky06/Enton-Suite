@@ -842,6 +842,7 @@ export const apiClient = {
         id: string;
         delivery_status: InboxMessage['delivery_status'];
         error_message: string | null;
+        metadata_json?: string | null;
       }>;
       whatsapp_window?: ConversationDetail['whatsapp_window'];
     }>(
@@ -857,6 +858,7 @@ export const apiClient = {
       direction: Exclude<MessageDirection, 'inbound'>;
       subject?: string | null;
       attachment_media_id?: string | null;
+      reply_to_message_id?: string | null;
       message_type?: 'text' | 'template';
       template_name?: string;
       template_language?: string;
@@ -866,6 +868,23 @@ export const apiClient = {
     request<{ message: InboxMessage; mode: 'live' | 'sandbox' }>(
       `/api/v1/inbox/conversations/${conversationId}/messages`,
       { method: 'POST', body: payload }
+    ),
+
+  reactToMessage: (conversationId: string, messageId: string, emoji: string) =>
+    request<{
+      ok: boolean;
+      message_id: string;
+      emoji: string;
+      reactions: Array<{
+        emoji: string;
+        actor: 'agent' | 'contact';
+        actor_id: string;
+        actor_name?: string;
+        ts?: string;
+      }>;
+    }>(
+      `/api/v1/inbox/conversations/${conversationId}/messages/${messageId}/react`,
+      { method: 'POST', body: { emoji } }
     ),
 
   // --- MEDIA / CLOUDFLARE R2 ---

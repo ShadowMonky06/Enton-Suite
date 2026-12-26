@@ -359,6 +359,90 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
         </div>
       )}
 
+      {/* Visor diagnóstico del último webhook Meta (cero secretos — inspecciona wa_id, @usuario y BSUID) */}
+      {channel?.last_webhook_diagnostic && (
+        <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="font-semibold text-slate-200 flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />
+              Diagnóstico del último webhook de Meta (sin secretos)
+            </p>
+            <span className="text-[10px] text-slate-400">
+              {formatDateTime(channel.last_webhook_diagnostic.received_at)} ·{' '}
+              {channel.last_webhook_diagnostic.raw_messages_count} msg(s) ·{' '}
+              {channel.last_webhook_diagnostic.raw_statuses_count} acuse(s)
+            </span>
+          </div>
+
+          {channel.last_webhook_diagnostic.contact_fields_seen && (
+            <>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                <span
+                  className={`px-2 py-0.5 rounded-full border ${
+                    channel.last_webhook_diagnostic.contact_fields_seen.has_wa_id ||
+                    channel.last_webhook_diagnostic.contact_fields_seen.has_from
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  Teléfono (wa_id/from):{' '}
+                  {channel.last_webhook_diagnostic.contact_fields_seen.has_wa_id ||
+                  channel.last_webhook_diagnostic.contact_fields_seen.has_from
+                    ? 'Enviado por Meta'
+                    : 'Omitido por privacidad Meta'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border ${
+                    channel.last_webhook_diagnostic.contact_fields_seen.has_username
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  @usuario (profile.username):{' '}
+                  {channel.last_webhook_diagnostic.contact_fields_seen.has_username
+                    ? 'Enviado'
+                    : 'No enviado'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border ${
+                    channel.last_webhook_diagnostic.contact_fields_seen.has_user_id ||
+                    channel.last_webhook_diagnostic.contact_fields_seen.has_from_user_id
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  BSUID (user_id):{' '}
+                  {channel.last_webhook_diagnostic.contact_fields_seen.has_user_id ||
+                  channel.last_webhook_diagnostic.contact_fields_seen.has_from_user_id
+                    ? `Presente${
+                        channel.last_webhook_diagnostic.contact_fields_seen
+                          .sample_country_prefix
+                          ? ` (${channel.last_webhook_diagnostic.contact_fields_seen.sample_country_prefix})`
+                          : ''
+                      }`
+                    : 'No presente'}
+                </span>
+                {channel.last_webhook_diagnostic.msg_types.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                    Tipos: {channel.last_webhook_diagnostic.msg_types.join(', ')}
+                  </span>
+                )}
+              </div>
+
+              {!channel.last_webhook_diagnostic.contact_fields_seen.has_wa_id &&
+                !channel.last_webhook_diagnostic.contact_fields_seen.has_from &&
+                (channel.last_webhook_diagnostic.contact_fields_seen.has_user_id ||
+                  channel.last_webhook_diagnostic.contact_fields_seen
+                    .has_from_user_id) && (
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Meta omitió el número telefónico en el último mensaje por su política de privacidad BSUID/Usernames (esto ocurre igual con o sin Tech Provider). Enton Suite igual puede responder usando el BSUID y puedes guardar el número manualmente desde el panel Info CRM del chat.
+                  </p>
+                )}
+            </>
+          )}
+        </div>
+      )}
+
       {/* Advertencia operativa antes de migrar un número activo */}
       <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-200">
         <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />

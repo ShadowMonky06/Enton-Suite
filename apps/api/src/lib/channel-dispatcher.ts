@@ -5,6 +5,7 @@ import {
   MetaAttachmentSendPayload,
   MetaTemplateSendPayload,
   sendMetaWhatsAppMessage,
+  sendMetaWhatsAppReaction,
 } from './whatsapp-meta';
 
 export interface TenantChannelRow {
@@ -42,6 +43,7 @@ export async function dispatchOutboundMessage(params: {
   body: string;
   template?: MetaTemplateSendPayload;
   attachment?: MetaAttachmentSendPayload;
+  replyToExternalMessageId?: string | null;
   conversationId: string;
   messageId: string;
 }): Promise<DispatchResult> {
@@ -91,6 +93,7 @@ export async function dispatchOutboundMessage(params: {
       body: params.body,
       template: params.template,
       attachment: params.attachment,
+      replyToExternalMessageId: params.replyToExternalMessageId,
     });
 
     return {
@@ -234,5 +237,59 @@ export async function dispatchOutboundMessage(params: {
     externalMessageId: `sandbox_${params.messageId}`,
     errorMessage: null,
     mode: 'sandbox',
+  };
+}
+
+export async function dispatchOutboundReaction(params: {
+  channelConfig: TenantChannelRow | null;
+  secretKeyMaterial: string | null;
+  recipientPhone: string | null;
+  externalThreadId: string | null;
+  targetExternalMessageId: string | null;
+  emoji: string;
+}): Promise<{ ok: boolean; mode: 'live' | 'sandbox'; errorMessage: string | null }> {
+  const cfg = params.channelConfig;
+  if (
+    !cfg ||
+    cfg.provider !== 'WHATSAPP_CLOUD' ||
+    cfg.status !== 'connected' ||
+    !params.targetExternalMessageId ||
+    params.targetExternalMessageId.startsWith('sandbox_')
+  ) {
+    return { ok: true, mode: 'sandbox', errorMessage: null };
+  }
+
+  let parsedConfig: Record<string, string> = {};
+  try {
+    parsedConfig = JSON.parse(cfg.config_json || '{}') as Record<string, string>;
+  } catch {
+    parsedConfig = {};
+  }
+
+  let accessToken = '';
+  try {
+    accessToken =
+      (await decryptSecret(parsedConfig.access_token, params.secretKeyMaterial)) ??
+      '';
+  } catch {
+    return {
+      ok: false,
+      mode: 'live',
+      errorMessage: 'No se pudo descifrar el Access Token de WhatsApp.',
+    };
+  }
+
+  const res = await sendMetaWhatsAppReaction({
+    phoneNumberId: cfg.external_id?.trim() ?? '',
+    accessToken,
+    recipientPhone: params.recipientPhone || params.externalThreadId || '',
+    targetExternalMessageId: params.targetExternalMessageId,
+    emoji: params.emoji,
+  });
+
+  return {
+    ok: res.ok,
+    mode: 'live',
+    errorMessage: res.errorMessage,
   };
 }

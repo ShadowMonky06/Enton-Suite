@@ -544,7 +544,8 @@ export async function fetchMetaWhatsAppTemplates(params: {
 }
 
 /**
- * Envía un mensaje de texto o una plantilla aprobada vía Meta WhatsApp Cloud API.
+ * Envía un mensaje de texto, adjunto (incl. notas de voz OGG/Opus con voice:true),
+ * respuesta citada (`context.message_id`) o plantilla aprobada vía Meta WhatsApp Cloud API.
  */
 export async function sendMetaWhatsAppMessage(params: {
   phoneNumberId: string;
@@ -553,6 +554,7 @@ export async function sendMetaWhatsAppMessage(params: {
   body?: string;
   template?: MetaTemplateSendPayload;
   attachment?: MetaAttachmentSendPayload;
+  replyToExternalMessageId?: string | null;
 }): Promise<MetaSendResult> {
   const rawRecipient = params.recipientPhone?.trim() || '';
   const recipientIsBsuid = isMetaBsuid(rawRecipient);
@@ -572,6 +574,12 @@ export async function sendMetaWhatsAppMessage(params: {
   const targetField = recipientIsBsuid
     ? { recipient: targetValue }
     : { to: targetValue };
+  const replyContext =
+    params.replyToExternalMessageId &&
+    params.replyToExternalMessageId.trim() &&
+    !params.replyToExternalMessageId.startsWith('sandbox_')
+      ? { context: { message_id: params.replyToExternalMessageId.trim() } }
+      : {};
 
   let payload: Record<string, unknown>;
   if (params.template) {
@@ -595,6 +603,7 @@ export async function sendMetaWhatsAppMessage(params: {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       ...targetField,
+      ...replyContext,
       type: 'template',
       template: {
         name: params.template.name.trim(),
@@ -610,6 +619,7 @@ export async function sendMetaWhatsAppMessage(params: {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         ...targetField,
+        ...replyContext,
         type: 'image',
         image: {
           link: params.attachment.url,
@@ -621,6 +631,7 @@ export async function sendMetaWhatsAppMessage(params: {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         ...targetField,
+        ...replyContext,
         type: 'video',
         video: {
           link: params.attachment.url,
@@ -628,18 +639,31 @@ export async function sendMetaWhatsAppMessage(params: {
         },
       };
     } else if (ct.startsWith('audio/')) {
+      if (ct.includes('webm')) {
+        return {
+          ok: false,
+          externalMessageId: null,
+          errorMessage:
+            'Meta WhatsApp no acepta audio WebM sin convertir. Usa nota de voz (OGG/Opus), M4A o MP3.',
+        };
+      }
+      const isOggOpus = ct.includes('ogg');
       payload = {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         ...targetField,
+        ...replyContext,
         type: 'audio',
-        audio: { link: params.attachment.url },
+        audio: isOggOpus
+          ? { link: params.attachment.url, voice: true }
+          : { link: params.attachment.url },
       };
     } else {
       payload = {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         ...targetField,
+        ...replyContext,
         type: 'document',
         document: {
           link: params.attachment.url,
@@ -653,6 +677,7 @@ export async function sendMetaWhatsAppMessage(params: {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       ...targetField,
+      ...replyContext,
       type: 'text',
       text: { preview_url: true, body: params.body ?? '' },
     };
@@ -702,6 +727,94 @@ export async function sendMetaWhatsAppMessage(params: {
       ok: false,
       externalMessageId: null,
       errorMessage: 'Error de red al enviar por Meta WhatsApp Cloud API.',
+    };
+  }
+}
+
+/**
+ * Envía (o quita si `emoji` es cadena vacía) una reacción con emoji sobre un mensaje
+ * existente de Meta WhatsApp Cloud API.
+ */
+export async function sendMetaWhatsAppReaction(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  recipientPhone: string;
+  targetExternalMessageId: string;
+  emoji: string;
+}): Promise<MetaSendResult> {
+  const rawRecipient = params.recipientPhone?.trim() || '';
+  const recipientIsBsuid = isMetaBsuid(rawRecipient);
+  const targetValue = recipientIsBsuid
+    ? rawRecipient
+    : normalizePhoneDigits(rawRecipient);
+  const targetMsgId = params.targetExternalMessageId.trim();
+
+  if (
+    !params.phoneNumberId.trim() ||
+    !params.accessToken.trim() ||
+    !targetValue ||
+    !targetMsgId ||
+    targetMsgId.startsWith('sandbox_')
+  ) {
+    return {
+      ok: false,
+      externalMessageId: null,
+      errorMessage: 'No se pudo enviar la reacción (falta ID de mensaje Meta o destinatario).',
+    };
+  }
+
+  const targetField = recipientIsBsuid
+    ? { recipient: targetValue }
+    : { to: targetValue };
+
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    ...targetField,
+    type: 'reaction',
+    reaction: {
+      message_id: targetMsgId,
+      emoji: params.emoji,
+    },
+  };
+
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(params.phoneNumberId.trim())}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.accessToken.trim()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id: string }>;
+      error?: { message?: string; code?: number; error_user_msg?: string };
+    };
+    if (!res.ok) {
+      return {
+        ok: false,
+        externalMessageId: null,
+        errorMessage:
+          json.error?.error_user_msg ||
+          json.error?.message ||
+          `WhatsApp Cloud API HTTP ${res.status}`,
+        errorCode: json.error?.code,
+      };
+    }
+    return {
+      ok: true,
+      externalMessageId: json.messages?.[0]?.id ?? null,
+      errorMessage: null,
+    };
+  } catch {
+    return {
+      ok: false,
+      externalMessageId: null,
+      errorMessage: 'Error de red enviando reacción a Meta WhatsApp.',
     };
   }
 }
@@ -811,6 +924,7 @@ export interface MetaRawInboundMessage {
   from_username?: string;
   type?: string;
   timestamp?: string;
+  context?: { id?: string; from?: string };
   referral?: MetaInboundReferral;
   system?: {
     type?: string;
@@ -848,6 +962,9 @@ export function parseMetaInboundMessage(msg: MetaRawInboundMessage): {
   const baseMeta: Record<string, unknown> = {
     provider: 'WHATSAPP_CLOUD',
     wa_type: type,
+    ...(msg.context?.id
+      ? { reply_to_external_message_id: msg.context.id }
+      : {}),
     ...(msg.referral
       ? {
           referral: {

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   dispatchOutboundMessage,
+  dispatchOutboundReaction,
   TenantChannelRow,
 } from '../../lib/channel-dispatcher';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
@@ -46,6 +47,7 @@ const sendMessageSchema = z
     direction: z.enum(['outbound', 'internal_note']).default('outbound'),
     subject: z.string().nullable().optional(),
     attachment_media_id: z.string().max(80).nullable().optional(),
+    reply_to_message_id: z.string().max(80).nullable().optional(),
     message_type: z.enum(['text', 'template']).optional().default('text'),
     template_name: z.string().min(1).max(120).optional(),
     template_language: z.string().min(2).max(15).optional().default('es'),
@@ -71,6 +73,10 @@ const patchConversationSchema = z.object({
 
 const simulateInboundSchema = z.object({
   body: z.string().min(1).max(2000),
+});
+
+const reactMessageSchema = z.object({
+  emoji: z.string().max(16).default(''),
 });
 
 const createQuickReplySchema = z.object({
@@ -528,7 +534,15 @@ inboxRoutes.get('/conversations/:id', async (c) => {
   const contactId = String(conv.contact_id);
   const companyId = conv.company_id ? String(conv.company_id) : null;
 
-  const [messagesRes, contactRow, companyRow, dealsRes, stagesRes, channelRow] =
+  const [
+    messagesRes,
+    contactRow,
+    companyRow,
+    dealsRes,
+    stagesRes,
+    channelRow,
+    contactTagsRes,
+  ] =
     await Promise.all([
       c.env.DB.prepare(
         `SELECT m.*, u.name AS sender_user_name,
@@ -599,6 +613,15 @@ inboxRoutes.get('/conversations/:id', async (c) => {
           external_id: string | null;
           config_json: string;
         }>(),
+      c.env.DB.prepare(
+        `SELECT t.id, t.name, t.color
+         FROM entity_tags et
+         JOIN tags t ON t.id = et.tag_id AND t.tenant_id = et.tenant_id
+         WHERE et.tenant_id = ? AND et.entity_type = 'contact' AND et.entity_id = ?
+         ORDER BY t.name ASC`
+      )
+        .bind(tenantId, contactId)
+        .all(),
     ]);
 
   let parsedChCfg: Record<string, string> = {};
@@ -735,6 +758,7 @@ inboxRoutes.get('/conversations/:id', async (c) => {
       company: companyRow,
       deals: dealsRes.results,
       stages: stagesRes.results,
+      tags: contactTagsRes.results,
     },
   });
 });
@@ -793,14 +817,19 @@ inboxRoutes.get('/conversations/:id/delta', async (c) => {
           .all<Record<string, unknown>>()
       : Promise.resolve({ results: [] as Record<string, unknown>[] }),
     c.env.DB.prepare(
-      `SELECT id, delivery_status, error_message
+      `SELECT id, delivery_status, error_message, metadata_json
        FROM messages
-       WHERE tenant_id = ? AND conversation_id = ? AND direction = 'outbound'
+       WHERE tenant_id = ? AND conversation_id = ?
        ORDER BY created_at DESC, rowid DESC
-       LIMIT 25`
+       LIMIT 40`
     )
       .bind(tenantId, convId)
-      .all<{ id: string; delivery_status: string; error_message: string | null }>(),
+      .all<{
+        id: string;
+        delivery_status: string;
+        error_message: string | null;
+        metadata_json: string | null;
+      }>(),
     conv.channel === 'WHATSAPP'
       ? c.env.DB.prepare(
           `SELECT provider, status FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
@@ -943,6 +972,41 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     );
   }
 
+  // Resolver mensaje citado (context.message_id para Meta WhatsApp + snapshot en metadata_json)
+  let replyToExternalMessageId: string | null = null;
+  let replyToSnapshot: {
+    id: string;
+    body: string;
+    sender_type: string;
+    sender_name: string | null;
+  } | null = null;
+  const replyToId = d.reply_to_message_id?.trim() || null;
+  if (replyToId) {
+    const targetReply = await c.env.DB.prepare(
+      `SELECT m.id, m.body, m.sender_type, m.external_message_id, u.name AS sender_user_name
+       FROM messages m
+       LEFT JOIN users u ON u.id = m.sender_user_id
+       WHERE m.id = ? AND m.conversation_id = ? AND m.tenant_id = ?`
+    )
+      .bind(replyToId, conv.id, tenantId)
+      .first<{
+        id: string;
+        body: string;
+        sender_type: string;
+        external_message_id: string | null;
+        sender_user_name: string | null;
+      }>();
+    if (targetReply) {
+      replyToExternalMessageId = targetReply.external_message_id;
+      replyToSnapshot = {
+        id: targetReply.id,
+        body: (targetReply.body || '').trim().slice(0, 140),
+        sender_type: targetReply.sender_type,
+        sender_name: targetReply.sender_user_name ?? null,
+      };
+    }
+  }
+
   const userCaption = (d.body ?? '').trim();
   const textBody = isTemplate
     ? userCaption ||
@@ -1019,6 +1083,7 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
             filename: hydratedAttachment.filename,
           }
         : undefined,
+      replyToExternalMessageId,
       conversationId: conv.id,
       messageId: msgId,
     });
@@ -1041,10 +1106,12 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
         template_name: d.template_name,
         template_language: d.template_language,
         template_params: templateParams,
+        ...(replyToSnapshot ? { reply_to: replyToSnapshot } : {}),
       }
     : {
         mode: dispatchMode,
         message_type: hydratedAttachment ? 'attachment' : 'text',
+        ...(replyToSnapshot ? { reply_to: replyToSnapshot } : {}),
       };
 
   const stmts: D1PreparedStatement[] = [
@@ -1132,6 +1199,156 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     },
     201
   );
+});
+
+// Reaccionar con emoji (o quitar reacción con emoji="") a un mensaje de la conversación
+inboxRoutes.post('/conversations/:id/messages/:messageId/react', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const convId = c.req.param('id');
+  const messageId = c.req.param('messageId');
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = reactMessageSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Emoji inválido.' }, 400);
+  }
+  const emoji = parsed.data.emoji.trim();
+
+  const conv = await c.env.DB.prepare(
+    `SELECT cv.id, cv.channel, cv.external_thread_id, cv.assigned_to_user_id,
+            ct.phone AS contact_phone, ct.whatsapp_bsuid AS contact_whatsapp_bsuid
+     FROM conversations cv
+     JOIN contacts ct ON ct.id = cv.contact_id AND ct.tenant_id = cv.tenant_id
+     WHERE cv.id = ? AND cv.tenant_id = ?`
+  )
+    .bind(convId, tenantId)
+    .first<{
+      id: string;
+      channel: 'WHATSAPP' | 'EMAIL' | 'INSTAGRAM' | 'WEBCHAT';
+      external_thread_id: string | null;
+      assigned_to_user_id: string | null;
+      contact_phone: string | null;
+      contact_whatsapp_bsuid: string | null;
+    }>();
+
+  if (!conv) {
+    return c.json({ error: 'Conversación no encontrada.' }, 404);
+  }
+  if (repRestricted && conv.assigned_to_user_id !== user.userId) {
+    return c.json({ error: 'No tienes acceso a esta conversación.' }, 403);
+  }
+
+  const targetMsg = await c.env.DB.prepare(
+    `SELECT id, external_message_id, metadata_json
+     FROM messages
+     WHERE id = ? AND conversation_id = ? AND tenant_id = ?`
+  )
+    .bind(messageId, convId, tenantId)
+    .first<{
+      id: string;
+      external_message_id: string | null;
+      metadata_json: string | null;
+    }>();
+
+  if (!targetMsg) {
+    return c.json({ error: 'Mensaje no encontrado.' }, 404);
+  }
+
+  let meta: Record<string, unknown> = {};
+  try {
+    meta = JSON.parse(targetMsg.metadata_json || '{}') as Record<string, unknown>;
+  } catch {
+    meta = {};
+  }
+
+  const prevReactions = Array.isArray(meta.reactions)
+    ? (meta.reactions as Array<{
+        emoji: string;
+        actor: 'agent' | 'contact';
+        actor_id: string;
+        actor_name?: string;
+        ts?: string;
+      }>)
+    : [];
+
+  const existingSame = prevReactions.find(
+    (r) => r.actor === 'agent' && r.actor_id === user.userId && r.emoji === emoji
+  );
+  const effectiveEmoji = existingSame ? '' : emoji;
+
+  if (conv.channel === 'WHATSAPP') {
+    const channelRow = await c.env.DB.prepare(
+      `SELECT * FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
+      .bind(tenantId)
+      .first<TenantChannelRow>();
+
+    const dispatch = await dispatchOutboundReaction({
+      channelConfig: channelRow,
+      secretKeyMaterial: resolveSecretKeyMaterial(c.env),
+      recipientPhone:
+        conv.contact_phone ||
+        conv.contact_whatsapp_bsuid ||
+        conv.external_thread_id,
+      externalThreadId: conv.external_thread_id,
+      targetExternalMessageId: targetMsg.external_message_id,
+      emoji: effectiveEmoji,
+    });
+
+    if (!dispatch.ok) {
+      return c.json(
+        { error: dispatch.errorMessage || 'Meta rechazó la reacción.' },
+        422
+      );
+    }
+  }
+
+  const filtered = prevReactions.filter(
+    (r) => !(r.actor === 'agent' && r.actor_id === user.userId)
+  );
+  const nextReactions = effectiveEmoji
+    ? [
+        ...filtered,
+        {
+          emoji: effectiveEmoji,
+          actor: 'agent' as const,
+          actor_id: user.userId,
+          actor_name: user.name,
+          ts: new Date().toISOString(),
+        },
+      ]
+    : filtered;
+
+  const nextMetaJson = JSON.stringify({
+    ...meta,
+    reactions: nextReactions,
+  });
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE messages SET metadata_json = ? WHERE id = ? AND tenant_id = ?`
+    ).bind(nextMetaJson, targetMsg.id, tenantId),
+    c.env.DB.prepare(
+      `UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
+    ).bind(convId, tenantId),
+    buildBumpInboxVersionStmt(c.env.DB, tenantId),
+  ]);
+
+  publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+    type: 'status_update',
+    conversation_id: convId,
+    assigned_to_user_id: conv.assigned_to_user_id,
+    channel: conv.channel,
+  });
+
+  return c.json({
+    ok: true,
+    message_id: targetMsg.id,
+    emoji: effectiveEmoji,
+    reactions: nextReactions,
+  });
 });
 
 // Actualizar estado, asesor asignado o negocio vinculado

@@ -17,14 +17,20 @@ import {
   Lock,
   Mail,
   MessageCircle,
+  Mic,
   MoreVertical,
   Paperclip,
+  Pencil,
   Plus,
+  Reply,
   RotateCcw,
   Search,
   Send,
   ShoppingBag,
+  SmilePlus,
   Sparkles,
+  Tag as TagIcon,
+  Trash2,
   UserRound,
   Volume2,
   VolumeX,
@@ -48,12 +54,19 @@ import {
 } from '../../lib/formatters';
 import { getTenantEnabledModules } from '../../lib/modules';
 import {
+  formatVoiceDuration,
+  pickPreferredVoiceMime,
+  remuxWebmOpusToOgg,
+} from '../../lib/voice-recorder';
+import {
   ConversationDetail,
   ConversationStatus,
   InboxChannel,
   InboxMessage,
   LifecycleStage,
   MediaFileSummary,
+  MessageReaction,
+  MessageReplySnapshot,
   MetaWhatsAppTemplate,
   QuickReply,
   WonSalePayload,
@@ -117,6 +130,30 @@ const CHANNEL_META: Record<
     icon: Globe,
   },
 };
+
+const QUICK_REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '🙏', '🔥'];
+
+function parseMessageMetadata(raw?: string | null): {
+  reply_to: MessageReplySnapshot | null;
+  reactions: MessageReaction[];
+} {
+  if (!raw) return { reply_to: null, reactions: [] };
+  try {
+    const parsed = JSON.parse(raw) as {
+      reply_to?: MessageReplySnapshot | null;
+      reactions?: MessageReaction[];
+    };
+    return {
+      reply_to:
+        parsed.reply_to && typeof parsed.reply_to.body === 'string'
+          ? parsed.reply_to
+          : null,
+      reactions: Array.isArray(parsed.reactions) ? parsed.reactions : [],
+    };
+  } catch {
+    return { reply_to: null, reactions: [] };
+  }
+}
 
 function interpolateTemplate(
   body: string,
@@ -192,6 +229,32 @@ export const InboxPage: React.FC = () => {
   const [pendingAttachment, setPendingAttachment] =
     useState<MediaFileSummary | null>(null);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+
+  // Fase 20: Responder citando, reacciones emoji, notas de voz y edición rápida en Info CRM
+  const [replyTarget, setReplyTarget] = useState<{
+    id: string;
+    body: string;
+    senderLabel: string;
+  } | null>(null);
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(
+    null
+  );
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [sendingVoice, setSendingVoice] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceTimerRef = useRef<number | null>(null);
+  const voiceDiscardRef = useRef(false);
+
+  const [editingContactInline, setEditingContactInline] = useState(false);
+  const [editFirstName, setEditFirstName] = useState('');
+  const [editLastName, setEditLastName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editWaUser, setEditWaUser] = useState('');
+  const [editCity, setEditCity] = useState('');
+  const [editInterest, setEditInterest] = useState('');
 
   // Modals
   const [newConvOpen, setNewConvOpen] = useState(false);
@@ -368,6 +431,10 @@ export const InboxPage: React.FC = () => {
                     ...m,
                     delivery_status: st.delivery_status,
                     error_message: st.error_message ?? m.error_message,
+                    metadata_json:
+                      st.metadata_json !== undefined
+                        ? st.metadata_json
+                        : m.metadata_json,
                   }
                 : m;
             });
@@ -481,6 +548,10 @@ export const InboxPage: React.FC = () => {
                       ...m,
                       delivery_status: st.delivery_status,
                       error_message: st.error_message ?? m.error_message,
+                      metadata_json:
+                        st.metadata_json !== undefined
+                          ? st.metadata_json
+                          : m.metadata_json,
                     }
                   : m;
               });
@@ -539,6 +610,12 @@ export const InboxPage: React.FC = () => {
     queryFn: apiClient.getQuickReplies,
   });
 
+  const { data: allTagsData } = useQuery({
+    queryKey: ['tags'],
+    queryFn: apiClient.getTags,
+    staleTime: 60_000,
+  });
+
   const { data: channelsSummary } = useQuery({
     queryKey: ['settings-channels'],
     queryFn: apiClient.getSettingsChannels,
@@ -589,6 +666,8 @@ export const InboxPage: React.FC = () => {
         body: draftBody,
         direction: composerMode,
         attachment_media_id: pendingAttachment?.id ?? null,
+        reply_to_message_id:
+          composerMode === 'outbound' ? replyTarget?.id ?? null : null,
         subject:
           detail?.conversation.channel === 'EMAIL' && draftSubject.trim()
             ? draftSubject.trim()
@@ -601,6 +680,7 @@ export const InboxPage: React.FC = () => {
         composerInputRef.current.style.height = 'auto';
       }
       setPendingAttachment(null);
+      setReplyTarget(null);
       setShowQuickReplies(false);
       setMobileActionsOpen(false);
       invalidateInbox();
@@ -621,6 +701,235 @@ export const InboxPage: React.FC = () => {
       });
     },
   });
+
+  const reactMutation = useMutation({
+    mutationFn: (payload: { messageId: string; emoji: string }) =>
+      apiClient.reactToMessage(selectedConvId!, payload.messageId, payload.emoji),
+    onSuccess: () => {
+      setReactionPickerMsgId(null);
+      qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo enviar la reacción',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const quickEditContactMutation = useMutation({
+    mutationFn: (contactId: string) =>
+      apiClient.patchContact(contactId, {
+        first_name: editFirstName.trim(),
+        last_name: editLastName.trim(),
+        phone: editPhone.trim() || null,
+        whatsapp_username: editWaUser.trim() || null,
+        city: editCity.trim() || null,
+        interest: editInterest.trim() || null,
+      }),
+    onSuccess: () => {
+      setEditingContactInline(false);
+      invalidateInbox();
+      qc.invalidateQueries({ queryKey: ['contacts'] });
+      toast({
+        title: 'Contacto actualizado',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo actualizar el contacto',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const assignTagMutation = useMutation({
+    mutationFn: (payload: { tagId: string; contactId: string }) =>
+      apiClient.assignTag({
+        tag_id: payload.tagId,
+        entity_type: 'contact',
+        entity_id: payload.contactId,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+    },
+  });
+
+  const unassignTagMutation = useMutation({
+    mutationFn: (payload: { tagId: string; contactId: string }) =>
+      apiClient.unassignTag({
+        tag_id: payload.tagId,
+        entity_type: 'contact',
+        entity_id: payload.contactId,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['inbox-conversation', selectedConvId] });
+    },
+  });
+
+  const cleanupVoiceStream = () => {
+    if (voiceTimerRef.current !== null) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    if (voiceStreamRef.current) {
+      for (const tr of voiceStreamRef.current.getTracks()) {
+        tr.stop();
+      }
+      voiceStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    voiceChunksRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      cleanupVoiceStream();
+    };
+  }, []);
+
+  useEffect(() => {
+    setReplyTarget(null);
+    setReactionPickerMsgId(null);
+    setEditingContactInline(false);
+  }, [selectedConvId]);
+
+  const handleStartVoiceRecording = async () => {
+    if (!selectedConvId || isRecordingVoice || sendingVoice) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast({
+        title: 'Micrófono no disponible',
+        description: 'Tu navegador no soporta grabación de audio en este contexto.',
+        variant: 'error',
+      });
+      return;
+    }
+    const fmt = pickPreferredVoiceMime();
+    if (!fmt) {
+      toast({
+        title: 'Formato de audio no soportado',
+        description: 'Puedes adjuntar un archivo .ogg, .m4a o .mp3 con el botón Adjuntar.',
+        variant: 'error',
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+      });
+      voiceStreamRef.current = stream;
+      voiceChunksRef.current = [];
+      voiceDiscardRef.current = false;
+
+      const recorder = new MediaRecorder(stream, { mimeType: fmt.mimeType });
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const shouldDiscard = voiceDiscardRef.current;
+        const chunks = [...voiceChunksRef.current];
+        cleanupVoiceStream();
+        setIsRecordingVoice(false);
+
+        if (shouldDiscard || chunks.length === 0 || !selectedConvId) {
+          setVoiceSeconds(0);
+          return;
+        }
+
+        setSendingVoice(true);
+        try {
+          const rawBlob = new Blob(chunks, { type: fmt.mimeType });
+          let finalBlob: Blob = rawBlob;
+          if (fmt.needsWebmRemux) {
+            const remuxed = await remuxWebmOpusToOgg(rawBlob);
+            if (!remuxed) {
+              throw new Error(
+                'No se pudo empaquetar la nota de voz a OGG/Opus. Intenta grabar al menos 1 segundo.'
+              );
+            }
+            finalBlob = remuxed;
+          }
+          const voiceFile = new File(
+            [finalBlob],
+            `nota-voz-${Date.now()}.${fmt.ext}`,
+            { type: fmt.uploadMime }
+          );
+          const { file: uploaded } = await apiClient.uploadMedia({
+            file: voiceFile,
+            category: 'inbox_attachment',
+            entity_type: 'conversation',
+            entity_id: selectedConvId,
+          });
+          const res = await apiClient.sendMessage(selectedConvId, {
+            body: '',
+            direction: 'outbound',
+            attachment_media_id: uploaded.id,
+            reply_to_message_id: replyTarget?.id ?? null,
+          });
+          setReplyTarget(null);
+          invalidateInbox();
+          if (
+            res.message.delivery_status === 'failed' &&
+            res.message.error_message
+          ) {
+            toast({
+              title: 'Meta rechazó la nota de voz',
+              description: res.message.error_message,
+              variant: 'error',
+            });
+          }
+        } catch (err) {
+          toast({
+            title: 'No se pudo enviar la nota de voz',
+            description:
+              err instanceof Error ? err.message : 'Intenta nuevamente.',
+            variant: 'error',
+          });
+        } finally {
+          setSendingVoice(false);
+          setVoiceSeconds(0);
+        }
+      };
+
+      recorder.start(250);
+      setVoiceSeconds(0);
+      setIsRecordingVoice(true);
+      voiceTimerRef.current = window.setInterval(() => {
+        setVoiceSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      cleanupVoiceStream();
+      toast({
+        title: 'Permiso de micrófono denegado',
+        description: 'Habilita el micrófono en el navegador para enviar notas de voz.',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleStopVoiceRecording = (discard: boolean) => {
+    voiceDiscardRef.current = discard;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      cleanupVoiceStream();
+      setIsRecordingVoice(false);
+      setVoiceSeconds(0);
+    }
+  };
 
   const handleUploadInboxAttachment = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -1559,25 +1868,59 @@ export const InboxPage: React.FC = () => {
                     Boolean(m.attachment) &&
                     m.attachment?.content_type === 'image/webp' &&
                     displayBody === '';
+                  const msgMeta = parseMessageMetadata(m.metadata_json);
+                  const reactionGroups = msgMeta.reactions.reduce<
+                    Array<{ emoji: string; count: number }>
+                  >((acc, r) => {
+                    const hit = acc.find((g) => g.emoji === r.emoji);
+                    if (hit) hit.count++;
+                    else acc.push({ emoji: r.emoji, count: 1 });
+                    return acc;
+                  }, []);
+                  const replySnippet =
+                    displayBody ||
+                    (m.attachment?.content_type.startsWith('audio/')
+                      ? 'Nota de voz'
+                      : m.attachment?.content_type.startsWith('image/')
+                        ? 'Imagen'
+                        : m.attachment?.filename || m.body || 'Mensaje');
 
                   return (
                     <div
                       key={m.id}
-                      className={`flex flex-col ${
+                      className={`group flex flex-col relative ${
                         isOutbound ? 'items-end' : 'items-start'
                       }`}
                     >
                       <div
                         className={
                           isSticker
-                            ? 'max-w-[80%] p-1 text-xs'
-                            : `max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed shadow-sm ${
+                            ? 'max-w-[82%] p-1 text-xs'
+                            : `max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed shadow-sm ${
                                 isOutbound
                                   ? 'bg-indigo-600 text-white rounded-br-sm'
                                   : 'bg-slate-800/90 text-slate-100 border border-slate-700/80 rounded-bl-sm'
                               }`
                         }
                       >
+                        {msgMeta.reply_to && (
+                          <div
+                            className={`mb-2 px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] ${
+                              isOutbound
+                                ? 'bg-black/20 border-white/60 text-indigo-100'
+                                : 'bg-slate-950/60 border-indigo-400 text-slate-300'
+                            }`}
+                          >
+                            <p className="text-[10px] font-semibold opacity-80">
+                              {msgMeta.reply_to.sender_type === 'agent'
+                                ? msgMeta.reply_to.sender_name || 'Asesor'
+                                : detail.crm_context.contact.first_name}
+                            </p>
+                            <p className="line-clamp-2 opacity-90">
+                              {msgMeta.reply_to.body}
+                            </p>
+                          </div>
+                        )}
                         {m.subject && activeConv.channel === 'EMAIL' && (
                           <p className="text-[10px] font-semibold opacity-80 mb-1 pb-1 border-b border-white/15">
                             {m.subject}
@@ -1650,6 +1993,62 @@ export const InboxPage: React.FC = () => {
                           </p>
                         )}
                       </div>
+                      {/* Reacciones agregadas al mensaje */}
+                      {reactionGroups.length > 0 && (
+                        <div className="-mt-1.5 mb-0.5 flex items-center gap-1 px-1.5 z-10">
+                          {reactionGroups.map((g) => (
+                            <button
+                              key={g.emoji}
+                              type="button"
+                              onClick={() =>
+                                reactMutation.mutate({
+                                  messageId: m.id,
+                                  emoji: g.emoji,
+                                })
+                              }
+                              title="Clic para reaccionar o quitar tu reacción"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-[11px] shadow-sm hover:border-indigo-500/60"
+                            >
+                              <span>{g.emoji}</span>
+                              {g.count > 1 && (
+                                <span className="text-[10px] text-slate-300 font-semibold">
+                                  {g.count}
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Selector rápido de reacción emoji */}
+                      {reactionPickerMsgId === m.id && (
+                        <div className="mt-1 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-900 border border-slate-700 shadow-xl z-20">
+                          {QUICK_REACTION_EMOJIS.map((em) => (
+                            <button
+                              key={em}
+                              type="button"
+                              onClick={() =>
+                                reactMutation.mutate({
+                                  messageId: m.id,
+                                  emoji: em,
+                                })
+                              }
+                              className="h-7 w-7 rounded-full hover:bg-slate-800 text-sm flex items-center justify-center transition-transform hover:scale-110"
+                            >
+                              {em}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setReactionPickerMsgId(null)}
+                            aria-label="Cerrar selector de reacciones"
+                            className="h-6 w-6 rounded-full text-slate-400 hover:text-slate-200 flex items-center justify-center"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+
                       <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 px-1">
                         <span>
                           {isOutbound
@@ -1659,6 +2058,38 @@ export const InboxPage: React.FC = () => {
                         <span>·</span>
                         <span>{formatDateTime(m.created_at)}</span>
                         <DeliveryIcon msg={m} />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setComposerMode('outbound');
+                            setReplyTarget({
+                              id: m.id,
+                              body: replySnippet.slice(0, 120),
+                              senderLabel: isOutbound
+                                ? m.sender_user_name || 'Asesor'
+                                : detail.crm_context.contact.first_name,
+                            });
+                            composerInputRef.current?.focus();
+                          }}
+                          title="Responder citando este mensaje"
+                          aria-label="Responder citando este mensaje"
+                          className="ml-1 p-0.5 rounded text-slate-400 hover:text-indigo-400 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                        >
+                          <Reply className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReactionPickerMsgId((prev) =>
+                              prev === m.id ? null : m.id
+                            )
+                          }
+                          title="Reaccionar con emoji"
+                          aria-label="Reaccionar con emoji"
+                          className="p-0.5 rounded text-slate-400 hover:text-amber-400 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                        >
+                          <SmilePlus className="h-3 w-3" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -1947,6 +2378,27 @@ export const InboxPage: React.FC = () => {
                   </p>
                 )}
 
+                {replyTarget && composerMode === 'outbound' && (
+                  <div className="mb-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 border-l-2 border-l-indigo-400 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-semibold text-indigo-300">
+                        Respondiendo a {replyTarget.senderLabel}
+                      </p>
+                      <p className="text-slate-300 truncate">
+                        {replyTarget.body}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyTarget(null)}
+                      aria-label="Cancelar respuesta citada"
+                      className="p-0.5 rounded hover:bg-indigo-500/20 text-indigo-300 shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {pendingAttachment && (
                   <div className="mb-1.5 px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-between gap-2 text-[11px] text-sky-200">
                     <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -1979,6 +2431,39 @@ export const InboxPage: React.FC = () => {
                     />
                   )}
 
+                {isRecordingVoice ? (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-rose-500/10 border border-rose-500/35">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                      <span className="text-xs font-bold tabular-nums text-rose-300">
+                        {formatVoiceDuration(voiceSeconds)}
+                      </span>
+                      <span className="text-xs text-slate-300 truncate">
+                        Grabando nota de voz...
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStopVoiceRecording(true)}
+                        aria-label="Cancelar grabación"
+                        className="h-9 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                        <span className="hidden sm:inline">Cancelar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStopVoiceRecording(false)}
+                        aria-label="Enviar nota de voz"
+                        className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        Enviar
+                      </button>
+                    </div>
+                  </div>
+                ) : (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -2016,8 +2501,9 @@ export const InboxPage: React.FC = () => {
                     ref={composerInputRef}
                     rows={1}
                     disabled={
-                      composerMode === 'outbound' &&
-                      Boolean(detail.whatsapp_window?.requires_template)
+                      sendingVoice ||
+                      (composerMode === 'outbound' &&
+                        Boolean(detail.whatsapp_window?.requires_template))
                     }
                     value={draftBody}
                     onChange={(e) => {
@@ -2043,13 +2529,15 @@ export const InboxPage: React.FC = () => {
                       }
                     }}
                     placeholder={
-                      composerMode === 'internal_note'
-                        ? 'Nota interna para tu equipo...'
-                        : detail.whatsapp_window?.requires_template
-                          ? 'Usa Plantilla Meta...'
-                          : pendingAttachment
-                            ? 'Comentario opcional...'
-                            : 'Escribe un mensaje...'
+                      sendingVoice
+                        ? 'Enviando nota de voz...'
+                        : composerMode === 'internal_note'
+                          ? 'Nota interna para tu equipo...'
+                          : detail.whatsapp_window?.requires_template
+                            ? 'Usa Plantilla Meta...'
+                            : pendingAttachment
+                              ? 'Comentario opcional...'
+                              : 'Escribe un mensaje...'
                     }
                     className={`min-w-0 flex-1 min-h-[40px] max-h-28 px-3.5 py-2 rounded-2xl lg:rounded-xl border text-sm lg:text-xs leading-snug resize-none focus:outline-none disabled:opacity-60 ${
                       composerMode === 'internal_note'
@@ -2057,25 +2545,49 @@ export const InboxPage: React.FC = () => {
                         : 'bg-slate-950 border-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-indigo-500'
                     }`}
                   />
-                  <button
-                    type="submit"
-                    aria-label="Enviar mensaje"
-                    disabled={
-                      sendMutation.isPending ||
-                      (!draftBody.trim() && !pendingAttachment) ||
-                      (composerMode === 'outbound' &&
-                        Boolean(detail.whatsapp_window?.requires_template))
-                    }
-                    className={`h-10 w-10 lg:h-auto lg:w-auto lg:px-4 lg:py-2.5 rounded-full lg:rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45 active:scale-95 transition-all ${
-                      composerMode === 'internal_note'
-                        ? 'bg-amber-600 hover:bg-amber-500'
-                        : 'bg-indigo-600 hover:bg-indigo-500'
-                    }`}
-                  >
-                    <Send className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
-                    <span className="hidden lg:inline">Enviar</span>
-                  </button>
+
+                  {/* Botón Micrófono nativo (visible cuando no hay texto ni adjunto pendiente) */}
+                  {composerMode === 'outbound' &&
+                    !draftBody.trim() &&
+                    !pendingAttachment &&
+                    !detail.whatsapp_window?.requires_template && (
+                      <button
+                        type="button"
+                        disabled={sendingVoice}
+                        onClick={handleStartVoiceRecording}
+                        aria-label="Grabar nota de voz"
+                        title="Grabar y enviar nota de voz"
+                        className="h-10 w-10 lg:h-9 lg:w-9 rounded-full lg:rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center justify-center shrink-0 disabled:opacity-50 active:scale-95 transition-all"
+                      >
+                        <Mic className="h-4 w-4" />
+                      </button>
+                    )}
+
+                  {(draftBody.trim() ||
+                    pendingAttachment ||
+                    composerMode === 'internal_note' ||
+                    detail.whatsapp_window?.requires_template) && (
+                    <button
+                      type="submit"
+                      aria-label="Enviar mensaje"
+                      disabled={
+                        sendMutation.isPending ||
+                        (!draftBody.trim() && !pendingAttachment) ||
+                        (composerMode === 'outbound' &&
+                          Boolean(detail.whatsapp_window?.requires_template))
+                      }
+                      className={`h-10 w-10 lg:h-auto lg:w-auto lg:px-4 lg:py-2.5 rounded-full lg:rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45 active:scale-95 transition-all ${
+                        composerMode === 'internal_note'
+                          ? 'bg-amber-600 hover:bg-amber-500'
+                          : 'bg-indigo-600 hover:bg-indigo-500'
+                      }`}
+                    >
+                      <Send className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                      <span className="hidden lg:inline">Enviar</span>
+                    </button>
+                  )}
                 </form>
+                )}
               </div>
             </>
           )}
@@ -2245,6 +2757,164 @@ export const InboxPage: React.FC = () => {
                     </p>
                   )}
                 </div>
+
+                {/* Botón de edición rápida inline sin salir del chat */}
+                {!editingContactInline ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ct = detail.crm_context.contact;
+                      setEditFirstName(ct.first_name || '');
+                      setEditLastName(ct.last_name || '');
+                      setEditPhone(ct.phone || '');
+                      setEditWaUser(
+                        ct.whatsapp_username ? `@${ct.whatsapp_username}` : ''
+                      );
+                      setEditCity(ct.city || '');
+                      setEditInterest(ct.interest || '');
+                      setEditingContactInline(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Editar datos del contacto
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!editFirstName.trim()) return;
+                      quickEditContactMutation.mutate(
+                        detail.crm_context.contact.id
+                      );
+                    }}
+                    className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2 text-xs"
+                  >
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        required
+                        value={editFirstName}
+                        onChange={(e) => setEditFirstName(e.target.value)}
+                        placeholder="Nombre *"
+                        className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                      <input
+                        value={editLastName}
+                        onChange={(e) => setEditLastName(e.target.value)}
+                        placeholder="Apellido"
+                        className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                    </div>
+                    <input
+                      value={editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                      placeholder="WhatsApp (+51 987 654 321)"
+                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        value={editWaUser}
+                        onChange={(e) => setEditWaUser(e.target.value)}
+                        placeholder="@usuario WA"
+                        className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                      <input
+                        value={editCity}
+                        onChange={(e) => setEditCity(e.target.value)}
+                        placeholder="Ciudad"
+                        className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                    </div>
+                    <input
+                      value={editInterest}
+                      onChange={(e) => setEditInterest(e.target.value)}
+                      placeholder="Producto / interés"
+                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                    />
+                    <div className="flex justify-end gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingContactInline(false)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] text-slate-400 hover:bg-slate-800"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={quickEditContactMutation.isPending}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
+                      >
+                        Guardar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Etiquetas del contacto (asignar / quitar en 1 clic) */}
+                {(() => {
+                  const assignedTags = detail.crm_context.tags ?? [];
+                  const assignedIds = new Set(assignedTags.map((t) => t.id));
+                  const availableTags = (allTagsData?.tags ?? []).filter(
+                    (t) => !assignedIds.has(t.id)
+                  );
+                  if (assignedTags.length === 0 && availableTags.length === 0) {
+                    return null;
+                  }
+                  return (
+                    <div className="pt-1 space-y-1.5">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {assignedTags.map((t) => (
+                          <span
+                            key={t.id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border"
+                            style={{
+                              borderColor: `${t.color}55`,
+                              backgroundColor: `${t.color}20`,
+                              color: t.color,
+                            }}
+                          >
+                            <TagIcon className="h-2.5 w-2.5" />
+                            {t.name}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                unassignTagMutation.mutate({
+                                  tagId: t.id,
+                                  contactId: detail.crm_context.contact.id,
+                                })
+                              }
+                              aria-label={`Quitar etiqueta ${t.name}`}
+                              className="hover:opacity-75"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                      {availableTags.length > 0 && (
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const tagId = e.target.value;
+                            if (!tagId) return;
+                            assignTagMutation.mutate({
+                              tagId,
+                              contactId: detail.crm_context.contact.id,
+                            });
+                          }}
+                          className="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300"
+                        >
+                          <option value="">+ Agregar etiqueta...</option>
+                          {availableTags.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <CustomFieldsSection

@@ -622,6 +622,14 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     preview: string;
     contact_name: string;
   }> = [];
+  const contactDiag = {
+    has_wa_id: false,
+    has_from: false,
+    has_user_id: false,
+    has_from_user_id: false,
+    has_username: false,
+    sample_country_prefix: null as string | null,
+  };
 
   for (const entry of payload.entry) {
     if (entry.id) entryIds.push(String(entry.id));
@@ -754,6 +762,104 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           (msgFromUserId && contactMetaByKey.get(msgFromUserId)) ||
           (msgFromParentUserId && contactMetaByKey.get(msgFromParentUserId)) ||
           singleContactFallback;
+
+        // Registrar diagnóstico sin secretos de los campos de identidad enviados por Meta
+        if (matchedCt?.wa_id && !isMetaBsuid(matchedCt.wa_id)) {
+          contactDiag.has_wa_id = true;
+        }
+        if (msgFrom && !isMetaBsuid(msgFrom)) {
+          contactDiag.has_from = true;
+        }
+        if (matchedCt?.user_id || matchedCt?.parent_user_id) {
+          contactDiag.has_user_id = true;
+        }
+        if (msgFromUserId || msgFromParentUserId) {
+          contactDiag.has_from_user_id = true;
+        }
+        if (matchedCt?.username || msg.from_username) {
+          contactDiag.has_username = true;
+        }
+        if (!contactDiag.sample_country_prefix) {
+          const bsuidSample =
+            msgFromUserId || matchedCt?.user_id || (isMetaBsuid(msgFrom) ? msgFrom : '');
+          if (bsuidSample && bsuidSample.includes('.')) {
+            contactDiag.sample_country_prefix = bsuidSample.split('.')[0].toUpperCase();
+          }
+        }
+
+        // Reacción entrante de WhatsApp sobre un mensaje existente: anexarla en `metadata_json.reactions`
+        if (msg.type === 'reaction' && msg.reaction?.message_id?.trim()) {
+          const reactedTarget = await c.env.DB.prepare(
+            `SELECT m.id, m.conversation_id, m.metadata_json, cv.assigned_to_user_id
+             FROM messages m
+             JOIN conversations cv ON cv.id = m.conversation_id AND cv.tenant_id = m.tenant_id
+             WHERE m.tenant_id = ? AND m.external_message_id = ?
+             LIMIT 1`
+          )
+            .bind(tenant.id, msg.reaction.message_id.trim())
+            .first<{
+              id: string;
+              conversation_id: string;
+              metadata_json: string | null;
+              assigned_to_user_id: string | null;
+            }>();
+
+          if (reactedTarget) {
+            let metaObj: Record<string, unknown> = {};
+            try {
+              metaObj = JSON.parse(reactedTarget.metadata_json || '{}') as Record<
+                string,
+                unknown
+              >;
+            } catch {
+              metaObj = {};
+            }
+            const prevReactions = Array.isArray(metaObj.reactions)
+              ? (metaObj.reactions as Array<{
+                  emoji: string;
+                  actor: 'agent' | 'contact';
+                  actor_id: string;
+                  actor_name?: string;
+                  ts?: string;
+                }>)
+              : [];
+            const actorKey =
+              msgFrom || msgFromUserId || matchedCt?.user_id || 'contact';
+            const nextEmoji = (msg.reaction.emoji || '').trim();
+            const filtered = prevReactions.filter(
+              (r) => !(r.actor === 'contact' && r.actor_id === actorKey)
+            );
+            const nextReactions = nextEmoji
+              ? [
+                  ...filtered,
+                  {
+                    emoji: nextEmoji,
+                    actor: 'contact' as const,
+                    actor_id: actorKey,
+                    actor_name: matchedCt?.name || fallbackProfileName,
+                    ts: new Date().toISOString(),
+                  },
+                ]
+              : filtered;
+
+            await c.env.DB.prepare(
+              `UPDATE messages SET metadata_json = ? WHERE id = ? AND tenant_id = ?`
+            )
+              .bind(
+                JSON.stringify({ ...metaObj, reactions: nextReactions }),
+                reactedTarget.id,
+                tenant.id
+              )
+              .run();
+
+            updatedStatuses++;
+            touchedStatusConvs.set(
+              reactedTarget.conversation_id,
+              reactedTarget.assigned_to_user_id ?? null
+            );
+            continue;
+          }
+        }
 
         // Separar limpiamente: 1) teléfono real E.164 con código de país, 2) @usuario WhatsApp, 3) BSUID Meta
         const rawPhoneCandidate =
@@ -936,6 +1042,25 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           }
         }
 
+        // Hidratar mensaje citado si el contacto respondió citando un mensaje previo (`msg.context.id`)
+        if (msg.context?.id?.trim()) {
+          const quotedMsg = await c.env.DB.prepare(
+            `SELECT id, body, sender_type
+             FROM messages
+             WHERE tenant_id = ? AND external_message_id = ?
+             LIMIT 1`
+          )
+            .bind(tenant.id, msg.context.id.trim())
+            .first<{ id: string; body: string; sender_type: string }>();
+          if (quotedMsg) {
+            parsedMsg.metadata.reply_to = {
+              id: quotedMsg.id,
+              body: (quotedMsg.body || '').trim().slice(0, 140),
+              sender_type: quotedMsg.sender_type,
+            };
+          }
+        }
+
         const upserted = await upsertConversationAndInboundMessage({
           db: c.env.DB,
           tenantId: tenant.id,
@@ -973,7 +1098,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     }
   }
 
-  // Optimización de escrituras D1: solo actualizar `last_webhook_at` en `tenant_channels`
+  // Optimización de escrituras D1: actualizar `last_webhook_at` + diagnóstico sin secretos
   // si llegó un mensaje real o han pasado >= 5 min desde la última marca (ahorra >95% de writes en campañas)
   const postStmts: D1PreparedStatement[] = [];
   if (waChannel) {
@@ -981,11 +1106,41 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
       ? Date.parse(waCfg.last_webhook_at)
       : NaN;
     const shouldRefreshStamp =
+      rawMessagesCount > 0 ||
       processedMessages > 0 ||
       !Number.isFinite(prevWebhookMs) ||
       Date.now() - prevWebhookMs >= 5 * 60 * 1000;
     if (shouldRefreshStamp) {
-      const nextCfg = { ...waCfg, last_webhook_at: new Date().toISOString() };
+      const nowIso = new Date().toISOString();
+      const prevDiag =
+        typeof (waCfg as Record<string, unknown>).last_webhook_diagnostic ===
+        'object'
+          ? ((waCfg as Record<string, unknown>).last_webhook_diagnostic as Record<
+              string,
+              unknown
+            >)
+          : null;
+      const nextDiag =
+        rawMessagesCount > 0 || !prevDiag
+          ? {
+              received_at: nowIso,
+              fields: Array.from(fieldsSeen),
+              raw_messages_count: rawMessagesCount,
+              raw_statuses_count: rawStatusesCount,
+              msg_types: Array.from(msgTypesSeen),
+              contact_fields_seen: contactDiag,
+              skipped_reasons: skippedReasons.slice(0, 10),
+            }
+          : {
+              ...prevDiag,
+              received_at: nowIso,
+              raw_statuses_count: rawStatusesCount,
+            };
+      const nextCfg = {
+        ...waCfg,
+        last_webhook_at: nowIso,
+        last_webhook_diagnostic: nextDiag,
+      };
       postStmts.push(
         c.env.DB.prepare(
           `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`

@@ -586,6 +586,21 @@ export interface InboxRealtimeEvent {
   ts: string;
 }
 
+export interface MessageReplySnapshot {
+  id: string;
+  body: string;
+  sender_type: 'contact' | 'agent' | 'system' | string;
+  sender_name?: string | null;
+}
+
+export interface MessageReaction {
+  emoji: string;
+  actor: 'agent' | 'contact';
+  actor_id: string;
+  actor_name?: string;
+  ts?: string;
+}
+
 export interface InboxMessage {
   id: string;
   conversation_id: string;
@@ -598,6 +613,7 @@ export interface InboxMessage {
   delivery_status: MessageDeliveryStatus;
   external_message_id: string | null;
   error_message: string | null;
+  metadata_json?: string | null;
   attachment_media_id?: string | null;
   attachment?: MediaFileSummary | null;
   created_at: string;
@@ -645,7 +661,25 @@ export interface ConversationDetail {
     > | null;
     deals: Deal[];
     stages: PipelineStage[];
+    tags?: Tag[];
   };
+}
+
+export interface MetaWebhookDiagnostic {
+  received_at: string;
+  fields: string[];
+  raw_messages_count: number;
+  raw_statuses_count: number;
+  msg_types: string[];
+  contact_fields_seen?: {
+    has_wa_id: boolean;
+    has_from: boolean;
+    has_user_id: boolean;
+    has_from_user_id: boolean;
+    has_username: boolean;
+    sample_country_prefix: string | null;
+  };
+  skipped_reasons?: string[];
 }
 
 export interface QuickReply {
@@ -685,6 +719,7 @@ export interface TenantChannelConfig {
   meta_api_version?: string;
   verified_at?: string | null;
   last_webhook_at?: string | null;
+  last_webhook_diagnostic?: MetaWebhookDiagnostic | null;
   has_credentials: boolean;
 }
 

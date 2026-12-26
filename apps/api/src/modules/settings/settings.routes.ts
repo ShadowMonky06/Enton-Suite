@@ -406,6 +406,7 @@ settingsRoutes.get('/channels', requireOwnerOrAgency, async (c) => {
       meta_api_version: META_GRAPH_VERSION,
       verified_at: parsedCfg.verified_at || null,
       last_webhook_at: parsedCfg.last_webhook_at || null,
+      last_webhook_diagnostic: parsedCfg.last_webhook_diagnostic || null,
       has_credentials: Boolean(
         parsedCfg.access_token ||
           parsedCfg.api_key ||
