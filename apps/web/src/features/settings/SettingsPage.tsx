@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowUp,
+  Bell,
   Copy,
   GitBranch,
   HardDrive,
@@ -27,6 +28,8 @@ import { Modal } from '../../components/ui/Modal';
 import { ChangePasswordForm } from '../../components/security/ChangePasswordForm';
 import { MetaGrowthConfigPanel } from '../growth/MetaGrowthConfigPanel';
 import { WorkflowsPanel } from '../workflows/WorkflowsPanel';
+import { InstagramMetaPanel } from './InstagramMetaPanel';
+import { NotificationPreferencesPanel } from './NotificationPreferencesPanel';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { SlaBusinessHoursCard } from './SlaBusinessHoursCard';
 import { useAuth } from '../../context/AuthContext';
@@ -50,6 +53,7 @@ type SettingsTab =
   | 'growth'
   | 'workflows'
   | 'webhooks'
+  | 'notifications'
   | 'security';
 
 interface DraftStage {
@@ -75,17 +79,20 @@ export const SettingsPage: React.FC = () => {
   const rawTab: SettingsTab = isGrowthStandalone
     ? rawSection === 'team' && canManage
       ? 'team'
-      : rawSection === 'security'
-        ? 'security'
-        : canManage
-          ? 'growth'
-          : 'security'
+      : rawSection === 'notifications'
+        ? 'notifications'
+        : rawSection === 'security'
+          ? 'security'
+          : canManage
+            ? 'growth'
+            : 'notifications'
     : rawSection === 'team' ||
         rawSection === 'fields' ||
         rawSection === 'channels' ||
         (rawSection === 'growth' && growthEnabled) ||
         rawSection === 'workflows' ||
         rawSection === 'webhooks' ||
+        rawSection === 'notifications' ||
         rawSection === 'security'
       ? rawSection
       : 'pipeline';
@@ -441,6 +448,11 @@ export const SettingsPage: React.FC = () => {
       subtitle:
         'Configura la entrada de leads con reparto Round-Robin y webhooks de conversión.',
     },
+    notifications: {
+      title: 'Configuración · Notificaciones y App Instalable (PWA)',
+      subtitle:
+        'Elige qué leads, alertas SLA, confirmaciones y automatizaciones te notifican en escritorio y por Push móvil.',
+    },
     security: {
       title: 'Configuración · Seguridad y Contraseña',
       subtitle:
@@ -482,6 +494,11 @@ export const SettingsPage: React.FC = () => {
                     { id: 'team' as const, label: 'Equipo', icon: Users },
                   ]
                 : []),
+              {
+                id: 'notifications' as const,
+                label: 'Notificaciones',
+                icon: Bell,
+              },
               { id: 'security' as const, label: 'Seguridad', icon: KeyRound },
             ]
           : [
@@ -506,6 +523,11 @@ export const SettingsPage: React.FC = () => {
                     { id: 'webhooks' as const, label: 'Webhooks', icon: Webhook },
                   ]
                 : []),
+              {
+                id: 'notifications' as const,
+                label: 'Notificaciones',
+                icon: Bell,
+              },
               { id: 'security' as const, label: 'Seguridad', icon: KeyRound },
             ]
         ).map((item) => {
@@ -798,6 +820,9 @@ export const SettingsPage: React.FC = () => {
           </section>
         </div>
       )}
+
+      {/* TAB NOTIFICACIONES Y APP PWA */}
+      {tab === 'notifications' && <NotificationPreferencesPanel />}
 
       {/* TAB 6: SEGURIDAD Y CONTRASEÑA */}
       {tab === 'security' && <ChangePasswordForm />}
@@ -1188,6 +1213,18 @@ export const SettingsPage: React.FC = () => {
             channel={
               (channelsData?.channels ?? []).find(
                 (c) => c.channel === 'WHATSAPP'
+              ) ?? null
+            }
+            tenantSlug={tenantSlug}
+            apiBase={apiBase}
+            canManage={canManage}
+          />
+
+          {/* Conexión Oficial Real Instagram DM (Meta Messaging API) */}
+          <InstagramMetaPanel
+            channel={
+              (channelsData?.channels ?? []).find(
+                (c) => c.channel === 'INSTAGRAM'
               ) ?? null
             }
             tenantSlug={tenantSlug}
@@ -1719,6 +1756,7 @@ export const SettingsPage: React.FC = () => {
               >
                 <option value="SANDBOX">Sandbox (Pruebas locales)</option>
                 <option value="WHATSAPP_CLOUD">WhatsApp Cloud API (Meta)</option>
+                <option value="META_MESSAGING">Instagram DM (Meta Messaging API)</option>
                 <option value="RESEND_EMAIL">Correo vía Resend API</option>
                 <option value="CUSTOM_WEBHOOK">Webhook saliente (n8n/Make)</option>
               </select>

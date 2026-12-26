@@ -11,6 +11,7 @@ import {
 import { createId } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { hydrateMediaSummary, MediaCategory } from '../../lib/media-storage';
+import { dispatchTenantNotification } from '../../lib/notifications-engine';
 import { loadTenantTaxConfig } from '../../lib/profitability-engine';
 import {
   buildPublicTrackingUrl,
@@ -895,31 +896,48 @@ dealsRoutes.patch('/:id/move', async (c) => {
     );
     const trackingToken = preparedWonSale?.trackingTokens[0] ?? null;
 
-    const wfWork = triggerTenantWorkflows({
-      env: c.env,
-      tenantId,
-      triggerEvent: 'deal_won',
-      entityType: 'deal',
-      entityId: dealId,
-      contactId: existing.primary_contact_id,
-      contactName: contactInfo?.full_name?.trim() || null,
-      contactPhone: contactInfo?.phone ?? null,
-      dealId,
-      assignedUserId: existing.owner_id ?? user.userId,
-      variables: {
-        cliente: contactInfo?.full_name?.trim() || 'Cliente',
-        empresa: tenantInfo?.name ?? '',
-        oferta: preparedWonSale?.summaryLines[0]?.split(':')[0]?.trim() || existing.title,
-        variantes: preparedWonSale?.summaryLines.join(' | ') || '',
-        total: formatMoneySimple(nextAmountCents, wfCurrency),
-        saldo_cod: formatMoneySimple(balanceCents, wfCurrency),
-        gross_amount_cents: nextAmountCents,
-        balance_cod_cents: balanceCents,
-        estado: 'Confirmado',
-        ciudad: contactInfo?.city ?? '',
-        link_seguimiento: buildPublicTrackingUrl(trackingToken),
-      },
-    }).catch(() => undefined);
+    const wfWork = Promise.all([
+      triggerTenantWorkflows({
+        env: c.env,
+        tenantId,
+        triggerEvent: 'deal_won',
+        entityType: 'deal',
+        entityId: dealId,
+        contactId: existing.primary_contact_id,
+        contactName: contactInfo?.full_name?.trim() || null,
+        contactPhone: contactInfo?.phone ?? null,
+        dealId,
+        assignedUserId: existing.owner_id ?? user.userId,
+        variables: {
+          cliente: contactInfo?.full_name?.trim() || 'Cliente',
+          empresa: tenantInfo?.name ?? '',
+          oferta:
+            preparedWonSale?.summaryLines[0]?.split(':')[0]?.trim() ||
+            existing.title,
+          variantes: preparedWonSale?.summaryLines.join(' | ') || '',
+          total: formatMoneySimple(nextAmountCents, wfCurrency),
+          saldo_cod: formatMoneySimple(balanceCents, wfCurrency),
+          gross_amount_cents: nextAmountCents,
+          balance_cod_cents: balanceCents,
+          estado: 'Confirmado',
+          ciudad: contactInfo?.city ?? '',
+          link_seguimiento: buildPublicTrackingUrl(trackingToken),
+        },
+      }).catch(() => undefined),
+      dispatchTenantNotification({
+        env: c.env,
+        tenantId,
+        category: 'deal_won',
+        priority: 'normal',
+        title: `🏆 Venta ganada: ${existing.title}`,
+        body: `${contactInfo?.full_name?.trim() || 'Cliente'} · ${formatMoneySimple(nextAmountCents, wfCurrency)}`,
+        actionUrl: `/deals/${dealId}`,
+        entityType: 'deal',
+        entityId: dealId,
+        assignedToUserId: existing.owner_id ?? user.userId,
+        excludeUserId: user.userId,
+      }).catch(() => undefined),
+    ]);
 
     try {
       c.executionCtx.waitUntil(wfWork);

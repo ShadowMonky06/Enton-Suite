@@ -1,0 +1,27 @@
+{
+  "name": "Enton Suite · CRM y EntonGrowth",
+  "short_name": "Enton Suite",
+  "description": "CRM omnicanal (WhatsApp + Instagram DM), Rentabilidad por SKU/IGV y EntonGrowth.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "lang": "es",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/pwa-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/pwa-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

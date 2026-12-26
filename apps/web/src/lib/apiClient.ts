@@ -71,6 +71,8 @@ import {
   MessageDirection,
   MetaWhatsAppTemplate,
   NichePreset,
+  NotificationPreferencesResponse,
+  NotificationsListResponse,
   OfferComponent,
   OfferTierRule,
   OfferType,
@@ -109,6 +111,8 @@ import {
   TenantPlan,
   TenantSlaConfig,
   TenantStatus,
+  UserNotificationPreferences,
+  VerifyInstagramChannelResponse,
   WonSalePayload,
   WorkflowActionType,
   WorkflowsListResponse,
@@ -2673,4 +2677,75 @@ export const apiClient = {
       skipAuth: true,
       skipTenantHeader: true,
     }),
+
+  // --- FASE 26: NOTIFICACIONES DESKTOP/MÓVIL, WEB PUSH (VAPID) E INSTAGRAM DM ---
+  getNotifications: (params?: { unread_only?: boolean; limit?: number }) =>
+    request<NotificationsListResponse>(
+      `/api/v1/notifications${buildQuery({
+        unread_only: params?.unread_only ? 1 : undefined,
+        limit: params?.limit,
+      })}`
+    ),
+
+  markNotificationRead: (id: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/v1/notifications/${encodeURIComponent(id)}/read`,
+      { method: 'PATCH' }
+    ),
+
+  markAllNotificationsRead: () =>
+    request<{ ok: boolean }>('/api/v1/notifications/read-all', {
+      method: 'POST',
+    }),
+
+  getNotificationPreferences: () =>
+    request<NotificationPreferencesResponse>('/api/v1/notifications/preferences'),
+
+  patchNotificationPreferences: (
+    payload: Partial<UserNotificationPreferences>
+  ) =>
+    request<{ ok: boolean; preferences: UserNotificationPreferences }>(
+      '/api/v1/notifications/preferences',
+      { method: 'PATCH', body: payload }
+    ),
+
+  getPushVapidKey: () =>
+    request<{ public_key: string }>('/api/v1/notifications/push/vapid-key'),
+
+  subscribePushDevice: (payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    device_label?: string;
+  }) =>
+    request<{ ok: boolean; device_label: string }>(
+      '/api/v1/notifications/push/subscribe',
+      { method: 'POST', body: payload }
+    ),
+
+  unsubscribePushDevice: (endpoint: string) =>
+    request<{ ok: boolean }>('/api/v1/notifications/push/subscribe', {
+      method: 'DELETE',
+      body: { endpoint },
+    }),
+
+  sendTestNotification: () =>
+    request<{
+      ok: boolean;
+      in_app_created: boolean;
+      push_devices: number;
+      push_sent: number;
+    }>('/api/v1/notifications/test', {
+      method: 'POST',
+    }),
+
+  verifyInstagramChannel: (payload: {
+    account_id: string;
+    access_token?: string;
+    app_secret?: string;
+    display_name?: string;
+  }) =>
+    request<VerifyInstagramChannelResponse>(
+      '/api/v1/settings/channels/instagram/verify',
+      { method: 'POST', body: payload }
+    ),
 };

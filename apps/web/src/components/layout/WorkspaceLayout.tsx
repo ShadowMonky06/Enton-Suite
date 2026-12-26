@@ -5,6 +5,7 @@ import {
   Activity,
   ArrowLeft,
   BarChart3,
+  Bell,
   Building2,
   CalendarDays,
   Check,
@@ -57,6 +58,7 @@ import { EntonLogo } from '../common/EntonLogo';
 import { ChangePasswordForm } from '../security/ChangePasswordForm';
 import { Modal } from '../ui/Modal';
 import { GlobalSearchModal } from './GlobalSearchModal';
+import { NotificationsBell } from './NotificationsBell';
 
 export const NAV_ITEMS: Array<{
   id: CrmModuleId;
@@ -304,6 +306,14 @@ export const SETTINGS_MENU_ITEMS = [
     icon: Webhook,
   },
   {
+    id: 'notifications',
+    to: '/settings/notifications',
+    label: 'Notificaciones y App',
+    mobileLabel: 'Alertas',
+    subtitle: 'Desktop, Push móvil y PWA',
+    icon: Bell,
+  },
+  {
     id: 'security',
     to: '/settings/security',
     label: 'Seguridad y Clave',
@@ -354,6 +364,7 @@ export const WorkspaceLayout: React.FC = () => {
     if (isGrowthStandalone) {
       if (item.id === 'growth') return canExploreCatalog;
       if (item.id === 'team') return canExploreCatalog;
+      if (item.id === 'notifications') return true;
       if (item.id === 'security') return true;
       return false;
     }
@@ -1378,6 +1389,8 @@ export const WorkspaceLayout: React.FC = () => {
                 <Moon className="h-4 w-4 text-indigo-500" />
               )}
             </button>
+
+            {activeTenant && <NotificationsBell />}
 
             {activeTenant && (
               <button

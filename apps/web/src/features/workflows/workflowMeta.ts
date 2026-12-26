@@ -149,6 +149,17 @@ export const STEP_TYPE_META: Record<
     iconText: 'text-violet-400',
     pillClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
   },
+  notify_team: {
+    label: 'Notificar al equipo (Campana / Push)',
+    shortLabel: 'Notificar',
+    category: 'communication',
+    description:
+      'Envía una alerta prioritaria a la Campana Desktop y Push móvil según preferencias de automatizaciones.',
+    borderAccent: 'border-l-rose-500',
+    iconBg: 'bg-rose-500/15',
+    iconText: 'text-rose-400',
+    pillClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  },
   webhook: {
     label: 'Enviar Webhook',
     shortLabel: 'Webhook',
@@ -275,6 +286,14 @@ export function createDefaultStep(type: WorkflowStepType): WorkflowStepNode {
         note_template:
           'Flujo automático ejecutado para {{cliente}} · {{oferta}} ({{estado}}).',
       };
+    case 'notify_team':
+      return {
+        id,
+        type,
+        label: 'Notificar al equipo (Desktop / Push)',
+        note_template:
+          '⚡ {{cliente}} · {{oferta}} ({{total}}) · Saldo COD: {{saldo_cod}}',
+      };
     case 'webhook':
       return {
         id,
@@ -324,6 +343,12 @@ export function summarizeStepNode(step: WorkflowStepNode): string {
       return `${step.task_title_template || 'Tarea de seguimiento'} · Vence en ${step.task_due_hours ?? 24}h`;
     case 'add_note':
       return (step.note_template || step.message_template || 'Nota en historial del negocio').trim();
+    case 'notify_team':
+      return (
+        step.note_template ||
+        step.message_template ||
+        'Envía alerta importante al equipo en Desktop y Push'
+      ).trim();
     case 'webhook':
       return step.webhook_url?.trim() || 'Configura la URL destino (n8n / Make)';
   }

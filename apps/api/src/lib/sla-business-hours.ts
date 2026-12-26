@@ -14,6 +14,7 @@ import {
   publishInboxRealtimeEvent,
 } from './inbox-sync';
 import { apiLogger } from './logger';
+import { dispatchTenantNotification } from './notifications-engine';
 import { AppEnv } from '../types/env';
 
 export interface BusinessHoursConfig {
@@ -571,6 +572,19 @@ export async function runTenantSlaAutoReassign(params: {
         channel: ev.channel,
         preview: ev.preview,
       });
+      await dispatchTenantNotification({
+        env: params.env,
+        ctx: params.ctx,
+        tenantId: params.tenantId,
+        category: 'sla_breach',
+        priority: 'high',
+        title: '🔥 Alerta SLA · Chat reasignado automáticamente',
+        body: ev.preview,
+        actionUrl: `/inbox?conv=${ev.conversation_id}`,
+        entityType: 'conversation',
+        entityId: ev.conversation_id,
+        assignedToUserId: ev.assigned_to_user_id,
+      }).catch(() => undefined);
     }
   }
 

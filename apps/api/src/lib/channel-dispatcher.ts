@@ -1,5 +1,6 @@
 import { decryptSecret } from './crypto';
 import { signHmacSha256Hex } from './ids';
+import { sendMetaInstagramMessage } from './instagram-meta';
 import { apiLogger } from './logger';
 import {
   MetaAttachmentSendPayload,
@@ -171,7 +172,47 @@ export async function dispatchOutboundMessage(params: {
     }
   }
 
-  // 3. Webhook saliente genérico (n8n / Make / Evolution API / Instagram / Webchat)
+  // 3. Instagram DM real (Meta Messaging API / Graph API)
+  if (
+    cfg.provider === 'META_MESSAGING' &&
+    cfg.channel === 'INSTAGRAM' &&
+    cfg.external_id?.trim() &&
+    parsedConfig.access_token
+  ) {
+    let igToken = '';
+    try {
+      igToken =
+        (await decryptSecret(
+          parsedConfig.access_token,
+          params.secretKeyMaterial
+        )) ?? '';
+    } catch {
+      return {
+        deliveryStatus: 'failed',
+        externalMessageId: null,
+        errorMessage:
+          'No se pudo descifrar el Access Token de Instagram. Vuelve a guardarlo en Configuración → Canales.',
+        mode: 'live',
+      };
+    }
+
+    const igRes = await sendMetaInstagramMessage({
+      accountId: cfg.external_id.trim(),
+      accessToken: igToken,
+      recipientIgsid: params.externalThreadId || '',
+      body: params.body,
+      attachment: params.attachment,
+    });
+
+    return {
+      deliveryStatus: igRes.ok ? 'sent' : 'failed',
+      externalMessageId: igRes.externalMessageId,
+      errorMessage: igRes.errorMessage,
+      mode: 'live',
+    };
+  }
+
+  // 4. Webhook saliente genérico (n8n / Make / Evolution API / Webchat)
   if (cfg.provider === 'CUSTOM_WEBHOOK' || cfg.provider === 'META_MESSAGING') {
     const webhookUrl = parsedConfig.outbound_webhook_url?.trim();
     if (!webhookUrl) {

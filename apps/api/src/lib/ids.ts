@@ -49,7 +49,9 @@ export type IdPrefix =
   | 'bpay'
   | 'prt'
   | 'cnf'
-  | 'cfmt';
+  | 'cfmt'
+  | 'ntf'
+  | 'psub';
 
 /**
  * Genera identificadores seguros con prefijo de dominio usando crypto.randomUUID().

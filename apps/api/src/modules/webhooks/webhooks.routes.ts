@@ -16,8 +16,13 @@ import {
   getSafeExecutionCtx,
   publishInboxRealtimeEvent,
 } from '../../lib/inbox-sync';
+import {
+  fetchInstagramSenderProfile,
+  parseMetaInstagramWebhookPayload,
+} from '../../lib/instagram-meta';
 import { apiLogger } from '../../lib/logger';
 import { storeInboundMediaBytes } from '../../lib/media-storage';
+import { dispatchTenantNotification } from '../../lib/notifications-engine';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
 import { maybeSendOffHoursAutoReply } from '../../lib/sla-business-hours';
 import {
@@ -1117,6 +1122,18 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             recipientPhone: externalThreadId,
             externalThreadId,
           }).catch(() => undefined);
+          await dispatchTenantNotification({
+            env: c.env,
+            ctx: getSafeExecutionCtx(c),
+            tenantId: tenant.id,
+            category: 'inbox_message',
+            title: `Nuevo WhatsApp de ${profileName || 'Lead'}`,
+            body: parsedMsg.body.trim().slice(0, 180),
+            actionUrl: `/inbox?conv=${upserted.conversationId}`,
+            entityType: 'conversation',
+            entityId: upserted.conversationId,
+            assignedToUserId: ownerId,
+          }).catch(() => undefined);
         }
       }
     }
@@ -1349,6 +1366,18 @@ webhooksRoutes.post('/inbound/:tenant_slug', async (c) => {
       externalThreadId:
         d.from_phone?.trim() || d.from_email?.trim() || d.from_handle?.trim() || null,
       subject: d.subject?.trim() || null,
+    }).catch(() => undefined);
+    await dispatchTenantNotification({
+      env: c.env,
+      ctx: getSafeExecutionCtx(c),
+      tenantId: tenant.id,
+      category: 'inbox_message',
+      title: `Nuevo mensaje de ${d.from_name} (${d.channel})`,
+      body: d.body.trim().slice(0, 180),
+      actionUrl: `/inbox?conv=${result.conversationId}`,
+      entityType: 'conversation',
+      entityId: result.conversationId,
+      assignedToUserId: ownerId,
     }).catch(() => undefined);
   }
 
@@ -1642,5 +1671,227 @@ webhooksRoutes.post('/growth-orders/:tenant_slug', async (c) => {
     },
     201
   );
+});
+
+/**
+ * 6A. Verificación oficial de Webhook de Instagram DM (Meta Messaging API).
+ */
+webhooksRoutes.get('/instagram/:tenant_slug', async (c) => {
+  const slug = c.req.param('tenant_slug');
+  const mode = c.req.query('hub.mode');
+  const token = c.req.query('hub.verify_token');
+  const challenge = c.req.query('hub.challenge');
+
+  if (mode !== 'subscribe' || !token || !challenge) {
+    return c.text('Parámetros de verificación inválidos.', 400);
+  }
+
+  const tenant = await resolveTenantBySlug(c.env.DB, slug);
+  if (!tenant) return c.text('Tenant no encontrado.', 404);
+
+  const igChannel = await c.env.DB.prepare(
+    `SELECT verify_token FROM tenant_channels WHERE tenant_id = ? AND channel = 'INSTAGRAM'`
+  )
+    .bind(tenant.id)
+    .first<{ verify_token: string }>();
+
+  if (
+    !igChannel ||
+    !(await timingSafeEqualStrings(token, igChannel.verify_token))
+  ) {
+    return c.text('Verify token inválido.', 403);
+  }
+
+  return c.text(challenge, 200);
+});
+
+/**
+ * 6B. Recepción oficial de Instagram DM (`POST /api/v1/webhooks/instagram/:tenant_slug`).
+ * Valida X-Hub-Signature-256 (si hay App Secret), deduplica por `mid`, crea/enlaza contacto por IGSID,
+ * enruta por Round-Robin, dispara auto-respuesta fuera de horario y notifica Desktop/Push.
+ */
+webhooksRoutes.post('/instagram/:tenant_slug', async (c) => {
+  const slug = c.req.param('tenant_slug');
+  const tenant = await resolveTenantBySlug(c.env.DB, slug);
+  if (!tenant) return c.json({ error: 'Tenant no encontrado.' }, 404);
+
+  const rawBody = await c.req.text();
+  const igChannel = await c.env.DB.prepare(
+    `SELECT id, external_id, webhook_secret, config_json, status
+     FROM tenant_channels
+     WHERE tenant_id = ? AND channel = 'INSTAGRAM'`
+  )
+    .bind(tenant.id)
+    .first<{
+      id: string;
+      external_id: string | null;
+      webhook_secret: string;
+      config_json: string;
+      status: string;
+    }>();
+
+  let igCfg: Record<string, string> = {};
+  if (igChannel?.config_json) {
+    try {
+      igCfg = JSON.parse(igChannel.config_json) as Record<string, string>;
+    } catch {
+      igCfg = {};
+    }
+  }
+
+  const keyMaterial = resolveSecretKeyMaterial(c.env);
+  if (igCfg.app_secret) {
+    const appSecret = await decryptSecret(igCfg.app_secret, keyMaterial).catch(
+      () => null
+    );
+    const sigHeader = c.req.header('X-Hub-Signature-256');
+    if (appSecret) {
+      const okSig = await verifyMetaWebhookSignature(
+        rawBody,
+        sigHeader,
+        appSecret
+      );
+      if (!okSig) {
+        apiLogger.warn('WEBHOOKS', 'INVALID_INSTAGRAM_SIGNATURE', {
+          tenant_id: tenant.id,
+        });
+        return c.json({ error: 'Firma de Meta Instagram inválida.' }, 401);
+      }
+    }
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: 'JSON inválido.' }, 400);
+  }
+
+  const parsedMsgs = parseMetaInstagramWebhookPayload(payload);
+  const accessToken = igCfg.access_token
+    ? await decryptSecret(igCfg.access_token, keyMaterial).catch(() => null)
+    : null;
+
+  let processed = 0;
+  let deduplicated = 0;
+
+  for (const m of parsedMsgs) {
+    if (m.isEcho) continue;
+    if (igChannel?.external_id && m.senderIgsid === igChannel.external_id) {
+      continue;
+    }
+
+    // Buscar contacto existente por IGSID (en external_lead_id o instagram_handle)
+    const existingContact = await c.env.DB.prepare(
+      `SELECT id, first_name, last_name, company_id, owner_id
+       FROM contacts
+       WHERE tenant_id = ? AND deleted_at IS NULL
+         AND (external_lead_id = ? OR instagram_handle = ?)
+       LIMIT 1`
+    )
+      .bind(tenant.id, m.senderIgsid, m.senderIgsid)
+      .first<{
+        id: string;
+        first_name: string;
+        last_name: string;
+        company_id: string | null;
+        owner_id: string | null;
+      }>();
+
+    let contactId = existingContact?.id ?? '';
+    let companyId = existingContact?.company_id ?? null;
+    let ownerId = existingContact?.owner_id ?? null;
+    let contactDisplayName = existingContact
+      ? `${existingContact.first_name} ${existingContact.last_name}`.trim()
+      : '';
+
+    if (!existingContact) {
+      ownerId = await pickNextRoundRobinOwner(c.env.DB, tenant.id);
+      const profile = accessToken
+        ? await fetchInstagramSenderProfile({
+            igsid: m.senderIgsid,
+            accessToken,
+          })
+        : null;
+      const fullName =
+        profile?.name ||
+        (profile?.username ? `@${profile.username}` : `Instagram ${m.senderIgsid.slice(-6)}`);
+      const [firstName, ...rest] = fullName.split(/\s+/);
+      contactDisplayName = fullName;
+      contactId = createId('con');
+
+      await c.env.DB.prepare(
+        `INSERT INTO contacts (
+           id, tenant_id, first_name, last_name, instagram_handle,
+           external_lead_id, lifecycle_stage, source, owner_id
+         ) VALUES (?, ?, ?, ?, ?, ?, 'lead', 'META', ?)`
+      )
+        .bind(
+          contactId,
+          tenant.id,
+          firstName || 'Instagram',
+          rest.join(' '),
+          profile?.username ? `@${profile.username}` : m.senderIgsid,
+          m.senderIgsid,
+          ownerId
+        )
+        .run();
+    }
+
+    const upserted = await upsertConversationAndInboundMessage({
+      db: c.env.DB,
+      tenantId: tenant.id,
+      contactId,
+      companyId,
+      dealId: null,
+      assignedOwnerId: ownerId,
+      channel: 'INSTAGRAM',
+      externalThreadId: m.senderIgsid,
+      subject: null,
+      body: m.body,
+      externalMessageId: m.externalMessageId,
+      metadataJson: JSON.stringify(m.metadata),
+    });
+
+    if (upserted.deduplicated) {
+      deduplicated++;
+    } else {
+      processed++;
+      publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenant.id, {
+        type: 'message_inbound',
+        conversation_id: upserted.conversationId,
+        assigned_to_user_id: ownerId,
+        preview: m.body.slice(0, 140),
+        contact_name: contactDisplayName,
+        channel: 'INSTAGRAM',
+      });
+      await maybeSendOffHoursAutoReply({
+        env: c.env,
+        ctx: getSafeExecutionCtx(c),
+        tenantId: tenant.id,
+        conversationId: upserted.conversationId,
+        channel: 'INSTAGRAM',
+        externalThreadId: m.senderIgsid,
+      }).catch(() => undefined);
+      await dispatchTenantNotification({
+        env: c.env,
+        ctx: getSafeExecutionCtx(c),
+        tenantId: tenant.id,
+        category: 'inbox_message',
+        title: `Nuevo Instagram DM de ${contactDisplayName}`,
+        body: m.body.slice(0, 180),
+        actionUrl: `/inbox?conv=${upserted.conversationId}`,
+        entityType: 'conversation',
+        entityId: upserted.conversationId,
+        assignedToUserId: ownerId,
+      }).catch(() => undefined);
+    }
+  }
+
+  return c.json({
+    ok: true,
+    processed,
+    deduplicated,
+  });
 });
 

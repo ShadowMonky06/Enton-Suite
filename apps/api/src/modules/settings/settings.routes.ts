@@ -9,6 +9,7 @@ import {
 } from '../../lib/crypto';
 import { DEFAULT_LOST_REASONS } from '../../lib/defaults';
 import { createId, generateSecretToken, slugify } from '../../lib/ids';
+import { verifyMetaInstagramConnection } from '../../lib/instagram-meta';
 import { apiLogger } from '../../lib/logger';
 import { loadTenantTaxConfig } from '../../lib/profitability-engine';
 import {
@@ -65,6 +66,13 @@ const patchChannelSchema = z.object({
 const verifyWhatsAppSchema = z.object({
   phone_number_id: z.string().optional(),
   waba_id: z.string().optional(),
+  access_token: z.string().optional(),
+  app_secret: z.string().optional(),
+  display_name: z.string().max(100).optional(),
+});
+
+const verifyInstagramSchema = z.object({
+  account_id: z.string().min(4, 'Ingresa tu Instagram Account ID o Page ID.'),
   access_token: z.string().optional(),
   app_secret: z.string().optional(),
   display_name: z.string().max(100).optional(),
@@ -380,6 +388,39 @@ settingsRoutes.delete('/custom-fields/:id', requireOwnerOrAgency, async (c) => {
 
 settingsRoutes.get('/channels', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
+
+  // Asegurar que los canales omnicanal base (incluyendo INSTAGRAM) existan con su verify_token listo
+  const existingRows = await c.env.DB.prepare(
+    `SELECT channel FROM tenant_channels WHERE tenant_id = ?`
+  )
+    .bind(tenantId)
+    .all<{ channel: string }>();
+  const existingSet = new Set(existingRows.results.map((r) => r.channel));
+  const ensureDefaults: Array<{ channel: string; display: string }> = [
+    { channel: 'WHATSAPP', display: 'WhatsApp Business' },
+    { channel: 'INSTAGRAM', display: 'Instagram Direct' },
+    { channel: 'EMAIL', display: 'Correo Corporativo' },
+  ];
+  for (const item of ensureDefaults) {
+    if (!existingSet.has(item.channel)) {
+      await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO tenant_channels (
+           id, tenant_id, channel, provider, status, display_name,
+           webhook_secret, verify_token, config_json
+         ) VALUES (?, ?, ?, 'SANDBOX', 'sandbox', ?, ?, ?, '{}')`
+      )
+        .bind(
+          createId('chn'),
+          tenantId,
+          item.channel,
+          item.display,
+          generateSecretToken('whsec'),
+          generateSecretToken('verify')
+        )
+        .run();
+    }
+  }
+
   const [tenantRow, channelsRes] = await Promise.all([
     c.env.DB.prepare('SELECT slug FROM tenants WHERE id = ?')
       .bind(tenantId)
@@ -719,6 +760,131 @@ settingsRoutes.post(
       code_verification_status: check.code_verification_status ?? null,
       waba_subscribed: nextCfg.waba_subscribed === 'true',
       meta_api_version: META_GRAPH_VERSION,
+      verified_at: nextCfg.verified_at,
+    });
+  }
+);
+
+// Verificar y conectar Instagram DM real (Meta Messaging API / Graph API)
+settingsRoutes.post(
+  '/channels/instagram/verify',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = verifyInstagramSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message || 'Datos de Instagram inválidos.' },
+        400
+      );
+    }
+
+    const existing = await c.env.DB.prepare(
+      `SELECT * FROM tenant_channels WHERE tenant_id = ? AND channel = 'INSTAGRAM'`
+    )
+      .bind(tenantId)
+      .first<Record<string, unknown>>();
+
+    let prevCfg: Record<string, string> = {};
+    if (existing?.config_json) {
+      try {
+        prevCfg = JSON.parse(String(existing.config_json)) as Record<string, string>;
+      } catch {
+        prevCfg = {};
+      }
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const d = parsed.data;
+    let rawToken = d.access_token?.trim() || '';
+    if (!rawToken && prevCfg.access_token) {
+      rawToken =
+        (await decryptSecret(prevCfg.access_token, keyMaterial).catch(() => '')) ||
+        '';
+    }
+    if (!rawToken) {
+      return c.json(
+        { error: 'Ingresa tu Access Token de Meta Messaging para Instagram.' },
+        400
+      );
+    }
+
+    const check = await verifyMetaInstagramConnection({
+      accountId: d.account_id.trim(),
+      accessToken: rawToken,
+    });
+    if (!check.ok) {
+      return c.json({ ok: false, error: check.error }, 400);
+    }
+
+    const nextCfg: Record<string, string> = {
+      ...prevCfg,
+      access_token: keyMaterial
+        ? await encryptSecret(rawToken, keyMaterial)
+        : rawToken,
+      verified_at: new Date().toISOString(),
+    };
+    if (check.username) nextCfg.verified_name = `@${check.username}`;
+    else if (check.name) nextCfg.verified_name = check.name;
+
+    if (d.app_secret?.trim()) {
+      nextCfg.app_secret = keyMaterial
+        ? await encryptSecret(d.app_secret.trim(), keyMaterial)
+        : d.app_secret.trim();
+    }
+
+    const displayName =
+      d.display_name?.trim() ||
+      (check.username ? `Instagram @${check.username}` : check.name) ||
+      String(existing?.display_name || 'Instagram Direct');
+
+    if (existing) {
+      await c.env.DB.prepare(
+        `UPDATE tenant_channels
+         SET provider = 'META_MESSAGING',
+             status = 'connected',
+             display_name = ?,
+             external_id = ?,
+             config_json = ?,
+             updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      )
+        .bind(displayName, check.accountId, JSON.stringify(nextCfg), existing.id, tenantId)
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO tenant_channels (
+           id, tenant_id, channel, provider, status, display_name, external_id,
+           webhook_secret, verify_token, config_json
+         ) VALUES (?, ?, 'INSTAGRAM', 'META_MESSAGING', 'connected', ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          createId('chn'),
+          tenantId,
+          displayName,
+          check.accountId,
+          generateSecretToken('whsec'),
+          generateSecretToken('verify'),
+          JSON.stringify(nextCfg)
+        )
+        .run();
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'INSTAGRAM_DM_CONNECTED',
+      message: `Instagram DM conectado (${check.username ? `@${check.username}` : check.accountId}).`,
+    });
+
+    return c.json({
+      ok: true,
+      account_id: check.accountId,
+      name: check.name ?? null,
+      username: check.username ?? null,
       verified_at: nextCfg.verified_at,
     });
   }

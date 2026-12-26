@@ -28,6 +28,7 @@ export type ApiLogDomain =
   | 'COMMISSIONS'
   | 'BROADCASTS'
   | 'CONFIRMATIONS'
+  | 'NOTIFICATIONS'
   | 'HTTP';
 
 export type ApiLogLevel = 'info' | 'warn' | 'error';

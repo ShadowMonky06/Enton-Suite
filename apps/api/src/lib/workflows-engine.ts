@@ -10,6 +10,7 @@
 import { decryptSecret, resolveSecretKeyMaterial } from './crypto';
 import { createId } from './ids';
 import { apiLogger } from './logger';
+import { dispatchTenantNotification } from './notifications-engine';
 import { sendMetaWhatsAppMessage } from './whatsapp-meta';
 
 export type WorkflowTriggerEvent =
@@ -28,6 +29,7 @@ export type WorkflowStepType =
   | 'wait_delay'
   | 'condition_check'
   | 'add_note'
+  | 'notify_team'
   | 'webhook';
 
 export type WorkflowConditionRule =
@@ -656,6 +658,47 @@ export async function triggerTenantWorkflows(
           label: step.label || 'Agregar nota',
           status: 'note_added',
           detail: noteText.slice(0, 140),
+        });
+        continue;
+      }
+
+      if (step.type === 'notify_team') {
+        const notifBody =
+          renderWorkflowTemplate(
+            step.note_template ||
+              step.message_template ||
+              `${wf.name}: {{cliente}} · {{oferta}} ({{total}})`,
+            params.variables
+          ).trim() || wf.name;
+
+        await dispatchTenantNotification({
+          env,
+          tenantId,
+          category: 'automation',
+          priority: 'high',
+          title: `⚡ Flujo: ${wf.name}`,
+          body: notifBody,
+          actionUrl: params.dealId
+            ? `/deals/${params.dealId}`
+            : params.contactId
+              ? `/contacts/${params.contactId}`
+              : '/inbox',
+          entityType: 'workflow',
+          entityId: wf.id,
+          assignedToUserId: params.assignedUserId ?? null,
+        }).catch(() => undefined);
+
+        if (!primaryMessage) primaryMessage = notifBody;
+        if (primaryStatus === 'skipped') {
+          primaryStatus = 'sent';
+          primaryChannel = 'notification';
+        }
+        trace.push({
+          step_id: step.id,
+          step_type: step.type,
+          label: step.label || 'Notificar al equipo',
+          status: 'sent',
+          detail: notifBody.slice(0, 140),
         });
         continue;
       }

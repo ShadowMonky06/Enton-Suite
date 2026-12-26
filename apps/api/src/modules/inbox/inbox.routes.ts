@@ -26,6 +26,7 @@ import {
   MediaFileRow,
   readMediaBytes,
 } from '../../lib/media-storage';
+import { dispatchTenantNotification } from '../../lib/notifications-engine';
 import {
   computeConversationSlaState,
   loadTenantSlaConfig,
@@ -1917,6 +1918,19 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
     externalThreadId: conv.external_thread_id,
     subject: conv.subject,
   }).catch(() => ({ sent: false }));
+
+  await dispatchTenantNotification({
+    env: c.env,
+    ctx: getSafeExecutionCtx(c),
+    tenantId,
+    category: 'inbox_message',
+    title: `Nuevo mensaje entrante (${conv.channel})`,
+    body: textBody.slice(0, 180),
+    actionUrl: `/inbox?conv=${conv.id}`,
+    entityType: 'conversation',
+    entityId: conv.id,
+    assignedToUserId: conv.assigned_to_user_id,
+  }).catch(() => undefined);
 
   return c.json(
     { ok: true, message_id: msgId, off_hours_auto_replied: autoReply.sent },

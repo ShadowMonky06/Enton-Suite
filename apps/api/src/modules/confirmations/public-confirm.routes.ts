@@ -7,6 +7,7 @@ import {
   publishInboxRealtimeEvent,
 } from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
+import { dispatchTenantNotification } from '../../lib/notifications-engine';
 import {
   bytesToBase64,
   extensionForMime,
@@ -632,6 +633,22 @@ publicConfirmRoutes.post('/:token', async (c) => {
     has_voucher: Boolean(finalVoucherId),
     payment_mode: d.payment_mode,
   });
+
+  await dispatchTenantNotification({
+    env: c.env,
+    ctx: getSafeExecutionCtx(c),
+    tenantId: conf.tenant_id,
+    category: 'order_confirmation',
+    priority: 'high',
+    title: `✅ ${d.customer_full_name.trim()} confirmó envío${finalVoucherId ? ' y subió voucher' : ''}`,
+    body: `${courierLabel} · ${fullLabelAddress}`,
+    actionUrl: conf.conversation_id
+      ? `/inbox?conv=${conf.conversation_id}`
+      : '/profitability/fulfillment',
+    entityType: 'order_confirmation',
+    entityId: conf.id,
+    assignedToUserId: conf.assigned_to_user_id,
+  }).catch(() => undefined);
 
   return c.json({
     ok: true,

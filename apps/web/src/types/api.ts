@@ -2084,6 +2084,7 @@ export type WorkflowStepType =
   | 'wait_delay'
   | 'condition_check'
   | 'add_note'
+  | 'notify_team'
   | 'webhook';
 
 export type WorkflowConditionRule =
@@ -2767,4 +2768,73 @@ export interface SlaReportResponse {
     currently_waiting: number;
     currently_breached: number;
   }>;
+}
+
+// --- FASE 26: CENTRO DE NOTIFICACIONES DESKTOP/MÓVIL, WEB PUSH (VAPID) E INSTAGRAM DM ---
+export type NotificationCategory =
+  | 'inbox_message'
+  | 'sla_breach'
+  | 'order_confirmation'
+  | 'automation'
+  | 'deal_won'
+  | 'system';
+
+export type InboxNotificationScope =
+  | 'assigned_only'
+  | 'assigned_and_unassigned'
+  | 'all'
+  | 'none';
+
+export interface UserNotificationPreferences {
+  inbox_scope: InboxNotificationScope;
+  notify_sla_breach: boolean;
+  notify_order_confirmations: boolean;
+  notify_automations: boolean;
+  notify_deals_won: boolean;
+  in_app_enabled: boolean;
+  desktop_push_enabled: boolean;
+  sound_enabled: boolean;
+}
+
+export interface UserNotificationItem {
+  id: string;
+  category: NotificationCategory;
+  priority: 'normal' | 'high';
+  title: string;
+  body: string;
+  action_url: string | null;
+  entity_type: string | null;
+  entity_id: string | null;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface PushSubscriptionSummary {
+  id: string;
+  endpoint: string;
+  device_label: string;
+  last_sent_at: string | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface NotificationsListResponse {
+  notifications: UserNotificationItem[];
+  unread_count: number;
+  preferences: UserNotificationPreferences;
+  push_devices_count: number;
+}
+
+export interface NotificationPreferencesResponse {
+  preferences: UserNotificationPreferences;
+  subscriptions: PushSubscriptionSummary[];
+}
+
+export interface VerifyInstagramChannelResponse {
+  ok: boolean;
+  account_id: string;
+  name: string | null;
+  username: string | null;
+  verified_at: string;
 }

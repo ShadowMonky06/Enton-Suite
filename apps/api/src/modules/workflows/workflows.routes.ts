@@ -27,6 +27,7 @@ const workflowStepSchema = z.object({
     'wait_delay',
     'condition_check',
     'add_note',
+    'notify_team',
     'webhook',
   ]),
   label: z.string().min(1).max(120),

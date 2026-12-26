@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Bell,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -53,7 +54,7 @@ const STEP_PICKER_GROUPS: Array<{
 }> = [
   {
     title: 'Comunicación',
-    items: ['whatsapp_message'],
+    items: ['whatsapp_message', 'notify_team'],
   },
   {
     title: 'Lógica y Tiempo',
@@ -83,6 +84,8 @@ export function StepTypeIcon({
       return <CheckSquare className={className} />;
     case 'add_note':
       return <FileText className={className} />;
+    case 'notify_team':
+      return <Bell className={className} />;
     case 'webhook':
       return <Webhook className={className} />;
   }
@@ -1375,6 +1378,53 @@ const StepInspectorForm: React.FC<StepInspectorFormProps> = ({
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
             />
           </div>
+        </div>
+      )}
+
+      {/* ==================== 5B. NOTIFICAR AL EQUIPO (DESKTOP / PUSH) ==================== */}
+      {step.type === 'notify_team' && (
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Texto de la notificación importante
+            </label>
+            <div className="flex flex-wrap gap-1 mb-1.5">
+              {AVAILABLE_VARS.slice(0, 8).map((v) => (
+                <button
+                  key={v.key}
+                  type="button"
+                  onClick={() => appendVar('note_template', v.key)}
+                  className="px-2 py-0.5 rounded-md bg-slate-950 hover:bg-indigo-600/20 border border-slate-800 text-[10px] text-sky-300"
+                >
+                  + {v.key}
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={3}
+              value={step.note_template || ''}
+              onChange={(e) => onChange({ note_template: e.target.value })}
+              placeholder="Ej. ⚡ Venta VIP cerrada: {{cliente}} · {{oferta}} ({{total}})"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 space-y-1">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
+              <Bell className="h-3 w-3" />
+              Vista previa de la alerta en Campana / Push
+            </p>
+            <p className="text-xs text-slate-100 whitespace-pre-line leading-relaxed">
+              {previewRender(
+                step.note_template ||
+                  '⚡ {{cliente}} · {{oferta}} ({{total}})'
+              )}
+            </p>
+          </div>
+
+          <p className="text-[11px] text-slate-400 bg-slate-950/80 border border-slate-800 rounded-xl p-3 leading-relaxed">
+            Llegará a la campana Desktop y por Push móvil a los usuarios que tengan activas las <strong>Notificaciones de Automatizaciones</strong> en Configuración → Notificaciones y App (respetando la privacidad anti-fuga).
+          </p>
         </div>
       )}
 
