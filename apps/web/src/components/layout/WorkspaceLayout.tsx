@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useInboxRealtime } from '../../context/InboxRealtimeContext';
 import { useTheme } from '../../context/ThemeContext';
 import { apiClient } from '../../lib/apiClient';
 import { getTenantEnabledModules } from '../../lib/modules';
@@ -384,13 +385,15 @@ export const WorkspaceLayout: React.FC = () => {
   const agencyTenants = agencyTenantsData?.tenants ?? [];
 
   const isInboxRoute = location.pathname.startsWith('/inbox');
+  const inboxRealtime = useInboxRealtime();
 
   useEffect(() => {
     sidebarInboxVersionRef.current = null;
     sidebarUnreadRef.current = 0;
   }, [activeTenant?.id]);
 
-  // Pulso O(1) de 1 fila D1 cada 30 s fuera de /inbox (en /inbox lo controla InboxPage cada 6 s)
+  // Cuando WebSocket (Durable Object) está en vivo, el badge se actualiza por push (<100 ms) sin polling.
+  // Solo si WS cae a fallback activamos el pulso O(1) cada 45 s fuera de /inbox.
   const { data: unreadData } = useQuery({
     queryKey: ['inbox-unread-count', activeTenant?.id],
     queryFn: async () => {
@@ -407,7 +410,8 @@ export const WorkspaceLayout: React.FC = () => {
       };
     },
     enabled: inboxEnabled,
-    refetchInterval: isInboxRoute ? false : 30_000,
+    refetchInterval:
+      isInboxRoute || inboxRealtime.status === 'live' ? false : 45_000,
     refetchIntervalInBackground: false,
   });
   const unreadTotal = inboxEnabled ? (unreadData?.unread_total ?? 0) : 0;

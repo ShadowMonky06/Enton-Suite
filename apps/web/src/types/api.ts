@@ -559,6 +559,33 @@ export interface MediaStorageStatus {
   max_logo_bytes: number;
 }
 
+export interface MediaStorageStats {
+  backend: 'r2' | 'd1';
+  media_retention_days: number;
+  total_files: number;
+  total_bytes: number;
+  by_category: Array<{
+    category: string;
+    files_count: number;
+    total_bytes: number;
+  }>;
+}
+
+export interface InboxRealtimeEvent {
+  type:
+    | 'message_inbound'
+    | 'message_outbound'
+    | 'status_update'
+    | 'conversation_updated'
+    | 'conversation_read';
+  conversation_id: string;
+  assigned_to_user_id?: string | null;
+  preview?: string | null;
+  contact_name?: string | null;
+  channel?: string | null;
+  ts: string;
+}
+
 export interface InboxMessage {
   id: string;
   conversation_id: string;

@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Copy,
   GitBranch,
+  HardDrive,
   KeyRound,
   MessageSquare,
   Plus,
@@ -114,6 +115,17 @@ export const SettingsPage: React.FC = () => {
     queryKey: ['quick-replies'],
     queryFn: apiClient.getQuickReplies,
     enabled: canManage && tab === 'channels',
+  });
+  const { data: mediaStatsData } = useQuery({
+    queryKey: ['media-storage-stats'],
+    queryFn: apiClient.getMediaStorageStats,
+    enabled: canManage && tab === 'channels',
+  });
+  const updateRetentionMutation = useMutation({
+    mutationFn: (days: number) => apiClient.updateMediaRetention(days),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['media-storage-stats'] });
+    },
   });
   const { data: automationData } = useQuery({
     queryKey: ['settings-automation'],
@@ -1234,6 +1246,79 @@ export const SettingsPage: React.FC = () => {
               ))}
             </div>
           </section>
+
+          {/* Retención Automática de Adjuntos R2 (Ahorro de costos a escala) */}
+          {canManage && mediaStatsData && (
+            <section className="p-5 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="h-9 w-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                    <HardDrive className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-100">
+                      Almacenamiento Cloudflare {mediaStatsData.backend === 'r2' ? 'R2' : 'D1'} y Retención Automática
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Controla cuánto tiempo se guardan stickers, fotos y audios de la Bandeja. Los <strong>vouchers de pago</strong>, <strong>logos</strong> y el historial de texto nunca se borran.
+                    </p>
+                  </div>
+                </div>
+                <div className="shrink-0 text-left sm:text-right">
+                  <p className="text-sm font-bold tabular-nums text-slate-100">
+                    {(mediaStatsData.total_bytes / (1024 * 1024)).toFixed(2)} MB
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    {mediaStatsData.total_files} archivo(s) almacenados
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Purga automática de adjuntos de chat (cron diario 07:00 UTC)
+                  </label>
+                  <select
+                    value={mediaStatsData.media_retention_days}
+                    disabled={updateRetentionMutation.isPending}
+                    onChange={(e) =>
+                      updateRetentionMutation.mutate(Number(e.target.value))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                  >
+                    <option value={90}>90 días (máximo ahorro R2)</option>
+                    <option value={180}>180 días · 6 meses (Recomendado)</option>
+                    <option value={365}>365 días · 1 año</option>
+                    <option value={0}>Conservar siempre (sin purga automática)</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  {mediaStatsData.by_category.map((cat) => {
+                    const labels: Record<string, string> = {
+                      inbox_attachment: 'Adjuntos chat',
+                      voucher: 'Vouchers',
+                      deal_file: 'Archivos negocio',
+                      logo: 'Logos',
+                    };
+                    return (
+                      <span
+                        key={cat.category}
+                        className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 tabular-nums"
+                      >
+                        {labels[cat.category] ?? cat.category}:{' '}
+                        <strong className="text-slate-100">
+                          {cat.files_count}
+                        </strong>{' '}
+                        ({(cat.total_bytes / (1024 * 1024)).toFixed(1)} MB)
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
         </div>
       )}
 

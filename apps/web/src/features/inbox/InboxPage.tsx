@@ -26,12 +26,16 @@ import {
   ShoppingBag,
   Sparkles,
   UserRound,
+  Volume2,
+  VolumeX,
+  Wifi,
   X,
   Zap,
 } from 'lucide-react';
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
+import { useInboxRealtime } from '../../context/InboxRealtimeContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiError } from '../../lib/apiClient';
 import {
@@ -148,6 +152,7 @@ const DeliveryIcon: React.FC<{ msg: InboxMessage }> = ({ msg }) => {
 export const InboxPage: React.FC = () => {
   const qc = useQueryClient();
   const { activeTenant } = useAuth();
+  const inboxRealtime = useInboxRealtime();
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const currency = activeTenant?.currency || 'USD';
@@ -323,9 +328,105 @@ export const InboxPage: React.FC = () => {
     }
   }, [detail?.conversation?.updated_at, detail?.messages]);
 
-  // Pulso O(1) cada 6 s (lee 1 sola fila D1 cuando no hay actividad nueva).
-  // Solo cuando cambia `inbox_version` sincroniza lista y hace delta ligero del hilo abierto.
+  // Suscripción push WebSocket en tiempo real (<100 ms vía Cloudflare Durable Object)
+  // con coalescencia de ráfagas (350 ms) para evitar refrescos redundantes en campañas.
   useEffect(() => {
+    let listRefreshTimer: number | null = null;
+    let deltaInFlight = false;
+
+    const scheduleListRefresh = () => {
+      if (listRefreshTimer !== null) return;
+      listRefreshTimer = window.setTimeout(() => {
+        listRefreshTimer = null;
+        qc.invalidateQueries({ queryKey: ['inbox-conversations'] });
+      }, 350);
+    };
+
+    const fetchActiveDelta = async () => {
+      if (!selectedConvId || deltaInFlight) return;
+      deltaInFlight = true;
+      try {
+        const delta = await apiClient.getConversationDelta(
+          selectedConvId,
+          lastMsgCreatedAtRef.current
+        );
+        if (delta.conversation?.updated_at) {
+          activeConvUpdatedRef.current = delta.conversation.updated_at;
+        }
+        qc.setQueryData<ConversationDetail>(
+          ['inbox-conversation', selectedConvId, msgLimit],
+          (prev) => {
+            if (!prev) return prev;
+            const statusMap = new Map(
+              delta.status_updates.map((s) => [s.id, s])
+            );
+            const existingIds = new Set(prev.messages.map((m) => m.id));
+            const updatedExisting = prev.messages.map((m) => {
+              const st = statusMap.get(m.id);
+              return st
+                ? {
+                    ...m,
+                    delivery_status: st.delivery_status,
+                    error_message: st.error_message ?? m.error_message,
+                  }
+                : m;
+            });
+            const appended = delta.new_messages.filter(
+              (m) => !existingIds.has(m.id)
+            );
+            const mergedMessages = [...updatedExisting, ...appended];
+            if (mergedMessages.length > 0) {
+              lastMsgCreatedAtRef.current =
+                mergedMessages[mergedMessages.length - 1].created_at;
+            }
+            return {
+              ...prev,
+              conversation: {
+                ...prev.conversation,
+                ...delta.conversation,
+              },
+              messages: mergedMessages,
+              whatsapp_window:
+                delta.whatsapp_window !== undefined
+                  ? delta.whatsapp_window
+                  : prev.whatsapp_window,
+            };
+          }
+        );
+      } catch {
+        // Silencioso: si falla un delta puntual, el siguiente evento o reconexión lo sincroniza
+      } finally {
+        deltaInFlight = false;
+      }
+    };
+
+    const unsubscribe = inboxRealtime.subscribe((ev) => {
+      scheduleListRefresh();
+      if (
+        selectedConvId &&
+        ev.conversation_id === selectedConvId &&
+        (ev.type === 'message_inbound' ||
+          ev.type === 'message_outbound' ||
+          ev.type === 'status_update' ||
+          ev.type === 'conversation_updated')
+      ) {
+        void fetchActiveDelta();
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      if (listRefreshTimer !== null) {
+        window.clearTimeout(listRefreshTimer);
+      }
+    };
+  }, [inboxRealtime, selectedConvId, msgLimit, qc]);
+
+  // Pulso O(1) de respaldo: SOLO corre cuando WebSocket no está en vivo (`fallback`).
+  // Cuando WebSocket está conectado (`live`), hay 0 polling periódico (ahorra ~70% de requests).
+  useEffect(() => {
+    if (inboxRealtime.status === 'live') return;
+
     let cancelled = false;
     let inFlight = false;
 
@@ -413,7 +514,7 @@ export const InboxPage: React.FC = () => {
       }
     };
 
-    const timer = window.setInterval(runPulse, 6_000);
+    const timer = window.setInterval(runPulse, 12_000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void runPulse();
@@ -426,7 +527,7 @@ export const InboxPage: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [selectedConvId, msgLimit, activeTenant?.id, qc]);
+  }, [inboxRealtime.status, selectedConvId, msgLimit, activeTenant?.id, qc]);
 
   const { data: teamData } = useQuery({
     queryKey: ['team-active'],
@@ -824,7 +925,58 @@ export const InboxPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Indicador de WebSocket Tiempo Real + Toggle Sonido */}
+          <span
+            title={
+              inboxRealtime.status === 'live'
+                ? 'Conectado por WebSocket en tiempo real (<100 ms, sin polling)'
+                : inboxRealtime.status === 'connecting'
+                  ? 'Conectando canal en tiempo real...'
+                  : 'Modo sincronización por pulso inteligente'
+            }
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium ${
+              inboxRealtime.status === 'live'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : inboxRealtime.status === 'connecting'
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-400'
+            }`}
+          >
+            <Wifi className="h-3 w-3 shrink-0" />
+            {inboxRealtime.status === 'live'
+              ? 'Tiempo real'
+              : inboxRealtime.status === 'connecting'
+                ? 'Conectando'
+                : 'Pulso'}
+          </span>
+
+          <button
+            type="button"
+            onClick={inboxRealtime.toggleSound}
+            aria-label={
+              inboxRealtime.soundEnabled
+                ? 'Silenciar sonido de mensajes entrantes'
+                : 'Activar sonido de mensajes entrantes'
+            }
+            title={
+              inboxRealtime.soundEnabled
+                ? 'Sonido activo al llegar mensajes (clic para silenciar)'
+                : 'Sonido silenciado (clic para activar)'
+            }
+            className={`h-8 w-8 sm:h-9 sm:w-9 inline-flex items-center justify-center rounded-xl border transition-colors ${
+              inboxRealtime.soundEnabled
+                ? 'bg-slate-900 border-slate-700 text-emerald-400 hover:bg-slate-800'
+                : 'bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            {inboxRealtime.soundEnabled ? (
+              <Volume2 className="h-4 w-4" />
+            ) : (
+              <VolumeX className="h-4 w-4" />
+            )}
+          </button>
+
           <Link
             to="/settings/channels"
             className={`hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${

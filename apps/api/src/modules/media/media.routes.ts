@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { createId } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import {
@@ -153,6 +154,98 @@ mediaRoutes.get('/status', requireAuth, async (c) => {
     max_logo_bytes: r2Enabled ? MAX_BYTES_LOGO : MAX_BYTES_D1_FALLBACK,
   });
 });
+
+/**
+ * 3B. Estadísticas de almacenamiento del tenant y configuración de retención R2.
+ */
+mediaRoutes.get(
+  '/storage-stats',
+  requireAuth,
+  requireTenantContext,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const [byCategoryRes, settingsRow] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT category,
+                COUNT(*) AS files_count,
+                COALESCE(SUM(size_bytes), 0) AS total_bytes
+         FROM media_files
+         WHERE tenant_id = ?
+         GROUP BY category`
+      )
+        .bind(tenantId)
+        .all<{ category: string; files_count: number; total_bytes: number }>(),
+      c.env.DB.prepare(
+        `SELECT media_retention_days FROM tenant_settings WHERE tenant_id = ?`
+      )
+        .bind(tenantId)
+        .first<{ media_retention_days: number }>(),
+    ]);
+
+    const totalBytes = byCategoryRes.results.reduce(
+      (sum, r) => sum + Number(r.total_bytes ?? 0),
+      0
+    );
+    const totalFiles = byCategoryRes.results.reduce(
+      (sum, r) => sum + Number(r.files_count ?? 0),
+      0
+    );
+
+    return c.json({
+      backend: c.env.MEDIA ? 'r2' : 'd1',
+      media_retention_days: Number(settingsRow?.media_retention_days ?? 180),
+      total_files: totalFiles,
+      total_bytes: totalBytes,
+      by_category: byCategoryRes.results.map((r) => ({
+        category: r.category,
+        files_count: Number(r.files_count ?? 0),
+        total_bytes: Number(r.total_bytes ?? 0),
+      })),
+    });
+  }
+);
+
+const retentionPatchSchema = z.object({
+  media_retention_days: z.number().int().min(0).max(3650),
+});
+
+mediaRoutes.patch(
+  '/retention',
+  requireAuth,
+  requireTenantContext,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    if (user.role === 'CLIENT_MEMBER') {
+      return c.json(
+        { error: 'Solo el Propietario o la Agencia pueden cambiar la retención de archivos.' },
+        403
+      );
+    }
+    const body = await c.req.json().catch(() => null);
+    const parsed = retentionPatchSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Valor de días de retención inválido (0 a 3650).' }, 400);
+    }
+    const days = parsed.data.media_retention_days;
+    if (days > 0 && days < 7) {
+      return c.json(
+        { error: 'La retención mínima es de 7 días (o 0 para conservar siempre).' },
+        400
+      );
+    }
+
+    await c.env.DB.prepare(
+      `UPDATE tenant_settings
+       SET media_retention_days = ?, updated_at = datetime('now')
+       WHERE tenant_id = ?`
+    )
+      .bind(days, tenantId)
+      .run();
+
+    return c.json({ ok: true, media_retention_days: days });
+  }
+);
 
 /**
  * 4. Subida segura de archivos (multipart/form-data).

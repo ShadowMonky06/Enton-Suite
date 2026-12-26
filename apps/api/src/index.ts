@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { TenantInboxHub } from './durable-objects/tenant-inbox-hub';
+import { handleInboxWebSocketUpgrade } from './lib/inbox-sync';
 import { apiLogger } from './lib/logger';
+import { runDailyMediaRetentionCron } from './lib/media-storage';
 import { runDailyMetaAdsCron } from './lib/meta-growth';
 import { runDailyRepurchaseWorkflowsCron } from './lib/workflows-engine';
 import { activitiesRoutes } from './modules/activities/activities.routes';
@@ -93,6 +96,7 @@ app.route('/api/v1/activities', activitiesRoutes);
 app.route('/api/v1/tags', tagsRoutes);
 app.route('/api/v1/search', searchRoutes);
 app.route('/api/v1/dashboard', dashboardRoutes);
+app.get('/api/v1/inbox/ws', handleInboxWebSocketUpgrade);
 app.route('/api/v1/inbox', inboxRoutes);
 app.route('/api/v1/media', mediaRoutes);
 app.route('/api/v1/reports', reportsRoutes);
@@ -109,6 +113,8 @@ app.route('/api/v1/workflows', workflowsRoutes);
 app.route('/api/v1/settings', settingsRoutes);
 app.route('/api/v1/webhooks', webhooksRoutes);
 
+export { TenantInboxHub };
+
 export default {
   fetch: app.fetch,
   async scheduled(_controller, env, ctx) {
@@ -116,6 +122,7 @@ export default {
       Promise.all([
         runDailyMetaAdsCron(env),
         runDailyRepurchaseWorkflowsCron(env),
+        runDailyMediaRetentionCron(env),
       ])
     );
   },

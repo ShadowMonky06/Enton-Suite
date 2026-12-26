@@ -57,6 +57,7 @@ import {
   LoginMotionStyle,
   MediaCategory,
   MediaFileSummary,
+  MediaStorageStats,
   MediaStorageStatus,
   MessageDirection,
   MetaWhatsAppTemplate,
@@ -769,6 +770,13 @@ export const apiClient = {
     }),
 
   // --- FASE 2: INBOX OMNICANAL ---
+  getInboxRealtimeTicket: () =>
+    request<{
+      ws_enabled: boolean;
+      ticket: string | null;
+      expires_in: number;
+    }>('/api/v1/inbox/realtime-ticket', { method: 'POST' }),
+
   getInboxUnreadCount: () =>
     request<{ unread_total: number; open_count: number }>(
       '/api/v1/inbox/unread-count'
@@ -865,6 +873,18 @@ export const apiClient = {
     request<MediaStorageStatus>('/api/v1/media/status', {
       skipTenantHeader: true,
     }),
+
+  getMediaStorageStats: () =>
+    request<MediaStorageStats>('/api/v1/media/storage-stats'),
+
+  updateMediaRetention: (media_retention_days: number) =>
+    request<{ ok: boolean; media_retention_days: number }>(
+      '/api/v1/media/retention',
+      {
+        method: 'PATCH',
+        body: { media_retention_days },
+      }
+    ),
 
   uploadMedia: async (params: {
     file: File;

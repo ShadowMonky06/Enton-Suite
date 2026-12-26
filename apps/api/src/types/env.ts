@@ -1,3 +1,5 @@
+import type { TenantInboxHub } from '../durable-objects/tenant-inbox-hub';
+
 export type UserRole = 'AGENCY_ADMIN' | 'CLIENT_OWNER' | 'CLIENT_MEMBER';
 
 export type CrmModuleId =
@@ -89,6 +91,7 @@ export interface AuthContext {
 
 export type ApiBindings = Pick<Env, 'DB'> & {
   MEDIA?: R2Bucket;
+  INBOX_HUB?: DurableObjectNamespace<TenantInboxHub>;
   JWT_SECRET?: string;
   ENCRYPTION_KEY?: string;
   APP_ENV?: string;

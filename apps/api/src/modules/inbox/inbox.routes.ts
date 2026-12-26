@@ -6,7 +6,12 @@ import {
 } from '../../lib/channel-dispatcher';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import { createId } from '../../lib/ids';
-import { buildBumpInboxVersionStmt } from '../../lib/inbox-sync';
+import {
+  buildBumpInboxVersionStmt,
+  getSafeExecutionCtx,
+  issueInboxWsTicket,
+  publishInboxRealtimeEvent,
+} from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
 import {
   hydrateMediaSummary,
@@ -84,6 +89,45 @@ const createQuickReplySchema = z.object({
 export const inboxRoutes = new Hono<AppEnv>();
 
 inboxRoutes.use('*', requireAuth, requireTenantContext, requireModule('inbox'));
+
+// Emite ticket efímero (60 s) firmado con HMAC-SHA256 para abrir WebSocket en tiempo real
+// contra el Durable Object `TenantInboxHub` del tenant sin exponer el JWT en la URL.
+inboxRoutes.post('/realtime-ticket', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const wsEnabled = Boolean(c.env.INBOX_HUB);
+
+  if (!wsEnabled) {
+    return c.json({
+      ws_enabled: false,
+      ticket: null,
+      expires_in: 0,
+    });
+  }
+
+  const secret = c.env.JWT_SECRET?.trim();
+  if (!secret) {
+    return c.json(
+      { error: 'Secreto de autenticación no configurado.' },
+      500
+    );
+  }
+
+  const issued = await issueInboxWsTicket({
+    tenantId,
+    userId: user.userId,
+    role: user.role,
+    repRestricted,
+    secret,
+  });
+
+  return c.json({
+    ws_enabled: true,
+    ticket: issued.ticket,
+    expires_in: issued.expiresIn,
+  });
+});
 
 // Pulso ultra-liviano O(1) para mensajería de alto volumen (300+ chats/día):
 // Lee 1 sola fila por PK (`tenant_settings.inbox_version`). Si no cambió, retorna
@@ -361,12 +405,12 @@ inboxRoutes.post('/conversations', async (c) => {
 
   // 2. Si existía una conversación resuelta previa del mismo contacto/canal, reabrirla para ver todo su historial
   const existingResolved = await c.env.DB.prepare(
-    `SELECT id FROM conversations
+    `SELECT id, assigned_to_user_id FROM conversations
      WHERE tenant_id = ? AND contact_id = ? AND channel = ? AND status = 'resolved'
      ORDER BY last_message_at DESC LIMIT 1`
   )
     .bind(tenantId, contact.id, d.channel)
-    .first<{ id: string }>();
+    .first<{ id: string; assigned_to_user_id: string | null }>();
 
   if (existingResolved) {
     await c.env.DB.batch([
@@ -379,6 +423,12 @@ inboxRoutes.post('/conversations', async (c) => {
       ).bind(d.deal_id ?? null, existingResolved.id, tenantId),
       buildBumpInboxVersionStmt(c.env.DB, tenantId),
     ]);
+    publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+      type: 'conversation_updated',
+      conversation_id: existingResolved.id,
+      assigned_to_user_id: existingResolved.assigned_to_user_id,
+      channel: d.channel,
+    });
     return c.json({ id: existingResolved.id, reused: true, reopened: true }, 200);
   }
 
@@ -417,6 +467,13 @@ inboxRoutes.post('/conversations', async (c) => {
     buildBumpInboxVersionStmt(c.env.DB, tenantId),
   ]);
 
+  publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+    type: 'conversation_updated',
+    conversation_id: convId,
+    assigned_to_user_id: assignedTo,
+    channel: d.channel,
+  });
+
   return c.json({ id: convId, reused: false }, 201);
 });
 
@@ -453,6 +510,14 @@ inboxRoutes.get('/conversations/:id', async (c) => {
       buildBumpInboxVersionStmt(c.env.DB, tenantId),
     ]);
     conv.unread_count = 0;
+    publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+      type: 'conversation_read',
+      conversation_id: convId,
+      assigned_to_user_id:
+        typeof conv.assigned_to_user_id === 'string'
+          ? conv.assigned_to_user_id
+          : null,
+    });
   }
 
   const msgLimitRaw = Number(c.req.query('msg_limit') || 80);
@@ -1034,6 +1099,14 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
 
   await c.env.DB.batch(stmts);
 
+  publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+    type: 'message_outbound',
+    conversation_id: conv.id,
+    assigned_to_user_id: autoAssign,
+    preview,
+    channel: conv.channel,
+  });
+
   apiLogger.info('INBOX', 'MESSAGE_CREATED', {
     tenant_id: tenantId,
     conversation_id: conv.id,
@@ -1113,6 +1186,13 @@ inboxRoutes.patch('/conversations/:id', async (c) => {
     buildBumpInboxVersionStmt(c.env.DB, tenantId),
   ]);
 
+  publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+    type: 'conversation_updated',
+    conversation_id: convId,
+    assigned_to_user_id:
+      typeof nextAssigned === 'string' ? nextAssigned : null,
+  });
+
   return c.json({ ok: true, id: convId });
 });
 
@@ -1138,10 +1218,15 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
   }
 
   const conv = await c.env.DB.prepare(
-    'SELECT id, subject FROM conversations WHERE id = ? AND tenant_id = ?'
+    'SELECT id, subject, assigned_to_user_id, channel FROM conversations WHERE id = ? AND tenant_id = ?'
   )
     .bind(convId, tenantId)
-    .first<{ id: string; subject: string | null }>();
+    .first<{
+      id: string;
+      subject: string | null;
+      assigned_to_user_id: string | null;
+      channel: string;
+    }>();
 
   if (!conv) {
     return c.json({ error: 'Conversación no encontrada.' }, 404);
@@ -1168,6 +1253,14 @@ inboxRoutes.post('/conversations/:id/simulate-inbound', async (c) => {
     ).bind(textBody.slice(0, 140), conv.id, tenantId),
     buildBumpInboxVersionStmt(c.env.DB, tenantId),
   ]);
+
+  publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenantId, {
+    type: 'message_inbound',
+    conversation_id: conv.id,
+    assigned_to_user_id: conv.assigned_to_user_id,
+    preview: textBody.slice(0, 140),
+    channel: conv.channel,
+  });
 
   return c.json({ ok: true, message_id: msgId }, 201);
 });

@@ -8,7 +8,7 @@
     "enabled": true,
     "logs": {
       "enabled": true,
-      "head_sampling_rate": 1
+      "head_sampling_rate": 0.2
     },
     "traces": {
       "enabled": true,
@@ -37,6 +37,20 @@
     {
       "binding": "MEDIA",
       "bucket_name": "enton-suite-media"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INBOX_HUB",
+        "class_name": "TenantInboxHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["TenantInboxHub"]
     }
   ],
   "triggers": {

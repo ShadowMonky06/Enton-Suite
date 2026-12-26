@@ -316,3 +316,92 @@ export async function storeInboundMediaBytes(params: {
 
   return params.mediaId;
 }
+
+/**
+ * Cron diario de higiene de almacenamiento (R2 + D1):
+ * Purga únicamente adjuntos efímeros de Bandeja (`category = 'inbox_attachment'`)
+ * más antiguos que `tenant_settings.media_retention_days` (por defecto 180 días;
+ * 0 = desactivado). JAMÁS borra vouchers de pago, logos ni archivos de negocio,
+ * ni el historial de texto de las conversaciones.
+ */
+export async function runDailyMediaRetentionCron(env: {
+  DB: D1Database;
+  MEDIA?: R2Bucket;
+}): Promise<{
+  tenants_scanned: number;
+  files_purged: number;
+  bytes_freed: number;
+}> {
+  const { results: tenants } = await env.DB.prepare(
+    `SELECT tenant_id, media_retention_days
+     FROM tenant_settings
+     WHERE media_retention_days > 0`
+  ).all<{ tenant_id: string; media_retention_days: number }>();
+
+  let filesPurged = 0;
+  let bytesFreed = 0;
+
+  for (const t of tenants) {
+    const days = Math.max(7, Math.min(3650, Math.floor(Number(t.media_retention_days))));
+    const { results: expired } = await env.DB.prepare(
+      `SELECT id, r2_key, storage_backend, size_bytes
+       FROM media_files
+       WHERE tenant_id = ?
+         AND category = 'inbox_attachment'
+         AND created_at < datetime('now', ?)
+       ORDER BY created_at ASC
+       LIMIT 200`
+    )
+      .bind(t.tenant_id, `-${days} days`)
+      .all<{
+        id: string;
+        r2_key: string | null;
+        storage_backend: 'r2' | 'd1';
+        size_bytes: number;
+      }>();
+
+    if (expired.length === 0) continue;
+
+    // Eliminar objetos en Cloudflare R2 (operación Delete en R2 es 100% gratuita)
+    if (env.MEDIA) {
+      const r2Keys = expired
+        .filter((r) => r.storage_backend === 'r2' && Boolean(r.r2_key))
+        .map((r) => r.r2_key!);
+      if (r2Keys.length > 0) {
+        try {
+          await env.MEDIA.delete(r2Keys);
+        } catch {
+          // Fallback individual si un lote falla parcialmente
+          for (const key of r2Keys) {
+            await env.MEDIA.delete(key).catch(() => undefined);
+          }
+        }
+      }
+    }
+
+    // Desvincular de mensajes (conservando el texto del chat) y borrar filas en D1
+    const stmts: D1PreparedStatement[] = [];
+    for (const row of expired) {
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE messages SET attachment_media_id = NULL WHERE tenant_id = ? AND attachment_media_id = ?`
+        ).bind(t.tenant_id, row.id),
+        env.DB.prepare(
+          `DELETE FROM media_files WHERE tenant_id = ? AND id = ?`
+        ).bind(t.tenant_id, row.id)
+      );
+      filesPurged++;
+      bytesFreed += Number(row.size_bytes ?? 0);
+    }
+
+    for (let i = 0; i < stmts.length; i += 50) {
+      await env.DB.batch(stmts.slice(i, i + 50));
+    }
+  }
+
+  return {
+    tenants_scanned: tenants.length,
+    files_purged: filesPurged,
+    bytes_freed: bytesFreed,
+  };
+}

@@ -11,6 +11,7 @@ import { AgencyLayout } from './components/layout/AgencyLayout';
 import { WorkspaceLayout } from './components/layout/WorkspaceLayout';
 import { PanelSkeleton } from './components/ui/Skeleton';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { InboxRealtimeProvider } from './context/InboxRealtimeContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LoginPage } from './features/auth/LoginPage';
@@ -395,9 +396,11 @@ export const App: React.FC = () => {
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <BrowserRouter>
-              <AppRoutes />
-            </BrowserRouter>
+            <InboxRealtimeProvider>
+              <BrowserRouter>
+                <AppRoutes />
+              </BrowserRouter>
+            </InboxRealtimeProvider>
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

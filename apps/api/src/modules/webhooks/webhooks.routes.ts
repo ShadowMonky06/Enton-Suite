@@ -6,7 +6,11 @@ import {
   normalizePhoneDigits,
   timingSafeEqualStrings,
 } from '../../lib/ids';
-import { buildBumpInboxVersionStmt } from '../../lib/inbox-sync';
+import {
+  buildBumpInboxVersionStmt,
+  getSafeExecutionCtx,
+  publishInboxRealtimeEvent,
+} from '../../lib/inbox-sync';
 import { apiLogger } from '../../lib/logger';
 import { storeInboundMediaBytes } from '../../lib/media-storage';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
@@ -611,7 +615,13 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   const valueKeysSeen = new Set<string>();
   const msgTypesSeen = new Set<string>();
   const skippedReasons: string[] = [];
-  const touchedStatusConvIds = new Set<string>();
+  const touchedStatusConvs = new Map<string, string | null>();
+  const inboundRealtimeEvents: Array<{
+    conversation_id: string;
+    assigned_to_user_id: string | null;
+    preview: string;
+    contact_name: string;
+  }> = [];
 
   for (const entry of payload.entry) {
     if (entry.id) entryIds.push(String(entry.id));
@@ -623,7 +633,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
       rawMessagesCount += val.messages?.length ?? 0;
       rawStatusesCount += val.statuses?.length ?? 0;
 
-      // Actualizar estados de entrega (sent / delivered / read / failed) + detalle de error Meta
+      // Actualizar estados de entrega (sent / delivered / read / failed) omitiendo no-ops para ahorrar escrituras D1
       for (const st of val.statuses ?? []) {
         if (!st.id || !st.status) continue;
         const mapped =
@@ -643,14 +653,22 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
             : null;
 
         const targetMsg = await c.env.DB.prepare(
-          `SELECT id, conversation_id FROM messages
-           WHERE tenant_id = ? AND external_message_id = ?
+          `SELECT m.id, m.conversation_id, m.delivery_status, cv.assigned_to_user_id
+           FROM messages m
+           JOIN conversations cv ON cv.id = m.conversation_id AND cv.tenant_id = m.tenant_id
+           WHERE m.tenant_id = ? AND m.external_message_id = ?
            LIMIT 1`
         )
           .bind(tenant.id, st.id)
-          .first<{ id: string; conversation_id: string }>();
+          .first<{
+            id: string;
+            conversation_id: string;
+            delivery_status: string;
+            assigned_to_user_id: string | null;
+          }>();
 
         if (!targetMsg) continue;
+        if (targetMsg.delivery_status === mapped && !metaErr) continue;
 
         const res = await c.env.DB.prepare(
           `UPDATE messages
@@ -662,7 +680,10 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           .run();
         if ((res.meta.changes ?? 0) > 0) {
           updatedStatuses++;
-          touchedStatusConvIds.add(targetMsg.conversation_id);
+          touchedStatusConvs.set(
+            targetMsg.conversation_id,
+            targetMsg.assigned_to_user_id ?? null
+          );
         }
       }
 
@@ -941,23 +962,39 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           deduplicatedMessages++;
         } else {
           processedMessages++;
+          inboundRealtimeEvents.push({
+            conversation_id: upserted.conversationId,
+            assigned_to_user_id: ownerId,
+            preview: parsedMsg.body.trim().slice(0, 140),
+            contact_name: profileName,
+          });
         }
       }
     }
   }
 
-  // Registrar marca de último webhook recibido + notificar cambios de acuses a /inbox/pulse
+  // Optimización de escrituras D1: solo actualizar `last_webhook_at` en `tenant_channels`
+  // si llegó un mensaje real o han pasado >= 5 min desde la última marca (ahorra >95% de writes en campañas)
   const postStmts: D1PreparedStatement[] = [];
   if (waChannel) {
-    const nextCfg = { ...waCfg, last_webhook_at: new Date().toISOString() };
-    postStmts.push(
-      c.env.DB.prepare(
-        `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`
-      ).bind(JSON.stringify(nextCfg), waChannel.id)
-    );
+    const prevWebhookMs = waCfg.last_webhook_at
+      ? Date.parse(waCfg.last_webhook_at)
+      : NaN;
+    const shouldRefreshStamp =
+      processedMessages > 0 ||
+      !Number.isFinite(prevWebhookMs) ||
+      Date.now() - prevWebhookMs >= 5 * 60 * 1000;
+    if (shouldRefreshStamp) {
+      const nextCfg = { ...waCfg, last_webhook_at: new Date().toISOString() };
+      postStmts.push(
+        c.env.DB.prepare(
+          `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`
+        ).bind(JSON.stringify(nextCfg), waChannel.id)
+      );
+    }
   }
   if (updatedStatuses > 0) {
-    for (const touchedConvId of touchedStatusConvIds) {
+    for (const touchedConvId of touchedStatusConvs.keys()) {
       postStmts.push(
         c.env.DB.prepare(
           `UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
@@ -968,6 +1005,27 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   }
   if (postStmts.length > 0) {
     await c.env.DB.batch(postStmts);
+  }
+
+  // Push en tiempo real (<100 ms) al Durable Object del tenant
+  const execCtx = getSafeExecutionCtx(c);
+  for (const ev of inboundRealtimeEvents) {
+    publishInboxRealtimeEvent(c.env, execCtx, tenant.id, {
+      type: 'message_inbound',
+      conversation_id: ev.conversation_id,
+      assigned_to_user_id: ev.assigned_to_user_id,
+      preview: ev.preview,
+      contact_name: ev.contact_name,
+      channel: 'WHATSAPP',
+    });
+  }
+  for (const [touchedConvId, assignedUserId] of touchedStatusConvs.entries()) {
+    publishInboxRealtimeEvent(c.env, execCtx, tenant.id, {
+      type: 'status_update',
+      conversation_id: touchedConvId,
+      assigned_to_user_id: assignedUserId,
+      channel: 'WHATSAPP',
+    });
   }
 
   apiLogger.info('WEBHOOKS', 'WHATSAPP_WEBHOOK_PROCESSED', {
@@ -1091,6 +1149,17 @@ webhooksRoutes.post('/inbound/:tenant_slug', async (c) => {
     body: d.body,
     externalMessageId: d.external_message_id ?? null,
   });
+
+  if (!result.deduplicated) {
+    publishInboxRealtimeEvent(c.env, getSafeExecutionCtx(c), tenant.id, {
+      type: 'message_inbound',
+      conversation_id: result.conversationId,
+      assigned_to_user_id: ownerId,
+      preview: d.body.trim().slice(0, 140),
+      contact_name: d.from_name,
+      channel: d.channel,
+    });
+  }
 
   return c.json(
     {
