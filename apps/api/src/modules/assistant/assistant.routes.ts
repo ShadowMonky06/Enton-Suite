@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   buildAssistantBusinessSnapshot,
+  consumeTenantAiQuota,
+  getTenantAiQuotaStatus,
   runWorkersAiChat,
 } from '../../lib/enton-ai';
 import {
@@ -765,10 +767,14 @@ assistantRoutes.get('/context', async (c) => {
     };
   }
 
+  const aiQuota = await getTenantAiQuotaStatus(c.env.DB, tenantId);
+
   return c.json({
     assistant_name: 'Enton',
     ai_engine_mode: c.env.AI ? 'workers-ai-live' : 'live-crm-v1',
     ai_live: Boolean(c.env.AI),
+    ai_daily_used: aiQuota.used,
+    ai_daily_limit: aiQuota.limit,
     can_see_financials: canSeeFinancials,
     profitability_enabled: profitabilityEnabled,
     growth_active: growthActive,
@@ -1624,8 +1630,23 @@ assistantRoutes.post('/ask', async (c) => {
   }
 
   // Consulta abierta con IA real (Cloudflare Workers AI) fundamentada en datos en vivo del tenant
-  // respetando estrictamente los permisos del rol (CLIENT_MEMBER jamás recibe costos ni márgenes).
+  // respetando estrictamente los permisos del rol (CLIENT_MEMBER jamás recibe costos ni márgenes)
+  // y la cuota diaria por empresa (blindaje Plan Cloudflare Free 10k Neurons/día).
   if (c.env.AI) {
+    const quota = await consumeTenantAiQuota(c.env.DB, tenantId);
+    if (!quota.allowed) {
+      return c.json({
+        reply: `Alcanzaste el límite diario de ${quota.limit} consultas generativas con IA de tu empresa (protección de cuota). Tus consultas directas sobre stock, pedidos, caja COD, rentabilidad y el Simulador siguen funcionando sin límite hoy.`,
+        intent: 'ai_quota_reached',
+        ai_powered: false,
+        metrics: [],
+        items: [],
+        actions: [],
+        follow_up_prompts: buildQuickPrompts(canSeeFinancials).slice(0, 4),
+        ai_ready: true,
+      });
+    }
+
     const snapshot = await buildAssistantBusinessSnapshot({
       db: c.env.DB,
       tenantId,

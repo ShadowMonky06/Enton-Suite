@@ -260,6 +260,7 @@ export const InboxPage: React.FC = () => {
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceRecordStreamRef = useRef<MediaStream | null>(null);
   const voiceFormatRef = useRef<PreferredVoiceFormat | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceOpusPacketsRef = useRef<Uint8Array[]>([]);
@@ -879,6 +880,7 @@ export const InboxPage: React.FC = () => {
       }
       voiceStreamRef.current = null;
     }
+    voiceRecordStreamRef.current = null;
     voiceChunksRef.current = [];
     voiceOpusPacketsRef.current = [];
     voiceOpusHeadRef.current = null;
@@ -987,24 +989,42 @@ export const InboxPage: React.FC = () => {
         voiceStreamRef.current = stream;
       }
 
-      // Capturar niveles en vivo del micrófono para la forma de onda animada
-      if (!voiceAnalyserRef.current) {
+      // Mezcla forzada a MONO 1 canal (Meta WhatsApp exige Opus Mono -ac 1; micrófonos Windows suelen dar estéreo 2 canales)
+      // + analizador en vivo para la forma de onda animada
+      if (!voiceAnalyserRef.current || !voiceRecordStreamRef.current) {
         try {
           const AudioCtx =
             window.AudioContext ||
             (window as unknown as { webkitAudioContext?: typeof AudioContext })
               .webkitAudioContext;
           if (AudioCtx) {
-            const audioCtx = new AudioCtx();
+            const audioCtx = voiceAudioCtxRef.current ?? new AudioCtx();
+            if (audioCtx.state === 'suspended') {
+              await audioCtx.resume().catch(() => undefined);
+            }
             const source = audioCtx.createMediaStreamSource(stream);
             const analyser = audioCtx.createAnalyser();
             analyser.fftSize = 256;
             source.connect(analyser);
+
+            // Downmix explícito L+R -> 1 canal Mono para pasar escrutinio mediaEngine de Meta
+            const monoDest = audioCtx.createMediaStreamDestination();
+            monoDest.channelCount = 1;
+            monoDest.channelCountMode = 'explicit';
+            monoDest.channelInterpretation = 'speakers';
+            source.connect(monoDest);
+
             voiceAudioCtxRef.current = audioCtx;
             voiceAnalyserRef.current = analyser;
+            voiceRecordStreamRef.current =
+              monoDest.stream.getAudioTracks().length > 0
+                ? monoDest.stream
+                : stream;
+          } else {
+            voiceRecordStreamRef.current = stream;
           }
         } catch {
-          // continuar sin analizador visual si el navegador restringe AudioContext
+          voiceRecordStreamRef.current = stream;
         }
       }
 
@@ -1022,7 +1042,11 @@ export const InboxPage: React.FC = () => {
       voiceChunksRef.current = [];
       voiceStopActionRef.current = 'pause';
 
-      const recorder = new MediaRecorder(stream, { mimeType: fmt.mimeType });
+      const targetStream = voiceRecordStreamRef.current ?? stream;
+      const recorder = new MediaRecorder(targetStream, {
+        mimeType: fmt.mimeType,
+        audioBitsPerSecond: 32000,
+      });
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {

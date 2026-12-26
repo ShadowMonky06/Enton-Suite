@@ -202,5 +202,35 @@ describe('Fase 21 — Copiloto Enton con Workers AI + Sugerencia de Respuesta 1 
     };
     expect(fbJson.source).toBe('template_fallback');
     expect(fbJson.suggestion.length).toBeGreaterThan(20);
+
+    // 3. Cuota diaria alcanzada (ai_daily_limit = 1) -> degrada limpio a template_fallback sin gastar más Neurons
+    await db
+      .prepare(
+        `UPDATE tenant_settings
+         SET ai_daily_limit = 1,
+             ai_daily_usage_date = ?,
+             ai_daily_usage_count = 1
+         WHERE tenant_id = 'ten_lumia_b2c'`
+      )
+      .bind(new Date().toISOString().slice(0, 10))
+      .run();
+
+    const quotaRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/inbox/conversations/cnv_lumia_1/suggest-reply',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${ownerToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ tone: 'friendly' }),
+        }
+      ),
+      { DB: db, JWT_SECRET: TEST_JWT_SECRET, AI: fakeAi }
+    );
+    expect(quotaRes.status).toBe(200);
+    const quotaJson = (await quotaRes.json()) as { source: string };
+    expect(quotaJson.source).toBe('template_fallback');
   });
 });

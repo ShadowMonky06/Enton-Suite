@@ -252,7 +252,7 @@ export const RepurchaseBroadcastsView: React.FC<
 
   const canLaunch =
     selectedContactIds.length > 0 &&
-    selectedContactIds.length <= 50 &&
+    selectedContactIds.length <= 40 &&
     campaignName.trim().length >= 2 &&
     selectedTemplateName.trim().length >= 1;
 
@@ -385,7 +385,7 @@ export const RepurchaseBroadcastsView: React.FC<
                   1. Segmento de Clientes Entregados
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Selecciona hasta 50 clientes por lote controlado. Los ya contactados recientemente quedan protegidos contra spam.
+                  Selecciona hasta 40 clientes por lote controlado (seguro para plan Free y cuotas Meta). Los contactados recientemente quedan protegidos contra spam.
                 </p>
               </div>
               <button
@@ -438,12 +438,12 @@ export const RepurchaseBroadcastsView: React.FC<
                   disabled={eligibleSelectable.length === 0}
                   onClick={() =>
                     setSelectedContactIds(
-                      eligibleSelectable.slice(0, 50).map((a) => a.contact_id)
+                      eligibleSelectable.slice(0, 40).map((a) => a.contact_id)
                     )
                   }
                   className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/35 hover:bg-indigo-500/25 disabled:opacity-40 text-[11px] font-semibold text-indigo-200"
                 >
-                  Seleccionar elegibles ({Math.min(50, eligibleSelectable.length)})
+                  Seleccionar elegibles ({Math.min(40, eligibleSelectable.length)})
                 </button>
                 {selectedContactIds.length > 0 && (
                   <button
@@ -497,11 +497,11 @@ export const RepurchaseBroadcastsView: React.FC<
                           checked={checked}
                           onChange={(e) => {
                             if (e.target.checked) {
-                              if (selectedContactIds.length >= 50) {
+                              if (selectedContactIds.length >= 40) {
                                 toast({
-                                  title: 'Límite de 50 clientes por lote',
+                                  title: 'Límite de 40 clientes por lote',
                                   description:
-                                    'Envía este lote primero y luego el siguiente para cuidar tu calidad en Meta.',
+                                    'Envía este lote primero y luego el siguiente para cuidar cuotas de Meta y Cloudflare Free.',
                                   variant: 'info',
                                 });
                                 return;

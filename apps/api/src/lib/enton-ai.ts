@@ -297,6 +297,83 @@ export async function buildAssistantBusinessSnapshot(params: {
 }
 
 /**
+ * Consulta y consume atómicamente 1 uso de la cuota diaria de Workers AI del tenant
+ * (protege los 10,000 Neurons/día compartidos del plan Cloudflare Free).
+ * `ai_daily_limit = 0` significa ilimitado.
+ */
+export async function consumeTenantAiQuota(
+  db: D1Database,
+  tenantId: string
+): Promise<{
+  allowed: boolean;
+  used: number;
+  limit: number;
+}> {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const row = await db
+    .prepare(
+      `SELECT ai_daily_limit, ai_daily_usage_date, ai_daily_usage_count
+       FROM tenant_settings
+       WHERE tenant_id = ?`
+    )
+    .bind(tenantId)
+    .first<{
+      ai_daily_limit: number | null;
+      ai_daily_usage_date: string | null;
+      ai_daily_usage_count: number | null;
+    }>();
+
+  const limit = Number(row?.ai_daily_limit ?? 150);
+  const currentUsed =
+    row?.ai_daily_usage_date === todayUtc
+      ? Number(row?.ai_daily_usage_count ?? 0)
+      : 0;
+
+  if (limit > 0 && currentUsed >= limit) {
+    return { allowed: false, used: currentUsed, limit };
+  }
+
+  const nextUsed = currentUsed + 1;
+  await db
+    .prepare(
+      `UPDATE tenant_settings
+       SET ai_daily_usage_date = ?,
+           ai_daily_usage_count = ?
+       WHERE tenant_id = ?`
+    )
+    .bind(todayUtc, nextUsed, tenantId)
+    .run();
+
+  return { allowed: true, used: nextUsed, limit };
+}
+
+export async function getTenantAiQuotaStatus(
+  db: D1Database,
+  tenantId: string
+): Promise<{ used: number; limit: number }> {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const row = await db
+    .prepare(
+      `SELECT ai_daily_limit, ai_daily_usage_date, ai_daily_usage_count
+       FROM tenant_settings
+       WHERE tenant_id = ?`
+    )
+    .bind(tenantId)
+    .first<{
+      ai_daily_limit: number | null;
+      ai_daily_usage_date: string | null;
+      ai_daily_usage_count: number | null;
+    }>();
+  return {
+    limit: Number(row?.ai_daily_limit ?? 150),
+    used:
+      row?.ai_daily_usage_date === todayUtc
+        ? Number(row?.ai_daily_usage_count ?? 0)
+        : 0,
+  };
+}
+
+/**
  * Limpia cualquier comilla envolvente o prefijo tipo "Respuesta:" devuelto por un LLM
  * para que el borrador quede 100% listo para enviar al cliente en WhatsApp.
  */

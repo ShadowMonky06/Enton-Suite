@@ -343,10 +343,39 @@ export function muxOpusPacketsToOgg(
   const serial = ((Math.random() * 0x7fffffff) >>> 0) + 1;
   const pages: Uint8Array[] = [];
 
+  // Verificar si los paquetes Opus son mono (bit estéreo 0x04 en byte TOC == 0)
+  // y asegurar cabecera OpusHead coherente (Meta exige Mono 1-canal para voice:true)
+  const allPacketsMono = packets.every(
+    (pkt) => pkt.byteLength > 0 && (pkt[0] & 0x04) === 0
+  );
+  let effectiveHead: Uint8Array;
+  if (opusHead && opusHead.byteLength >= 19) {
+    effectiveHead = opusHead.slice();
+    if (allPacketsMono) {
+      effectiveHead[9] = 1; // canal mono
+    }
+  } else {
+    effectiveHead = buildDefaultOpusHead(allPacketsMono ? 1 : 2);
+  }
+  // RFC 7845 §4.2: asegurar que pre-skip nunca exceda el total de muestras del audio
+  const totalSamples = packets.reduce(
+    (sum, pkt) => sum + opusPacketSamples48k(pkt),
+    0
+  );
+  const headView = new DataView(
+    effectiveHead.buffer,
+    effectiveHead.byteOffset,
+    effectiveHead.byteLength
+  );
+  const currentPreSkip = headView.getUint16(10, true);
+  if (currentPreSkip >= totalSamples) {
+    headView.setUint16(10, Math.min(312, Math.max(0, totalSamples - 1)), true);
+  }
+
   // Página 0 (BOS): OpusHead
   pages.push(
     buildOggPage({
-      packets: [opusHead ?? buildDefaultOpusHead(1)],
+      packets: [effectiveHead],
       headerType: 0x02,
       granulePos: 0n,
       serial,

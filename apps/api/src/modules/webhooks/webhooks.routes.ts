@@ -646,14 +646,14 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
       rawMessagesCount += val.messages?.length ?? 0;
       rawStatusesCount += val.statuses?.length ?? 0;
 
-      // Actualizar estados de entrega (sent / delivered / read / failed) omitiendo no-ops para ahorrar escrituras D1
+      // Actualizar estados de entrega (delivered / read / failed) omitiendo `sent`
+      // (los mensajes salientes ya nacen en `sent`, ahorrando lecturas D1 y ~30% de RPCs DO en Plan Free)
       for (const st of val.statuses ?? []) {
         if (!st.id || !st.status) continue;
         const mapped =
           st.status === 'delivered' ||
           st.status === 'read' ||
-          st.status === 'failed' ||
-          st.status === 'sent'
+          st.status === 'failed'
             ? st.status
             : null;
         if (!mapped) continue;

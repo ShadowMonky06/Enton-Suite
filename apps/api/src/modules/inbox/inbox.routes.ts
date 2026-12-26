@@ -7,6 +7,7 @@ import {
 } from '../../lib/channel-dispatcher';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import {
+  consumeTenantAiQuota,
   runWorkersAiChat,
   sanitizeSuggestedReply,
 } from '../../lib/enton-ai';
@@ -1553,13 +1554,21 @@ inboxRoutes.post('/conversations/:id/suggest-reply', async (c) => {
     .filter(Boolean)
     .join('\n\n');
 
-  const aiRes = await runWorkersAiChat({
-    ai: c.env.AI,
-    systemPrompt,
-    userPrompt,
-    maxTokens: 240,
-    temperature: 0.4,
-  });
+  let aiAllowed = false;
+  if (c.env.AI) {
+    const quota = await consumeTenantAiQuota(c.env.DB, tenantId);
+    aiAllowed = quota.allowed;
+  }
+
+  const aiRes = aiAllowed
+    ? await runWorkersAiChat({
+        ai: c.env.AI,
+        systemPrompt,
+        userPrompt,
+        maxTokens: 240,
+        temperature: 0.4,
+      })
+    : { ok: false, text: null, model: null };
 
   if (aiRes.ok && aiRes.text) {
     return c.json({

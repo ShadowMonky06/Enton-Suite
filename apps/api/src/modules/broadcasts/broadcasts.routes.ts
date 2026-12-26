@@ -31,7 +31,7 @@ const launchRepurchaseBroadcastSchema = z.object({
   contact_ids: z
     .array(z.string().min(1))
     .min(1, 'Selecciona al menos 1 cliente para enviar.')
-    .max(50, 'Máximo 50 destinatarios por lote controlado.'),
+    .max(40, 'Máximo 40 destinatarios por lote (seguro para el límite de subrequests en Cloudflare Free).'),
   min_days_since_delivery: z.number().int().min(0).max(365).default(30),
   skip_recent_cooldown_days: z.number().int().min(0).max(90).default(7),
 });
