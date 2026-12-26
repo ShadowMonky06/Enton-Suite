@@ -54,6 +54,7 @@ import {
   GrowthRecommendationsResponse,
   InboxChannel,
   InboxMessage,
+  InboxSuggestReplyResponse,
   LoginMotionStyle,
   MediaCategory,
   MediaFileSummary,
@@ -885,6 +886,18 @@ export const apiClient = {
     }>(
       `/api/v1/inbox/conversations/${conversationId}/messages/${messageId}/react`,
       { method: 'POST', body: { emoji } }
+    ),
+
+  suggestConversationReply: (
+    conversationId: string,
+    payload?: {
+      tone?: 'friendly' | 'closing' | 'followup';
+      custom_hint?: string;
+    }
+  ) =>
+    request<InboxSuggestReplyResponse>(
+      `/api/v1/inbox/conversations/${conversationId}/suggest-reply`,
+      { method: 'POST', body: payload ?? { tone: 'friendly' } }
     ),
 
   // --- MEDIA / CLOUDFLARE R2 ---

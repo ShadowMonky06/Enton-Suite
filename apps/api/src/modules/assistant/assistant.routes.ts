@@ -1,6 +1,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  buildAssistantBusinessSnapshot,
+  runWorkersAiChat,
+} from '../../lib/enton-ai';
+import {
   computeSaleFinancials,
   loadTenantTaxConfig,
 } from '../../lib/profitability-engine';
@@ -91,6 +95,26 @@ function detectIntent(question: string, explicitIntent?: string): string {
   if (explicitIntent?.trim()) return explicitIntent.trim();
   const q = normalizeText(question);
 
+  // Preguntas generativas / creativas / estratégicas abiertas van directo al Copiloto IA
+  if (
+    q.includes('guion') ||
+    q.includes('script') ||
+    q.includes('redacta') ||
+    q.includes('escribe') ||
+    q.includes('estrategia') ||
+    q.includes('consejo') ||
+    q.includes('idea') ||
+    q.includes('recomiend') ||
+    q.includes('ayudame a') ||
+    q.includes('como puedo') ||
+    q.includes('como mejorar') ||
+    q.includes('objecion') ||
+    q.includes('argumento') ||
+    q.includes('copy')
+  ) {
+    return 'general_lookup';
+  }
+
   if (
     q.includes('punto de equilibrio') ||
     q.includes('equilibrio') ||
@@ -179,9 +203,12 @@ function detectIntent(question: string, explicitIntent?: string): string {
   if (
     q.includes('resumen') ||
     q.includes('como vamos') ||
-    q.includes('hoy') ||
-    q.includes('corte') ||
-    q.includes('estado')
+    q.includes('corte del dia') ||
+    q.includes('corte de hoy') ||
+    q.includes('ventas de hoy') ||
+    q.includes('reporte de hoy') ||
+    q.includes('estado del negocio') ||
+    q.includes('estado general')
   ) {
     return 'daily_brief';
   }
@@ -740,7 +767,8 @@ assistantRoutes.get('/context', async (c) => {
 
   return c.json({
     assistant_name: 'Enton',
-    ai_engine_mode: 'live-crm-v1',
+    ai_engine_mode: c.env.AI ? 'workers-ai-live' : 'live-crm-v1',
+    ai_live: Boolean(c.env.AI),
     can_see_financials: canSeeFinancials,
     profitability_enabled: profitabilityEnabled,
     growth_active: growthActive,
@@ -1587,12 +1615,77 @@ assistantRoutes.post('/ask', async (c) => {
     });
   }
 
-  // Fallback guía general
+  // Consulta abierta con IA real (Cloudflare Workers AI) fundamentada en datos en vivo del tenant
+  // respetando estrictamente los permisos del rol (CLIENT_MEMBER jamás recibe costos ni márgenes).
+  if (c.env.AI) {
+    const snapshot = await buildAssistantBusinessSnapshot({
+      db: c.env.DB,
+      tenantId,
+      tenantName: tenantRow?.name || 'la empresa',
+      currency,
+      userId: user.userId,
+      canSeeFinancials,
+      repRestricted,
+    });
+
+    const systemPrompt = canSeeFinancials
+      ? [
+          'Eres Enton, el copiloto estratégico y operativo dentro de Enton Suite (CRM + Rentabilidad + WhatsApp + EntonGrowth).',
+          'Responde SIEMPRE en español claro, directo y accionable (máximo 6-8 líneas o viñetas concretas).',
+          'Usa ÚNICAMENTE los datos reales proporcionados abajo; nunca inventes cifras ni pedidos que no estén en el contexto.',
+          'Si el usuario pide un guion de WhatsApp o estrategia comercial, entrégale una propuesta lista para usar adaptada a su negocio.',
+          '',
+          'DATOS EN VIVO DE LA EMPRESA:',
+          snapshot,
+        ].join('\n')
+      : [
+          'Eres Enton, el asistente operativo comercial dentro de Enton Suite.',
+          'Responde SIEMPRE en español claro, amable y directo (máximo 5-7 líneas).',
+          'Usa ÚNICAMENTE los datos operativos proporcionados abajo (stock, precios públicos de ofertas, pedidos y chats).',
+          'REGLA ESTRICTA DE PRIVACIDAD: nunca menciones ni estimes costos unitarios, márgenes de ganancia, utilidad neta, gastos fijos, IGV ni gasto en anuncios.',
+          '',
+          'DATOS OPERATIVOS EN VIVO:',
+          snapshot,
+        ].join('\n');
+
+    const aiRes = await runWorkersAiChat({
+      ai: c.env.AI,
+      systemPrompt,
+      userPrompt: question,
+      maxTokens: 420,
+      temperature: 0.35,
+    });
+
+    if (aiRes.ok && aiRes.text) {
+      return c.json({
+        reply: aiRes.text,
+        intent: 'ai_copilot',
+        ai_powered: true,
+        ai_model: aiRes.model,
+        metrics: [],
+        items: [],
+        actions: canSeeFinancials
+          ? [
+              { label: 'Abrir Rentabilidad', route: '/profitability' },
+              { label: 'Ir a Bandeja', route: '/inbox' },
+            ]
+          : [
+              { label: 'Ir a Bandeja', route: '/inbox' },
+              { label: 'Ver Entregas', route: '/profitability/fulfillment' },
+            ],
+        follow_up_prompts: buildQuickPrompts(canSeeFinancials).slice(0, 3),
+        ai_ready: true,
+      });
+    }
+  }
+
+  // Fallback guía general si Workers AI no está disponible en el entorno
   return c.json({
     reply: canSeeFinancials
       ? '¡Hola! Soy Enton, tu asistente de cuenta. Ahora mismo puedo consultar tus datos reales en vivo (rentabilidad por oferta, punto de equilibrio, caja COD, alertas de anuncios, stock por variante y radar de recompra) y simular escenarios en la pestaña "Simulador". Prueba uno de los accesos rápidos o pregúntame por el stock de cualquier SKU.'
       : '¡Hola! Soy Enton, tu asistente operativo. Puedo consultar stock en vivo de cualquier producto o SKU, pedidos por despachar, cobros COD pendientes, clientes listos para recomprar y chats sin leer. Escribe el nombre de un producto o elige una acción rápida.',
     intent: 'help',
+    ai_powered: false,
     metrics: [],
     items: [],
     actions: [],

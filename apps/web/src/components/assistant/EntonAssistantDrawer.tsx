@@ -404,7 +404,7 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                 </h2>
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
                   <Sparkles className="h-2.5 w-2.5" />
-                  En vivo
+                  {ctx?.ai_live ? 'IA En vivo' : 'En vivo'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 truncate">
@@ -883,7 +883,13 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                       className="h-8 w-8 rounded-xl bg-slate-900 border border-slate-800 p-0.5 object-contain shrink-0 mt-0.5"
                     />
                     <div className="flex-1 min-w-0 rounded-2xl rounded-tl-sm bg-slate-900 border border-slate-800 p-3 space-y-3 text-xs text-slate-200">
-                      <p className="leading-relaxed">{msg.text}</p>
+                      {msg.response?.ai_powered && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-semibold text-indigo-300">
+                          <Sparkles className="h-2.5 w-2.5" />
+                          Respuesta generada con IA sobre tus datos reales
+                        </span>
+                      )}
+                      <p className="leading-relaxed whitespace-pre-line">{msg.text}</p>
 
                       {/* Mini KPIs */}
                       {msg.response && msg.response.metrics.length > 0 && (

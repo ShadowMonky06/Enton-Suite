@@ -39,6 +39,9 @@
       "bucket_name": "enton-suite-media"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "durable_objects": {
     "bindings": [
       {

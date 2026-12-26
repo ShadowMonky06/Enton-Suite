@@ -34,6 +34,7 @@ import {
   UserRound,
   Volume2,
   VolumeX,
+  Wand2,
   Wifi,
   X,
   Zap,
@@ -255,6 +256,10 @@ export const InboxPage: React.FC = () => {
   const [editWaUser, setEditWaUser] = useState('');
   const [editCity, setEditCity] = useState('');
   const [editInterest, setEditInterest] = useState('');
+  const [aiTone, setAiTone] = useState<'friendly' | 'closing' | 'followup'>(
+    'friendly'
+  );
+  const [showAiToneBar, setShowAiToneBar] = useState(false);
 
   // Modals
   const [newConvOpen, setNewConvOpen] = useState(false);
@@ -712,6 +717,42 @@ export const InboxPage: React.FC = () => {
     onError: (err: Error) => {
       toast({
         title: 'No se pudo enviar la reacción',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
+  const suggestReplyMutation = useMutation({
+    mutationFn: (tone: 'friendly' | 'closing' | 'followup') =>
+      apiClient.suggestConversationReply(selectedConvId!, { tone }),
+    onSuccess: (res) => {
+      setComposerMode('outbound');
+      setDraftBody(res.suggestion);
+      setShowAiToneBar(false);
+      setMobileActionsOpen(false);
+      window.setTimeout(() => {
+        if (composerInputRef.current) {
+          composerInputRef.current.focus();
+          composerInputRef.current.style.height = 'auto';
+          composerInputRef.current.style.height = `${Math.min(
+            composerInputRef.current.scrollHeight,
+            112
+          )}px`;
+        }
+      }, 20);
+      toast({
+        title:
+          res.source === 'workers_ai'
+            ? 'Borrador IA generado con stock y ofertas reales'
+            : 'Borrador sugerido listo para revisar',
+        description: 'Revisa el texto y presiona Enviar cuando gustes.',
+        variant: 'info',
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo generar la sugerencia',
         description: err.message,
         variant: 'error',
       });
@@ -2185,6 +2226,25 @@ export const InboxPage: React.FC = () => {
                         <span className="truncate">Resp. rápidas</span>
                       </button>
 
+                      <button
+                        type="button"
+                        disabled={suggestReplyMutation.isPending}
+                        onClick={() => {
+                          setMobileActionsOpen(false);
+                          suggestReplyMutation.mutate(aiTone);
+                        }}
+                        className="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-xs font-medium text-indigo-200 text-left disabled:opacity-60"
+                      >
+                        <span className="h-7 w-7 rounded-lg bg-indigo-500/25 text-indigo-300 flex items-center justify-center shrink-0">
+                          <Wand2 className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="truncate">
+                          {suggestReplyMutation.isPending
+                            ? 'Pensando IA...'
+                            : 'Sugerir con IA'}
+                        </span>
+                      </button>
+
                       {activeConv.channel === 'WHATSAPP' && (
                         <button
                           type="button"
@@ -2299,6 +2359,21 @@ export const InboxPage: React.FC = () => {
                       <Zap className="h-3 w-3 text-amber-400" />
                       Respuestas rápidas
                     </button>
+                    <button
+                      type="button"
+                      disabled={
+                        suggestReplyMutation.isPending ||
+                        Boolean(detail.whatsapp_window?.requires_template)
+                      }
+                      onClick={() => setShowAiToneBar((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-[11px] text-indigo-300 border border-indigo-500/35 font-semibold disabled:opacity-50"
+                      title="Generar respuesta comercial con IA usando stock y ofertas reales"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      {suggestReplyMutation.isPending
+                        ? 'Redactando IA...'
+                        : 'Sugerir IA'}
+                    </button>
                     {detail.channel_status.status !== 'connected' && (
                       <button
                         type="button"
@@ -2312,6 +2387,46 @@ export const InboxPage: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Selector rápido de tono para Sugerencia IA (1 clic) */}
+                {showAiToneBar && (
+                  <div className="mb-2 p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 text-indigo-200 font-semibold">
+                      <Wand2 className="h-3.5 w-3.5 text-indigo-400" />
+                      Estilo de respuesta IA (con stock y precios reales):
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(
+                        [
+                          { id: 'friendly', label: 'Amable' },
+                          { id: 'closing', label: 'Cerrar pedido' },
+                          { id: 'followup', label: 'Seguimiento' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={suggestReplyMutation.isPending}
+                          onClick={() => {
+                            setAiTone(opt.id);
+                            suggestReplyMutation.mutate(opt.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setShowAiToneBar(false)}
+                        aria-label="Cerrar selector de tono IA"
+                        className="p-1 text-indigo-300 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Aviso compacto móvil solo cuando está en modo Nota Interna */}
                 {composerMode === 'internal_note' && (

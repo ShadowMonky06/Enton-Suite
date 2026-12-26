@@ -6,6 +6,10 @@ import {
   TenantChannelRow,
 } from '../../lib/channel-dispatcher';
 import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
+import {
+  runWorkersAiChat,
+  sanitizeSuggestedReply,
+} from '../../lib/enton-ai';
 import { createId } from '../../lib/ids';
 import {
   buildBumpInboxVersionStmt,
@@ -77,6 +81,11 @@ const simulateInboundSchema = z.object({
 
 const reactMessageSchema = z.object({
   emoji: z.string().max(16).default(''),
+});
+
+const suggestReplySchema = z.object({
+  tone: z.enum(['friendly', 'closing', 'followup']).default('friendly'),
+  custom_hint: z.string().max(300).optional(),
 });
 
 const createQuickReplySchema = z.object({
@@ -1348,6 +1357,234 @@ inboxRoutes.post('/conversations/:id/messages/:messageId/react', async (c) => {
     message_id: targetMsg.id,
     emoji: effectiveEmoji,
     reactions: nextReactions,
+  });
+});
+
+// Sugerencia de respuesta comercial 1 clic con IA (Cloudflare Workers AI + stock real + precios públicos de ofertas)
+// 100% seguro para asesores: jamás expone costos unitarios, márgenes ni notas internas privadas.
+inboxRoutes.post('/conversations/:id/suggest-reply', async (c) => {
+  const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
+  const convId = c.req.param('id');
+
+  const rawBody = await c.req.json().catch(() => ({}));
+  const parsed = suggestReplySchema.safeParse(rawBody ?? {});
+  const tone = parsed.success ? parsed.data.tone : 'friendly';
+  const customHint = parsed.success ? parsed.data.custom_hint?.trim() || '' : '';
+
+  const conv = await c.env.DB.prepare(
+    `SELECT cv.id, cv.contact_id, cv.channel, cv.assigned_to_user_id,
+            ct.first_name, ct.last_name, ct.city, ct.interest, ct.lifecycle_stage
+     FROM conversations cv
+     JOIN contacts ct ON ct.id = cv.contact_id AND ct.tenant_id = cv.tenant_id
+     WHERE cv.id = ? AND cv.tenant_id = ?`
+  )
+    .bind(convId, tenantId)
+    .first<{
+      id: string;
+      contact_id: string;
+      channel: string;
+      assigned_to_user_id: string | null;
+      first_name: string;
+      last_name: string;
+      city: string | null;
+      interest: string | null;
+      lifecycle_stage: string;
+    }>();
+
+  if (!conv) {
+    return c.json({ error: 'Conversación no encontrada.' }, 404);
+  }
+  if (repRestricted && conv.assigned_to_user_id !== user.userId) {
+    return c.json({ error: 'No tienes acceso a esta conversación.' }, 403);
+  }
+
+  const [tenantRow, recentMsgsRes, offersRes, variantsRes, dealsRes] =
+    await Promise.all([
+      c.env.DB.prepare(
+        `SELECT name, currency, business_model FROM tenants WHERE id = ?`
+      )
+        .bind(tenantId)
+        .first<{ name: string; currency: string; business_model: string }>(),
+      // Solo mensajes reales de cliente/asesor (NUNCA notas internas privadas)
+      c.env.DB.prepare(
+        `SELECT direction, body, created_at
+         FROM messages
+         WHERE tenant_id = ? AND conversation_id = ? AND direction != 'internal_note'
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 8`
+      )
+        .bind(tenantId, convId)
+        .all<{ direction: string; body: string; created_at: string }>(),
+      c.env.DB.prepare(
+        `SELECT name, offer_type, sale_price_cents, required_qty
+         FROM sales_offers
+         WHERE tenant_id = ? AND active = 1
+         ORDER BY created_at DESC
+         LIMIT 12`
+      )
+        .bind(tenantId)
+        .all<{
+          name: string;
+          offer_type: string;
+          sale_price_cents: number;
+          required_qty: number;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT p.name AS product_name, pv.variant_label, pv.sku, pv.stock_qty
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+         WHERE pv.tenant_id = ? AND pv.active = 1 AND p.active = 1 AND pv.stock_qty > 0
+         ORDER BY pv.stock_qty DESC
+         LIMIT 20`
+      )
+        .bind(tenantId)
+        .all<{
+          product_name: string;
+          variant_label: string;
+          sku: string;
+          stock_qty: number;
+        }>(),
+      c.env.DB.prepare(
+        `SELECT d.title, d.amount_cents, d.currency, ps.name AS stage_name
+         FROM deals d
+         JOIN pipeline_stages ps ON ps.id = d.stage_id AND ps.tenant_id = d.tenant_id
+         WHERE d.tenant_id = ? AND d.primary_contact_id = ? AND d.status = 'open' AND d.deleted_at IS NULL
+         ORDER BY d.updated_at DESC
+         LIMIT 3`
+      )
+        .bind(tenantId, conv.contact_id)
+        .all<{
+          title: string;
+          amount_cents: number;
+          currency: string;
+          stage_name: string;
+        }>(),
+    ]);
+
+  const currency = tenantRow?.currency || 'PEN';
+  const moneySym =
+    currency === 'PEN' ? 'S/ ' : currency === 'EUR' ? '€ ' : '$ ';
+  const fmtPrice = (cents: number) =>
+    `${moneySym}${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+
+  const chronoMsgs = [...recentMsgsRes.results].reverse();
+  const firstName = conv.first_name?.trim() || 'hola';
+  const tenantName = tenantRow?.name || 'nuestra tienda';
+
+  const toneInstruction =
+    tone === 'closing'
+      ? 'Objetivo: CERRAR LA VENTA ahora. Confirma disponibilidad/precio real y pide los datos concretos para despachar (talla/variante, dirección o ciudad y método de pago).'
+      : tone === 'followup'
+        ? 'Objetivo: SEGUIMIENTO AMABLE para reactivar la conversación sin sonar invasivo, recordando disponibilidad o beneficio y cerrando con una pregunta sencilla.'
+        : 'Objetivo: RESPONDER DE FORMA AMABLE, NATURAL Y ÚTIL como un asesor estrella de WhatsApp, despejando dudas con datos reales y guiando suavemente hacia el pedido.';
+
+  const transcriptText =
+    chronoMsgs.length > 0
+      ? chronoMsgs
+          .map(
+            (m) =>
+              `${m.direction === 'inbound' ? 'Cliente' : 'Asesor'}: ${m.body.slice(0, 280)}`
+          )
+          .join('\n')
+      : '(Aún no hay mensajes previos en este hilo)';
+
+  const offersText =
+    offersRes.results.length > 0
+      ? offersRes.results
+          .map(
+            (o) =>
+              `- ${o.name}: ${fmtPrice(Number(o.sale_price_cents))} (${o.required_qty} ud(s))`
+          )
+          .join('\n')
+      : '- Sin ofertas cargadas';
+
+  const stockText =
+    variantsRes.results.length > 0
+      ? variantsRes.results
+          .map(
+            (v) =>
+              `- ${v.product_name} · ${v.variant_label}: ${v.stock_qty} disponibles`
+          )
+          .join('\n')
+      : '- Sin variantes con stock registrado';
+
+  const dealsText =
+    dealsRes.results.length > 0
+      ? dealsRes.results
+          .map(
+            (d) =>
+              `- ${d.title} (${fmtPrice(Number(d.amount_cents))}, etapa: ${d.stage_name})`
+          )
+          .join('\n')
+      : '';
+
+  const systemPrompt = [
+    `Eres el asistente redactor de WhatsApp del equipo comercial de "${tenantName}".`,
+    toneInstruction,
+    'REGLAS ESTRICTAS:',
+    '- Redacta SOLO el texto final del mensaje para el cliente (2 a 4 líneas cortas, español LATAM natural, 0 a 2 emojis como máximo, sin comillas ni encabezados).',
+    '- Usa ÚNICAMENTE precios de ofertas y stock real listados abajo. Si el cliente pregunta por una talla/variante que no aparece con stock, indícale amablemente las opciones disponibles o que vas a verificar.',
+    '- Jamás inventes descuentos, envíos gratis no mencionados ni datos internos.',
+  ].join('\n');
+
+  const userPrompt = [
+    `Cliente: ${firstName}${conv.city ? ` (${conv.city})` : ''}${conv.interest ? ` | Interés: ${conv.interest}` : ''}`,
+    dealsText ? `Oportunidades abiertas:\n${dealsText}` : '',
+    `Ofertas vigentes:\n${offersText}`,
+    `Stock disponible hoy:\n${stockText}`,
+    `Últimos mensajes del chat:\n${transcriptText}`,
+    customHint ? `Indicación extra del asesor: ${customHint}` : '',
+    'Redacta la mejor respuesta lista para enviar ahora:',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const aiRes = await runWorkersAiChat({
+    ai: c.env.AI,
+    systemPrompt,
+    userPrompt,
+    maxTokens: 240,
+    temperature: 0.4,
+  });
+
+  if (aiRes.ok && aiRes.text) {
+    return c.json({
+      suggestion: sanitizeSuggestedReply(aiRes.text),
+      tone,
+      source: 'workers_ai' as const,
+      model: aiRes.model,
+      context_used: {
+        messages_count: chronoMsgs.length,
+        offers_count: offersRes.results.length,
+        variants_in_stock_count: variantsRes.results.length,
+      },
+    });
+  }
+
+  // Fallback inteligente determinista cuando Workers AI no está disponible en pruebas/local
+  const topOffer = offersRes.results[0];
+  const offerMention = topOffer
+    ? ` Tenemos vigente ${topOffer.name} a ${fmtPrice(Number(topOffer.sale_price_cents))}.`
+    : '';
+  const fallbackText =
+    tone === 'closing'
+      ? `¡Perfecto ${firstName}!${offerMention} Para separar tu pedido hoy mismo, confírmame por favor la talla/variante que prefieres y tu dirección de entrega.`
+      : tone === 'followup'
+        ? `¡Hola ${firstName}! Te escribo de ${tenantName} para saber si sigues interesado(a)${conv.interest ? ` en ${conv.interest}` : ''}.${offerMention} ¿Te ayudo a verificar stock disponible?`
+        : `¡Hola ${firstName}! Gracias por escribir a ${tenantName}.${offerMention} Cuéntame qué talla o modelo buscas y te confirmo stock inmediato.`;
+
+  return c.json({
+    suggestion: fallbackText,
+    tone,
+    source: 'template_fallback' as const,
+    model: null,
+    context_used: {
+      messages_count: chronoMsgs.length,
+      offers_count: offersRes.results.length,
+      variants_in_stock_count: variantsRes.results.length,
+    },
   });
 });
 

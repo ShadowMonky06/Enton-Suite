@@ -1808,6 +1808,7 @@ export interface AssistantSimulatorOffer {
 export interface AssistantContextResponse {
   assistant_name: string;
   ai_engine_mode: string;
+  ai_live?: boolean;
   can_see_financials: boolean;
   profitability_enabled: boolean;
   growth_active: boolean;
@@ -1853,6 +1854,8 @@ export interface AssistantContextResponse {
 export interface AssistantAskResponse {
   reply: string;
   intent: string;
+  ai_powered?: boolean;
+  ai_model?: string | null;
   metrics: Array<{
     label: string;
     value: string;
@@ -1873,6 +1876,18 @@ export interface AssistantAskResponse {
   actions: Array<{ label: string; route: string }>;
   follow_up_prompts: AssistantQuickPrompt[];
   ai_ready: boolean;
+}
+
+export interface InboxSuggestReplyResponse {
+  suggestion: string;
+  tone: 'friendly' | 'closing' | 'followup';
+  source: 'workers_ai' | 'template_fallback';
+  model: string | null;
+  context_used: {
+    messages_count: number;
+    offers_count: number;
+    variants_in_stock_count: number;
+  };
 }
 
 // --- FASE 14: IMPORTADOR MASIVO EXCEL/CSV + KÁRDEX DE STOCK + REPOSICIÓN ---
