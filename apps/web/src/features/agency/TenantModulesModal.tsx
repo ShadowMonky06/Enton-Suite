@@ -124,7 +124,14 @@ export const TenantModulesModal: React.FC<TenantModulesModalProps> = ({
     setAllowCsvExport(tenantAddonsData.allow_member_csv_export);
   }, [tenantAddonsData]);
 
+  const isGrowthStandalone =
+    workspaceMode === 'standalone' &&
+    standaloneAddonId === 'addon_growth_profit';
+
   const computeEffectiveModules = (): CrmModuleId[] => {
+    if (isGrowthStandalone) {
+      return ['growth', 'settings'];
+    }
     const set = new Set<CrmModuleId>(selectedCore);
     // Bandeja siempre estándar en Enton Suite
     if (workspaceMode === 'suite') {
@@ -160,19 +167,25 @@ export const TenantModulesModal: React.FC<TenantModulesModalProps> = ({
         })),
         extensions: EXTENSIONS_CATALOG_META.map((ext) => ({
           extension_id: ext.id,
-          status: extStatuses[ext.id] ?? 'inactive',
+          status:
+            isGrowthStandalone && ext.id === 'ext_entongrowth'
+              ? 'active'
+              : (extStatuses[ext.id] ?? 'inactive'),
         })),
         restrict_reps_to_own_records: restrictReps,
         allow_member_csv_export: allowCsvExport,
       }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['agency-tenants'] });
+      qc.invalidateQueries({ queryKey: ['agency-saas-overview'] });
       qc.invalidateQueries({ queryKey: ['agency-tenant-addons', tenant?.id] });
       qc.invalidateQueries({ queryKey: ['extensions-catalog'] });
       if (activeTenantId === tenant?.id) {
         updateActiveTenant({
           enabled_modules: res.enabled_modules,
           workspace_mode: res.workspace_mode,
+          standalone_addon_id:
+            res.workspace_mode === 'standalone' ? standaloneAddonId : null,
           restrict_reps_to_own_records: restrictReps,
           allow_member_csv_export: allowCsvExport,
         });
@@ -275,6 +288,97 @@ export const TenantModulesModal: React.FC<TenantModulesModalProps> = ({
       subtitle="Base Estándar (con Bandeja siempre incluida) + Add-Ons independientes (como Rentabilidad) + Extensiones nativas (como EntonGrowth)."
     >
       <div className="space-y-5">
+        {/* 0. Modo de Producto: Enton Suite (CRM completo) vs Solo EntonGrowth (Producto Independiente) */}
+        <div className="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+              Modo de Producto Activo
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Puedes hacer upgrade a Enton Suite cuando el cliente quiera CRM sin perder datos.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceMode('suite');
+                if (selectedCore.length === 0) {
+                  setSelectedCore([
+                    'dashboard',
+                    'inbox',
+                    'pipeline',
+                    'contacts',
+                    'reports',
+                    'tasks',
+                    'settings',
+                  ]);
+                }
+              }}
+              className={`p-3 rounded-xl border text-left transition-colors ${
+                !isGrowthStandalone
+                  ? 'border-indigo-500 bg-indigo-500/15'
+                  : 'border-slate-800 bg-slate-900/70 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-100">
+                  Enton Suite (CRM + Módulos)
+                </span>
+                {!isGrowthStandalone && (
+                  <StatusBadge label="Activo" variant="indigo" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                CRM estándar completo (Bandeja, Embudo, Contactos, Reportes) + Add-Ons + EntonGrowth opcional.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceMode('standalone');
+                setStandaloneAddonId('addon_growth_profit');
+                setExtStatuses((prev) => ({ ...prev, ext_entongrowth: 'active' }));
+              }}
+              className={`p-3 rounded-xl border text-left transition-colors ${
+                isGrowthStandalone
+                  ? 'border-violet-500 bg-violet-500/15'
+                  : 'border-slate-800 bg-slate-900/70 hover:border-violet-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-100">
+                  Solo EntonGrowth (Standalone)
+                </span>
+                {isGrowthStandalone && (
+                  <StatusBadge label="Activo" variant="indigo" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                Experiencia 100% dedicada a EntonGrowth (Meta Ads, CAPI, Ganancias, LTA, Acciones) con Configuración limpia sin CRM.
+              </p>
+            </button>
+          </div>
+        </div>
+
+        {isGrowthStandalone ? (
+          <div className="p-4 rounded-xl bg-violet-500/10 border border-violet-500/30 space-y-2 text-xs text-slate-200">
+            <p className="font-semibold text-violet-300">
+              Qué verá este cliente al ingresar (Modo Solo EntonGrowth):
+            </p>
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-300 list-disc pl-4">
+              <li>Aterriza directo en Resumen y Metas de EntonGrowth</li>
+              <li>Menú lateral nativo EntonGrowth (sin Bandeja, Embudo ni CRM)</li>
+              <li>Meta CAPI / EMQ, Anuncios y Videos, Ganancias y Cohortes LTA</li>
+              <li>Acciones Sugeridas IA (P1 → P4) y Metas/Comisiones</li>
+              <li>Configuración adaptada: Meta CAPI/Ads, Webhook Tienda Externa, Equipo y Clave</li>
+              <li>Enton Mascota / Simulador y gestión SaaS desde tu panel de Agencia</li>
+            </ul>
+          </div>
+        ) : (
+        <>
         {/* Plantillas editables */}
         <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -499,6 +603,8 @@ export const TenantModulesModal: React.FC<TenantModulesModalProps> = ({
             <span>Permitir exportación CSV a asesores</span>
           </label>
         </div>
+        </>
+        )}
 
         <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-800">
           <p className="text-[11px] text-slate-400">

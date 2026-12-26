@@ -31,7 +31,10 @@ import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
 import { SlaBusinessHoursCard } from './SlaBusinessHoursCard';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
-import { getTenantEnabledModules } from '../../lib/modules';
+import {
+  getTenantEnabledModules,
+  isGrowthStandaloneTenant,
+} from '../../lib/modules';
 import {
   CustomFieldType,
   InboxChannel,
@@ -66,16 +69,24 @@ export const SettingsPage: React.FC = () => {
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
   const growthEnabled = getTenantEnabledModules(activeTenant).has('growth');
+  const isGrowthStandalone = isGrowthStandaloneTenant(activeTenant);
   const currency = activeTenant?.currency || 'PEN';
 
-  const rawTab: SettingsTab =
-    rawSection === 'team' ||
-    rawSection === 'fields' ||
-    rawSection === 'channels' ||
-    (rawSection === 'growth' && growthEnabled) ||
-    rawSection === 'workflows' ||
-    rawSection === 'webhooks' ||
-    rawSection === 'security'
+  const rawTab: SettingsTab = isGrowthStandalone
+    ? rawSection === 'team' && canManage
+      ? 'team'
+      : rawSection === 'security'
+        ? 'security'
+        : canManage
+          ? 'growth'
+          : 'security'
+    : rawSection === 'team' ||
+        rawSection === 'fields' ||
+        rawSection === 'channels' ||
+        (rawSection === 'growth' && growthEnabled) ||
+        rawSection === 'workflows' ||
+        rawSection === 'webhooks' ||
+        rawSection === 'security'
       ? rawSection
       : 'pipeline';
 
@@ -97,10 +108,12 @@ export const SettingsPage: React.FC = () => {
   const { data: pipelinesData } = useQuery({
     queryKey: ['pipelines'],
     queryFn: apiClient.getPipelines,
+    enabled: !isGrowthStandalone,
   });
   const { data: tagsData } = useQuery({
     queryKey: ['tags'],
     queryFn: apiClient.getTags,
+    enabled: !isGrowthStandalone,
   });
   const { data: teamData } = useQuery({
     queryKey: ['team-all'],
@@ -133,7 +146,11 @@ export const SettingsPage: React.FC = () => {
     queryFn: apiClient.getSettingsAutomation,
     enabled:
       canManage &&
-      (tab === 'channels' || tab === 'webhooks' || tab === 'team' || tab === 'pipeline'),
+      (tab === 'growth' ||
+        tab === 'channels' ||
+        tab === 'webhooks' ||
+        tab === 'team' ||
+        tab === 'pipeline'),
   });
   const { data: customFieldsData } = useQuery({
     queryKey: ['custom-fields-admin'],
@@ -453,31 +470,44 @@ export const SettingsPage: React.FC = () => {
 
       {/* Selector compacto solo en pantallas pequeñas (< lg); en escritorio la navegación vive en el sidebar contextual */}
       <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 border-b border-slate-800 max-w-full">
-        {(
-          [
-            { id: 'pipeline', label: 'Embudo y Etiquetas', icon: Sliders },
-            { id: 'team', label: 'Equipo y Privacidad', icon: Users },
-            { id: 'fields', label: 'Campos del Rubro', icon: SlidersHorizontal },
-            ...(canManage
-              ? [
-                  {
-                    id: 'channels' as const,
-                    label: 'Canales y Meta',
-                    icon: MessageSquare,
-                  },
-                ]
-              : []),
-            ...(canManage && growthEnabled
-              ? [{ id: 'growth' as const, label: 'EntonGrowth', icon: TrendingUp }]
-              : []),
-            ...(canManage
-              ? [
-                  { id: 'workflows' as const, label: 'Flujos', icon: GitBranch },
-                  { id: 'webhooks' as const, label: 'Webhooks', icon: Webhook },
-                ]
-              : []),
-            { id: 'security', label: 'Seguridad', icon: KeyRound },
-          ] as const
+        {(isGrowthStandalone
+          ? [
+              ...(canManage
+                ? [
+                    {
+                      id: 'growth' as const,
+                      label: 'Meta CAPI, Ads y Tienda',
+                      icon: TrendingUp,
+                    },
+                    { id: 'team' as const, label: 'Equipo', icon: Users },
+                  ]
+                : []),
+              { id: 'security' as const, label: 'Seguridad', icon: KeyRound },
+            ]
+          : [
+              { id: 'pipeline' as const, label: 'Embudo y Etiquetas', icon: Sliders },
+              { id: 'team' as const, label: 'Equipo y Privacidad', icon: Users },
+              { id: 'fields' as const, label: 'Campos del Rubro', icon: SlidersHorizontal },
+              ...(canManage
+                ? [
+                    {
+                      id: 'channels' as const,
+                      label: 'Canales y Meta',
+                      icon: MessageSquare,
+                    },
+                  ]
+                : []),
+              ...(canManage && growthEnabled
+                ? [{ id: 'growth' as const, label: 'EntonGrowth', icon: TrendingUp }]
+                : []),
+              ...(canManage
+                ? [
+                    { id: 'workflows' as const, label: 'Flujos', icon: GitBranch },
+                    { id: 'webhooks' as const, label: 'Webhooks', icon: Webhook },
+                  ]
+                : []),
+              { id: 'security' as const, label: 'Seguridad', icon: KeyRound },
+            ]
         ).map((item) => {
           const Icon = item.icon;
           return (
@@ -772,14 +802,98 @@ export const SettingsPage: React.FC = () => {
       {/* TAB 6: SEGURIDAD Y CONTRASEÑA */}
       {tab === 'security' && <ChangePasswordForm />}
 
-      {/* TAB 7: CONFIGURACIÓN DE ENTONGROWTH (solo cuando la extensión está activa) */}
+      {/* TAB 7: CONFIGURACIÓN DE ENTONGROWTH (Meta CAPI, Meta Ads y Webhook de Tienda Externa) */}
       {tab === 'growth' && growthEnabled && (
-        <MetaGrowthConfigPanel canManage={canManage} currency={currency} />
+        <div className="space-y-6">
+          <MetaGrowthConfigPanel canManage={canManage} currency={currency} />
+
+          {canManage && automationData && (
+            <section className="p-5 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <Webhook className="h-4 w-4 text-sky-400" />
+                  Webhook de Pedidos de Tienda Externa (Shopify / WooCommerce / Tiendanube / API)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Envía tus pedidos pagados desde cualquier tienda web para medir ventas reales, rentabilidad por SKU y disparar Meta CAPI automáticamente sin depender de un CRM.
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                      Endpoint POST
+                    </p>
+                    <code className="text-xs text-indigo-300 break-all">
+                      {apiBase}/api/v1/webhooks/growth-orders/{tenantSlug}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        'growth-order-url',
+                        `${apiBase}/api/v1/webhooks/growth-orders/${tenantSlug}`
+                      )
+                    }
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-200"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {copiedKey === 'growth-order-url' ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                      Header: X-Webhook-Secret
+                    </p>
+                    <code className="text-xs text-emerald-300 break-all">
+                      {automationData.automation.lead_webhook_secret}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        'growth-order-sec',
+                        automationData.automation.lead_webhook_secret
+                      )
+                    }
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-200"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {copiedKey === 'growth-order-sec' ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
+
+                <details className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 text-xs">
+                  <summary className="cursor-pointer font-medium text-slate-300">
+                    Ver formato JSON esperado del pedido (para Shopify / Make / n8n)
+                  </summary>
+                  <pre className="mt-2.5 text-[11px] text-slate-300 overflow-x-auto font-mono leading-relaxed">{`{
+  "order_id": "ORD-1042",
+  "channel": "META",
+  "total_amount": 149.90,
+  "currency": "${currency}",
+  "customer_email": "cliente@correo.com",
+  "customer_phone": "+51999888777",
+  "items": [
+    { "sku": "PANT-NEG-M", "product_name": "Track Pant Negro M", "quantity": 1, "unit_price": 149.90, "unit_cost": 55.00, "shipping_cost": 10.00 }
+  ]
+}`}</pre>
+                </details>
+              </div>
+            </section>
+          )}
+        </div>
       )}
 
       {/* TAB 2: EQUIPO COMERCIAL & ROUND-ROBIN */}
       {tab === 'team' && (
         <div className="space-y-5">
+          {!isGrowthStandalone && (
           <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-100">
@@ -810,9 +924,10 @@ export const SettingsPage: React.FC = () => {
               </button>
             )}
           </div>
+          )}
 
-          {/* Seguridad Anti-Fuga de Cartera */}
-          {canManage && automationData && (
+          {/* Seguridad Anti-Fuga de Cartera (solo aplica a CRM Enton Suite) */}
+          {!isGrowthStandalone && canManage && automationData && (
             <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/70 space-y-3">
               <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />

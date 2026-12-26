@@ -487,8 +487,18 @@ addonsRoutes.get(
     const tenantId = c.get('tenantId');
     const channel = c.req.query('channel') || 'ALL';
 
-    const [tenantRow, econRes, goalRow, cohortsRes, capiRow, recsCountRow, realCohorts] =
-      await Promise.all([
+    const [
+      tenantRow,
+      econRes,
+      goalRow,
+      cohortsRes,
+      capiRow,
+      recsCountRow,
+      realCohorts,
+      metaIntRow,
+      adsAggRow,
+      productsCountRow,
+    ] = await Promise.all([
         c.env.DB.prepare('SELECT currency FROM tenants WHERE id = ?')
           .bind(tenantId)
           .first<{ currency: string }>(),
@@ -528,6 +538,35 @@ addonsRoutes.get(
           .bind(tenantId)
           .first<{ cnt: number }>(),
         computeRealCohortsLta(c.env.DB, tenantId, channel),
+        c.env.DB.prepare(
+          `SELECT pixel_id, capi_access_token_enc, ad_account_id, ads_access_token_enc
+           FROM growth_meta_integrations WHERE tenant_id = ?`
+        )
+          .bind(tenantId)
+          .first<{
+            pixel_id: string | null;
+            capi_access_token_enc: string | null;
+            ad_account_id: string | null;
+            ads_access_token_enc: string | null;
+          }>(),
+        c.env.DB.prepare(
+          `SELECT COALESCE(SUM(spend), 0) AS total_spend,
+                  COALESCE(SUM(attributed_revenue), 0) AS total_revenue,
+                  COALESCE(SUM(purchases), 0) AS total_purchases
+           FROM growth_ad_creatives
+           WHERE tenant_id = ? AND (? = 'ALL' OR channel = ?)`
+        )
+          .bind(tenantId, channel, channel)
+          .first<{
+            total_spend: number;
+            total_revenue: number;
+            total_purchases: number;
+          }>(),
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM products WHERE tenant_id = ? AND active = 1`
+        )
+          .bind(tenantId)
+          .first<{ cnt: number }>(),
       ]);
 
     const computed = computeProductEconomicsSummary(econRes.results);
@@ -565,16 +604,82 @@ addonsRoutes.get(
       const collected =
         Math.round((Number(collectedRow?.collected_cents ?? 0) / 100) * 100) /
         100;
+      const adsSpend = Math.round(Number(adsAggRow?.total_spend ?? 0) * 100) / 100;
+      const adsRev = Math.round(Number(adsAggRow?.total_revenue ?? 0) * 100) / 100;
+      const adsPurchases = Number(adsAggRow?.total_purchases ?? 0);
 
-      summary = {
-        ...summary,
-        total_revenue: revenue,
-        total_net_profit: collected,
-        total_units: Number(dealsRow?.won_units ?? 0),
-        net_margin_pct:
-          revenue > 0 ? Math.round((collected / revenue) * 1000) / 10 : 0,
-      };
+      if (revenue > 0 || Number(dealsRow?.won_units ?? 0) > 0) {
+        const effSpend = adsSpend;
+        const netProfit = Math.round((collected - effSpend) * 100) / 100;
+        const units = Number(dealsRow?.won_units ?? 0);
+        summary = {
+          ...summary,
+          total_revenue: revenue,
+          total_net_profit: effSpend > 0 ? netProfit : collected,
+          total_spend: effSpend,
+          total_units: units,
+          roas: effSpend > 0 ? Math.round((revenue / effSpend) * 100) / 100 : 0,
+          poas:
+            effSpend > 0 ? Math.round((netProfit / effSpend) * 100) / 100 : 0,
+          avg_cpa:
+            units > 0 && effSpend > 0
+              ? Math.round((effSpend / units) * 100) / 100
+              : 0,
+          net_margin_pct:
+            revenue > 0
+              ? Math.round(((effSpend > 0 ? netProfit : collected) / revenue) * 1000) / 10
+              : 0,
+        };
+      } else if (adsSpend > 0 || adsRev > 0) {
+        const netEst = Math.round((adsRev - adsSpend) * 100) / 100;
+        summary = {
+          ...summary,
+          total_revenue: adsRev,
+          total_net_profit: netEst,
+          total_spend: adsSpend,
+          total_units: adsPurchases,
+          roas: adsSpend > 0 ? Math.round((adsRev / adsSpend) * 100) / 100 : 0,
+          poas: adsSpend > 0 ? Math.round((netEst / adsSpend) * 100) / 100 : 0,
+          avg_cpa:
+            adsPurchases > 0
+              ? Math.round((adsSpend / adsPurchases) * 100) / 100
+              : 0,
+          net_margin_pct:
+            adsRev > 0 ? Math.round((netEst / adsRev) * 1000) / 10 : 0,
+        };
+      }
     }
+
+    const growthOnboardingSteps = [
+      {
+        id: 'meta_ads',
+        label: 'Conectar Meta Ads (cuenta publicitaria)',
+        done: Boolean(metaIntRow?.ad_account_id && metaIntRow?.ads_access_token_enc),
+        route: '/settings/growth',
+      },
+      {
+        id: 'meta_capi',
+        label: 'Verificar Meta Pixel y Conversions API (CAPI)',
+        done: Boolean(metaIntRow?.pixel_id && metaIntRow?.capi_access_token_enc),
+        route: '/settings/growth',
+      },
+      {
+        id: 'goals',
+        label: 'Definir metas mensuales y comisiones',
+        done: Boolean(goalRow && Number(goalRow.revenue_target ?? 0) > 0),
+        route: '/growth/settings',
+      },
+      {
+        id: 'products_sales',
+        label: 'Cargar productos / ventas externas o conectar tienda',
+        done:
+          econRes.results.length > 0 ||
+          Number(productsCountRow?.cnt ?? 0) > 0 ||
+          Number(capiRow?.cnt ?? 0) > 0,
+        route: '/growth/profitability',
+      },
+    ];
+    const growthOnboardingDone = growthOnboardingSteps.filter((s) => s.done).length;
 
     const tableCohorts = cohortsRes.results.map((r) => {
       const avgCpa = Number(r.avg_cpa ?? 0);
@@ -600,6 +705,8 @@ addonsRoutes.get(
 
     return c.json({
       source: 'enton-suite-native',
+      workspace_mode: c.get('workspaceMode'),
+      standalone_addon_id: c.get('standaloneAddonId'),
       cohorts_source: useRealCohorts ? 'crm-live' : 'table',
       currency: tenantRow?.currency ?? 'USD',
       channel,
@@ -607,6 +714,12 @@ addonsRoutes.get(
       goal: goalRow ?? null,
       products: computed.products,
       cohorts,
+      growth_onboarding: {
+        completed: growthOnboardingDone,
+        total: growthOnboardingSteps.length,
+        pct: Math.round((growthOnboardingDone / growthOnboardingSteps.length) * 100),
+        steps: growthOnboardingSteps,
+      },
     });
   }
 );

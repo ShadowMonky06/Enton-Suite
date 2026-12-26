@@ -15,7 +15,11 @@ import { InboxRealtimeProvider } from './context/InboxRealtimeContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { LoginPage } from './features/auth/LoginPage';
-import { firstEnabledRoute, getTenantEnabledModules } from './lib/modules';
+import {
+  firstEnabledRoute,
+  getTenantEnabledModules,
+  isGrowthStandaloneTenant,
+} from './lib/modules';
 import { queryClient } from './lib/queryClient';
 import { CrmModuleId } from './types/api';
 
@@ -186,7 +190,7 @@ const RequireModule: React.FC<{
   const { activeTenant } = useAuth();
   const enabled = getTenantEnabledModules(activeTenant);
   if (!enabled.has(moduleId)) {
-    const fallback = firstEnabledRoute(enabled);
+    const fallback = firstEnabledRoute(enabled, activeTenant);
     if (fallback !== window.location.pathname) {
       return <Navigate to={fallback} replace />;
     }
@@ -197,6 +201,14 @@ const RequireModule: React.FC<{
     );
   }
   return <>{children}</>;
+};
+
+const SettingsIndexRedirect: React.FC = () => {
+  const { activeTenant } = useAuth();
+  const target = isGrowthStandaloneTenant(activeTenant)
+    ? '/settings/growth'
+    : '/settings/pipeline';
+  return <Navigate to={target} replace />;
 };
 
 const CatalogRedirectOrPage: React.FC = () => {
@@ -387,7 +399,7 @@ const AppRoutes: React.FC = () => {
               path="settings"
               element={
                 <RequireModule moduleId="settings">
-                  <Navigate to="/settings/pipeline" replace />
+                  <SettingsIndexRedirect />
                 </RequireModule>
               }
             />

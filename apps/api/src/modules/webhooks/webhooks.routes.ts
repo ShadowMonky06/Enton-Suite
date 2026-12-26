@@ -4,8 +4,13 @@ import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import {
   createId,
   normalizePhoneDigits,
+  sha256Hex,
   timingSafeEqualStrings,
 } from '../../lib/ids';
+import {
+  dispatchMetaCapiEvent,
+  GrowthMetaIntegrationRow,
+} from '../../lib/meta-growth';
 import {
   buildBumpInboxVersionStmt,
   getSafeExecutionCtx,
@@ -1353,6 +1358,287 @@ webhooksRoutes.post('/inbound/:tenant_slug', async (c) => {
       contact_id: contactId,
       conversation_id: result.conversationId,
       message_id: result.messageId,
+    },
+    201
+  );
+});
+
+const growthOrderWebhookSchema = z.object({
+  order_id: z.string().min(1).max(120),
+  channel: z
+    .string()
+    .min(2)
+    .max(30)
+    .default('WEB')
+    .transform((v) => v.trim().toUpperCase()),
+  total_amount: z.number().nonnegative(),
+  currency: z.string().min(3).max(5).optional(),
+  event_time: z.string().optional(),
+  customer_email: z.string().email().nullable().optional(),
+  customer_phone: z.string().max(40).nullable().optional(),
+  ad_id: z.string().max(100).nullable().optional(),
+  items: z
+    .array(
+      z.object({
+        sku: z.string().min(1).max(60),
+        product_name: z.string().min(1).max(140),
+        quantity: z.number().int().positive().default(1),
+        unit_price: z.number().nonnegative(),
+        unit_cost: z.number().nonnegative().optional().default(0),
+        shipping_cost: z.number().nonnegative().optional().default(0),
+        commission_cost: z.number().nonnegative().optional().default(0),
+      })
+    )
+    .max(50)
+    .optional()
+    .default([]),
+});
+
+/**
+ * 5. Webhook de Pedidos de Tienda Externa para EntonGrowth (Shopify / WooCommerce / Tiendanube / API propia).
+ * Permite operar EntonGrowth 100% independiente sin CRM: deduplica pedidos, despacha Purchase a Meta CAPI
+ * si está conectado y actualiza rentabilidad por SKU/canal automáticamente.
+ */
+webhooksRoutes.post('/growth-orders/:tenant_slug', async (c) => {
+  const slug = c.req.param('tenant_slug');
+  const tenant = await resolveTenantBySlug(c.env.DB, slug);
+  if (!tenant || !tenant.lead_webhook_secret) {
+    return c.json({ error: 'Empresa o webhook no encontrado.' }, 404);
+  }
+
+  const providedSecret =
+    c.req.header('X-Webhook-Secret')?.trim() || c.req.query('secret')?.trim() || '';
+  if (
+    !providedSecret ||
+    !(await timingSafeEqualStrings(providedSecret, tenant.lead_webhook_secret))
+  ) {
+    apiLogger.warn('WEBHOOKS', 'INVALID_GROWTH_ORDER_WEBHOOK_SECRET', {
+      tenant_id: tenant.id,
+    });
+    return c.json({ error: 'Secreto de webhook inválido.' }, 401);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = growthOrderWebhookSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: 'Payload de pedido inválido.',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
+  }
+
+  const d = parsed.data;
+  const eventId = `ext_order_${d.order_id.trim()}`;
+  const dup = await c.env.DB.prepare(
+    `SELECT id FROM growth_capi_events WHERE tenant_id = ? AND event_id = ? LIMIT 1`
+  )
+    .bind(tenant.id, eventId)
+    .first<{ id: string }>();
+
+  if (dup) {
+    return c.json({
+      ok: true,
+      deduplicated: true,
+      event_id: eventId,
+    });
+  }
+
+  const eventTime = d.event_time?.trim() || new Date().toISOString();
+  const periodLabel = eventTime.slice(0, 7);
+  const currency = (d.currency || tenant.currency || 'PEN').toUpperCase();
+  const emailHash = d.customer_email?.trim()
+    ? await sha256Hex(d.customer_email.trim().toLowerCase())
+    : null;
+  const phoneDigits = d.customer_phone
+    ? normalizePhoneDigits(d.customer_phone)
+    : null;
+  const phoneHash = phoneDigits ? await sha256Hex(phoneDigits) : null;
+
+  // Calcular puntaje EMQ realista según parámetros del cliente recibidos
+  let emq = 5.5;
+  if (emailHash) emq += 1.8;
+  if (phoneHash) emq += 1.6;
+  if (d.ad_id?.trim()) emq += 0.6;
+  emq = Math.min(9.8, Math.round(emq * 10) / 10);
+
+  let deliveryStatus = 'pending';
+  let fbtraceId: string | null = null;
+  let metaError: string | null = null;
+
+  const metaCfg = await c.env.DB.prepare(
+    `SELECT * FROM growth_meta_integrations WHERE tenant_id = ?`
+  )
+    .bind(tenant.id)
+    .first<GrowthMetaIntegrationRow>();
+
+  if (
+    metaCfg?.capi_enabled === 1 &&
+    metaCfg.pixel_id &&
+    metaCfg.capi_access_token_enc
+  ) {
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const capiToken = await decryptSecret(
+      metaCfg.capi_access_token_enc,
+      keyMaterial
+    ).catch(() => null);
+    if (capiToken) {
+      const metaRes = await dispatchMetaCapiEvent({
+        pixelId: metaCfg.pixel_id,
+        accessToken: capiToken,
+        testEventCode: metaCfg.capi_test_event_code,
+        eventName: 'Purchase',
+        eventId,
+        eventTimeIso: eventTime,
+        value: d.total_amount,
+        currency,
+        actionSource: 'website',
+        emailHash,
+        phoneHash,
+        orderId: d.order_id.trim(),
+        contentName:
+          d.items.map((i) => i.product_name).join(', ').slice(0, 120) ||
+          `Pedido ${d.order_id.trim()}`,
+      });
+      deliveryStatus = metaRes.ok ? 'sent' : 'failed';
+      fbtraceId = metaRes.fbtrace_id ?? null;
+      metaError = metaRes.error ?? null;
+    }
+  }
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO growth_capi_events (
+         id, tenant_id, event_id, event_name, channel, source, deduplicated,
+         emq_score, value, event_time, raw_payload_json, meta_delivery_status,
+         meta_fbtrace_id, meta_error, dispatched_at, action_source
+       ) VALUES (?, ?, ?, 'Purchase', ?, 'CAPI_ONLY', 1, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 'website')`
+    ).bind(
+      createId('gce'),
+      tenant.id,
+      eventId,
+      d.channel,
+      emq,
+      d.total_amount,
+      eventTime,
+      JSON.stringify({
+        order_id: d.order_id.trim(),
+        ad_id: d.ad_id ?? null,
+        items_count: d.items.length,
+        has_email: Boolean(emailHash),
+        has_phone: Boolean(phoneHash),
+      }),
+      deliveryStatus,
+      fbtraceId,
+      metaError
+    ),
+  ];
+
+  // Actualizar o crear filas en `growth_product_economics` por SKU + canal + mes
+  const itemsToRecord =
+    d.items.length > 0
+      ? d.items
+      : [
+          {
+            sku: 'TIENDA-WEB',
+            product_name: 'Pedidos Tienda Externa',
+            quantity: 1,
+            unit_price: d.total_amount,
+            unit_cost: 0,
+            shipping_cost: 0,
+            commission_cost: 0,
+          },
+        ];
+
+  for (const item of itemsToRecord) {
+    const skuNorm = item.sku.trim().toUpperCase();
+    const existingEcon = await c.env.DB.prepare(
+      `SELECT id, units_sold, avg_sale_price, unit_cost, shipping_cost, commission_cost
+       FROM growth_product_economics
+       WHERE tenant_id = ? AND sku = ? AND channel = ? AND period_label = ?
+       LIMIT 1`
+    )
+      .bind(tenant.id, skuNorm, d.channel, periodLabel)
+      .first<{
+        id: string;
+        units_sold: number;
+        avg_sale_price: number;
+        unit_cost: number;
+        shipping_cost: number;
+        commission_cost: number;
+      }>();
+
+    if (existingEcon) {
+      const prevUnits = Number(existingEcon.units_sold ?? 0);
+      const nextUnits = prevUnits + item.quantity;
+      const nextAvgPrice =
+        nextUnits > 0
+          ? Math.round(
+              ((prevUnits * Number(existingEcon.avg_sale_price ?? 0) +
+                item.quantity * item.unit_price) /
+                nextUnits) *
+                100
+            ) / 100
+          : item.unit_price;
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE growth_product_economics
+           SET units_sold = ?,
+               avg_sale_price = ?,
+               unit_cost = CASE WHEN ? > 0 THEN ? ELSE unit_cost END,
+               shipping_cost = CASE WHEN ? > 0 THEN ? ELSE shipping_cost END,
+               commission_cost = CASE WHEN ? > 0 THEN ? ELSE commission_cost END
+           WHERE id = ? AND tenant_id = ?`
+        ).bind(
+          nextUnits,
+          nextAvgPrice,
+          item.unit_cost,
+          item.unit_cost,
+          item.shipping_cost,
+          item.shipping_cost,
+          item.commission_cost,
+          item.commission_cost,
+          existingEcon.id,
+          tenant.id
+        )
+      );
+    } else {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO growth_product_economics (
+             id, tenant_id, sku, product_name, channel, units_sold,
+             avg_sale_price, unit_cost, shipping_cost, commission_cost,
+             ad_spend, refund_rate_pct, period_label
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`
+        ).bind(
+          createId('gpe'),
+          tenant.id,
+          skuNorm,
+          item.product_name.trim(),
+          d.channel,
+          item.quantity,
+          item.unit_price,
+          item.unit_cost,
+          item.shipping_cost,
+          item.commission_cost,
+          periodLabel
+        )
+      );
+    }
+  }
+
+  await c.env.DB.batch(stmts);
+
+  return c.json(
+    {
+      ok: true,
+      deduplicated: false,
+      event_id: eventId,
+      emq_score: emq,
+      capi_status: deliveryStatus,
+      items_recorded: itemsToRecord.length,
     },
     201
   );

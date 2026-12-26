@@ -42,7 +42,10 @@ import { useAuth } from '../../context/AuthContext';
 import { useInboxRealtime } from '../../context/InboxRealtimeContext';
 import { useTheme } from '../../context/ThemeContext';
 import { apiClient } from '../../lib/apiClient';
-import { getTenantEnabledModules } from '../../lib/modules';
+import {
+  getTenantEnabledModules,
+  isGrowthStandaloneTenant,
+} from '../../lib/modules';
 import { CrmModuleId, Tenant } from '../../types/api';
 import { TenantModulesModal } from '../../features/agency/TenantModulesModal';
 import {
@@ -342,11 +345,18 @@ export const WorkspaceLayout: React.FC = () => {
     : DEFAULT_ENTON_CRM_BRAND;
 
   const businessModel = activeTenant?.business_model ?? 'B2C';
+  const isGrowthStandalone = isGrowthStandaloneTenant(activeTenant);
   const tenantModules = getTenantEnabledModules(activeTenant);
-  const inboxEnabled = tenantModules.has('inbox');
+  const inboxEnabled = !isGrowthStandalone && tenantModules.has('inbox');
   const growthEnabled = canExploreCatalog && tenantModules.has('growth');
   const settingsEnabled = tenantModules.has('settings');
   const visibleSettingsItems = SETTINGS_MENU_ITEMS.filter((item) => {
+    if (isGrowthStandalone) {
+      if (item.id === 'growth') return canExploreCatalog;
+      if (item.id === 'team') return canExploreCatalog;
+      if (item.id === 'security') return true;
+      return false;
+    }
     if ('requiresGrowth' in item && item.requiresGrowth && !growthEnabled) {
       return false;
     }
@@ -363,10 +373,10 @@ export const WorkspaceLayout: React.FC = () => {
   });
 
   // Contexto activo de la barra lateral según la ruta (escalable para futuras extensiones)
-  const sidebarContext: SidebarContext = location.pathname.startsWith('/growth')
-    ? 'growth'
-    : location.pathname.startsWith('/settings')
-      ? 'settings'
+  const sidebarContext: SidebarContext = location.pathname.startsWith('/settings')
+    ? 'settings'
+    : isGrowthStandalone || location.pathname.startsWith('/growth')
+      ? 'growth'
       : 'main';
 
   // Recordar la última ruta principal de Enton Suite para retroceder al punto exacto
@@ -503,6 +513,10 @@ export const WorkspaceLayout: React.FC = () => {
 
   const handleReturnToSuite = () => {
     setMobileMenuOpen(false);
+    if (isGrowthStandalone) {
+      navigate('/growth/overview');
+      return;
+    }
     const target = lastMainRouteRef.current || '/';
     navigate(target);
   };
@@ -516,7 +530,7 @@ export const WorkspaceLayout: React.FC = () => {
     setTenantMenuOpen(false);
     setMobileMenuOpen(false);
     selectTenantWorkspace(tenant);
-    navigate('/');
+    navigate(isGrowthStandaloneTenant(tenant) ? '/growth/overview' : '/');
   };
 
   const handleLogout = async () => {
@@ -615,13 +629,17 @@ export const WorkspaceLayout: React.FC = () => {
         <div className="h-14 sm:h-16 px-4 sm:px-5 flex items-center justify-between gap-2 border-b border-slate-800/80 shrink-0">
           <EntonLogo
             subtitle={
-              sidebarContext === 'growth'
-                ? 'Extensión · EntonGrowth'
-                : sidebarContext === 'settings'
-                  ? 'Configuración del Espacio'
-                  : activeTenant?.workspace_mode === 'standalone'
-                    ? 'Modo Standalone'
-                    : 'Gestión Comercial'
+              isGrowthStandalone
+                ? sidebarContext === 'settings'
+                  ? 'EntonGrowth · Ajustes'
+                  : 'EntonGrowth · Pauta y Rentabilidad'
+                : sidebarContext === 'growth'
+                  ? 'Extensión · EntonGrowth'
+                  : sidebarContext === 'settings'
+                    ? 'Configuración del Espacio'
+                    : activeTenant?.workspace_mode === 'standalone'
+                      ? 'Modo Standalone'
+                      : 'Gestión Comercial'
             }
           />
           <button
@@ -641,14 +659,48 @@ export const WorkspaceLayout: React.FC = () => {
             className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
           >
             <div className="p-3 border-b border-slate-800/80 space-y-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleReturnToSuite}
-                className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Volver a Enton Suite</span>
-              </button>
+              {isGrowthStandalone ? (
+                isAgency && (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        handleBackToAgency();
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Volver a Vista de Agencia
+                    </button>
+                    {activeTenant && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setModulesModalOpen(true);
+                        }}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors"
+                      >
+                        <LayoutGrid
+                          className="h-3.5 w-3.5 text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        Modo de Producto / Módulos
+                      </button>
+                    )}
+                  </div>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleReturnToSuite}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Volver a Enton Suite</span>
+                </button>
+              )}
 
               <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25">
                 <div className="h-8 w-8 rounded-lg bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center shrink-0">
@@ -721,6 +773,40 @@ export const WorkspaceLayout: React.FC = () => {
                   </NavLink>
                 );
               })}
+
+              {isGrowthStandalone && settingsEnabled && (
+                <div className="pt-3 mt-3 border-t border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      navigate(
+                        canExploreCatalog
+                          ? '/settings/growth'
+                          : '/settings/security'
+                      );
+                    }}
+                    className="group w-full flex items-center gap-3 px-3 py-2.5 lg:py-2 rounded-lg text-left text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition-colors"
+                  >
+                    <Settings
+                      className="h-4 w-4 text-slate-500 group-hover:text-indigo-400 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs font-medium truncate block">
+                        Configuración
+                      </span>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Meta CAPI, Ads, tienda y equipo
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className="h-4 w-4 text-slate-600 group-hover:text-indigo-400 shrink-0"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              )}
             </nav>
           </div>
         ) : sidebarContext === 'settings' ? (
@@ -736,7 +822,11 @@ export const WorkspaceLayout: React.FC = () => {
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors"
               >
                 <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Volver a Enton Suite</span>
+                <span>
+                  {isGrowthStandalone
+                    ? 'Volver a EntonGrowth'
+                    : 'Volver a Enton Suite'}
+                </span>
               </button>
 
               <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
@@ -748,7 +838,10 @@ export const WorkspaceLayout: React.FC = () => {
                     Configuración
                   </p>
                   <p className="text-[10px] text-slate-400 truncate">
-                    {brand.name} · Ajustes del CRM
+                    {brand.name} ·{' '}
+                    {isGrowthStandalone
+                      ? 'Ajustes de EntonGrowth'
+                      : 'Ajustes del CRM'}
                   </p>
                 </div>
               </div>
@@ -1211,31 +1304,34 @@ export const WorkspaceLayout: React.FC = () => {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              aria-label="Abrir búsqueda y comandos rápidos (Ctrl+K)"
-              className="flex items-center justify-center sm:justify-start gap-2 w-9 sm:w-full sm:max-w-sm px-0 sm:px-3 h-9 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 transition-colors ml-auto lg:ml-0 shrink-0 sm:shrink"
-            >
-              <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline truncate flex-1 text-left">
-                Buscar o ejecutar acción...
-              </span>
-              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-400 border border-slate-700">
-                Ctrl K
-              </kbd>
-            </button>
+            {!isGrowthStandalone && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Abrir búsqueda y comandos rápidos (Ctrl+K)"
+                className="flex items-center justify-center sm:justify-start gap-2 w-9 sm:w-full sm:max-w-sm px-0 sm:px-3 h-9 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 transition-colors ml-auto lg:ml-0 shrink-0 sm:shrink"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline truncate flex-1 text-left">
+                  Buscar o ejecutar acción...
+                </span>
+                <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-400 border border-slate-700">
+                  Ctrl K
+                </kbd>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {sidebarContext !== 'main' && (
+            {((!isGrowthStandalone && sidebarContext !== 'main') ||
+              (isGrowthStandalone && sidebarContext === 'settings')) && (
               <button
                 type="button"
                 onClick={handleReturnToSuite}
                 className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors"
               >
                 <ArrowLeft className="h-3 w-3" aria-hidden="true" />
-                Volver a Suite
+                {isGrowthStandalone ? 'Volver a Growth' : 'Volver a Suite'}
               </button>
             )}
 
@@ -1329,15 +1425,20 @@ export const WorkspaceLayout: React.FC = () => {
       >
         {sidebarContext === 'growth' ? (
           <div className="grid grid-cols-5 items-stretch max-w-xl mx-auto px-1 pt-1">
-            <button
-              type="button"
-              onClick={handleReturnToSuite}
-              className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-300 hover:text-indigo-300 min-h-[44px]"
-            >
-              <ArrowLeft className="h-5 w-5" />
-              <span className="text-[10px] font-medium">Suite</span>
-            </button>
-            {ENTON_GROWTH_MENU_ITEMS.slice(0, 3).map((sub) => {
+            {!isGrowthStandalone && (
+              <button
+                type="button"
+                onClick={handleReturnToSuite}
+                className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-300 hover:text-indigo-300 min-h-[44px]"
+              >
+                <ArrowLeft className="h-5 w-5" />
+                <span className="text-[10px] font-medium">Suite</span>
+              </button>
+            )}
+            {ENTON_GROWTH_MENU_ITEMS.slice(
+              0,
+              isGrowthStandalone ? 4 : 3
+            ).map((sub) => {
               const SubIcon = sub.icon;
               const isActive = location.pathname === sub.to;
               return (
@@ -1384,7 +1485,9 @@ export const WorkspaceLayout: React.FC = () => {
               className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-slate-300 hover:text-indigo-300 min-h-[44px]"
             >
               <ArrowLeft className="h-5 w-5" />
-              <span className="text-[10px] font-medium">Suite</span>
+              <span className="text-[10px] font-medium">
+                {isGrowthStandalone ? 'Growth' : 'Suite'}
+              </span>
             </button>
             {visibleSettingsItems.slice(0, 3).map((sub) => {
               const SubIcon = sub.icon;

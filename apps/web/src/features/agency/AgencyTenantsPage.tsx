@@ -31,6 +31,7 @@ import {
   BUSINESS_MODEL_META,
   formatMoneyFromCents,
 } from '../../lib/formatters';
+import { isGrowthStandaloneTenant } from '../../lib/modules';
 import { BusinessModel, Tenant, TenantPlan } from '../../types/api';
 import { TenantBrandingModal } from './TenantBrandingModal';
 import { TenantModulesModal } from './TenantModulesModal';
@@ -54,6 +55,9 @@ export const AgencyTenantsPage: React.FC = () => {
   const [currency, setCurrency] = useState('USD');
   const [plan, setPlan] = useState<TenantPlan>('Pro');
   const [businessModel, setBusinessModel] = useState<BusinessModel>('B2C');
+  const [productMode, setProductMode] = useState<'suite' | 'growth_standalone'>(
+    'suite'
+  );
   const [templateId, setTemplateId] = useState('');
   const [emailDomain, setEmailDomain] = useState('');
 
@@ -75,20 +79,33 @@ export const AgencyTenantsPage: React.FC = () => {
         currency,
         plan,
         business_model: businessModel,
+        workspace_mode:
+          productMode === 'growth_standalone' ? 'standalone' : 'suite',
+        standalone_addon_id:
+          productMode === 'growth_standalone' ? 'addon_growth_profit' : null,
         email_domain: emailDomain.trim() || null,
-        template_id: templateId || null,
+        template_id:
+          productMode === 'growth_standalone' ? null : templateId || null,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agency-tenants'] });
+      qc.invalidateQueries({ queryKey: ['agency-saas-overview'] });
       toast({
-        title: 'Empresa cliente creada',
-        description: `${name} está lista con su configuración y branding.`,
+        title:
+          productMode === 'growth_standalone'
+            ? 'Empresa «Solo EntonGrowth» creada'
+            : 'Empresa cliente creada',
+        description:
+          productMode === 'growth_standalone'
+            ? `${name} quedó lista en modo independiente EntonGrowth (sin CRM).`
+            : `${name} está lista con su configuración y branding.`,
       });
       setCreateOpen(false);
       setName('');
       setEmailDomain('');
       setTemplateId('');
       setBusinessModel('B2C');
+      setProductMode('suite');
     },
     onError: (err: Error) =>
       toast({ title: 'No se pudo crear la empresa', description: err.message, variant: 'error' }),
@@ -147,7 +164,7 @@ export const AgencyTenantsPage: React.FC = () => {
 
   const handleOpenWorkspace = (tenant: Tenant) => {
     selectTenantWorkspace(tenant);
-    navigate('/');
+    navigate(isGrowthStandaloneTenant(tenant) ? '/growth/overview' : '/');
   };
 
   const renderStatusBadge = (status: Tenant['status']) => {
@@ -323,11 +340,17 @@ export const AgencyTenantsPage: React.FC = () => {
                         <td className="px-3 py-3.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <StatusBadge label={tenant.plan} variant="indigo" />
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${modelMeta.className}`}
-                            >
-                              {modelMeta.shortLabel}
-                            </span>
+                            {isGrowthStandaloneTenant(tenant) ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-violet-500/15 border-violet-500/40 text-violet-300">
+                                Solo EntonGrowth
+                              </span>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${modelMeta.className}`}
+                              >
+                                {modelMeta.shortLabel}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-3 py-3.5">
@@ -438,6 +461,9 @@ export const AgencyTenantsPage: React.FC = () => {
                           </p>
                           <p className="text-[11px] text-slate-400 truncate">
                             {tenant.industry} · {tenant.plan}
+                            {isGrowthStandaloneTenant(tenant)
+                              ? ' · Solo EntonGrowth'
+                              : ''}
                           </p>
                         </div>
                       </div>
@@ -554,6 +580,49 @@ export const AgencyTenantsPage: React.FC = () => {
 
           <div>
             <span className="block text-xs text-slate-400 mb-1.5">
+              Producto contratado
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={productMode === 'suite'}
+                onClick={() => setProductMode('suite')}
+                className={`p-3 rounded-xl border text-left transition-colors ${
+                  productMode === 'suite'
+                    ? 'border-indigo-500 bg-indigo-500/15'
+                    : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                }`}
+              >
+                <p className="text-xs font-semibold text-slate-100">
+                  Enton Suite (CRM Completo)
+                </p>
+                <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                  Bandeja WhatsApp, Embudo, Contactos, Reportes + Add-Ons y EntonGrowth opcional.
+                </p>
+              </button>
+              <button
+                type="button"
+                aria-pressed={productMode === 'growth_standalone'}
+                onClick={() => setProductMode('growth_standalone')}
+                className={`p-3 rounded-xl border text-left transition-colors ${
+                  productMode === 'growth_standalone'
+                    ? 'border-violet-500 bg-violet-500/15'
+                    : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                }`}
+              >
+                <p className="text-xs font-semibold text-slate-100">
+                  Solo EntonGrowth (Independiente)
+                </p>
+                <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                  Meta Ads, CAPI/EMQ, Ganancias por Producto, Cohortes LTA y Acciones IA (sin CRM).
+                </p>
+              </button>
+            </div>
+          </div>
+
+          {productMode === 'suite' && (
+          <div>
+            <span className="block text-xs text-slate-400 mb-1.5">
               Modelo de venta del cliente
             </span>
             <div className="grid grid-cols-3 gap-2">
@@ -584,6 +653,7 @@ export const AgencyTenantsPage: React.FC = () => {
               ))}
             </div>
           </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -658,6 +728,7 @@ export const AgencyTenantsPage: React.FC = () => {
             </div>
           </div>
 
+          {productMode === 'suite' && (
           <div>
             <label
               htmlFor="tenant-template"
@@ -683,6 +754,7 @@ export const AgencyTenantsPage: React.FC = () => {
               ))}
             </select>
           </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button

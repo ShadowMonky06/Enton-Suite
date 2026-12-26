@@ -37,6 +37,7 @@ import {
   formatDateShort,
   formatMoneyFromCents,
 } from '../../lib/formatters';
+import { isGrowthStandaloneTenant } from '../../lib/modules';
 import {
   AgencySaasTenantRow,
   BillingCycle,
@@ -288,9 +289,12 @@ export const AgencySaasPage: React.FC = () => {
     const full = tenantsListData?.tenants.find((x) => x.id === row.id);
     if (full) {
       selectTenantWorkspace(full);
-      navigate('/');
+      navigate(isGrowthStandaloneTenant(full) ? '/growth/overview' : '/');
       return;
     }
+    const isGrowthSolo =
+      row.workspace_mode === 'standalone' &&
+      row.standalone_addon_id === 'addon_growth_profit';
     const fallbackTenant = {
       id: row.id,
       slug: row.slug,
@@ -301,7 +305,11 @@ export const AgencySaasPage: React.FC = () => {
       plan: row.plan,
       status: row.status,
       business_model: 'B2C',
-      enabled_modules: ['dashboard', 'inbox', 'contacts', 'pipeline', 'profitability', 'settings'],
+      workspace_mode: row.workspace_mode ?? 'suite',
+      standalone_addon_id: row.standalone_addon_id ?? null,
+      enabled_modules: isGrowthSolo
+        ? ['growth', 'settings']
+        : ['dashboard', 'inbox', 'contacts', 'pipeline', 'profitability', 'settings'],
       logo_url: row.logo_url,
       brand_primary: row.brand_primary,
       brand_secondary: row.brand_secondary,
@@ -311,7 +319,7 @@ export const AgencySaasPage: React.FC = () => {
       created_at: row.created_at,
     } as Tenant;
     selectTenantWorkspace(fallbackTenant);
-    navigate('/');
+    navigate(isGrowthSolo ? '/growth/overview' : '/');
   };
 
   const filteredTenants = useMemo(() => {
@@ -638,15 +646,22 @@ export const AgencySaasPage: React.FC = () => {
                             label={billingBadge.label}
                             variant={billingBadge.variant}
                           />
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
-                              t.wa_connected
-                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                : 'bg-slate-950 border-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {t.wa_connected ? 'WhatsApp En vivo' : 'WA Sandbox'}
-                          </span>
+                          {t.workspace_mode === 'standalone' &&
+                          t.standalone_addon_id === 'addon_growth_profit' ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-violet-500/15 border-violet-500/40 text-violet-300">
+                              Solo EntonGrowth
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                                t.wa_connected
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {t.wa_connected ? 'WhatsApp En vivo' : 'WA Sandbox'}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-3 flex-wrap text-xs text-slate-400">

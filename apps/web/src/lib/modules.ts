@@ -240,7 +240,33 @@ export function defaultModulesForModel(model: BusinessModel): CrmModuleId[] {
   ];
 }
 
+/**
+ * Detecta si una empresa opera en modo producto independiente «Solo EntonGrowth»
+ * (sin CRM ni Bandeja, enfocada 100% en Pauta Meta Ads, CAPI/EMQ y Rentabilidad).
+ */
+export function isGrowthStandaloneTenant(
+  tenant: Pick<
+    Tenant,
+    'workspace_mode' | 'standalone_addon_id' | 'enabled_modules'
+  > | null
+    | undefined
+): boolean {
+  if (!tenant) return false;
+  if (tenant.workspace_mode !== 'standalone') return false;
+  if (tenant.standalone_addon_id === 'addon_growth_profit') return true;
+  const mods = tenant.enabled_modules ?? [];
+  return (
+    mods.includes('growth') &&
+    !mods.includes('inbox') &&
+    !mods.includes('pipeline') &&
+    !mods.includes('dashboard')
+  );
+}
+
 export function getTenantEnabledModules(tenant: Tenant | null): Set<CrmModuleId> {
+  if (isGrowthStandaloneTenant(tenant)) {
+    return new Set<CrmModuleId>(['growth', 'settings']);
+  }
   if (tenant?.enabled_modules && tenant.enabled_modules.length > 0) {
     const set = new Set<CrmModuleId>(tenant.enabled_modules);
     // Bandeja es estándar en modo suite
@@ -254,7 +280,13 @@ export function getTenantEnabledModules(tenant: Tenant | null): Set<CrmModuleId>
   );
 }
 
-export function firstEnabledRoute(enabled: Set<CrmModuleId>): string {
+export function firstEnabledRoute(
+  enabled: Set<CrmModuleId>,
+  tenant?: Tenant | null
+): string {
+  if (isGrowthStandaloneTenant(tenant)) {
+    return '/growth/overview';
+  }
   for (const mod of CRM_MODULES_CATALOG) {
     if (enabled.has(mod.id)) {
       return mod.route;

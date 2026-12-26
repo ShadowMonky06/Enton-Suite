@@ -390,6 +390,8 @@ export const apiClient = {
     currency: string;
     plan: TenantPlan;
     business_model: BusinessModel;
+    workspace_mode?: WorkspaceMode;
+    standalone_addon_id?: AddonId | null;
     enabled_modules?: CrmModuleId[];
     logo_url?: string | null;
     brand_primary?: string;
@@ -404,6 +406,8 @@ export const apiClient = {
       slug: string;
       status: TenantStatus;
       business_model: BusinessModel;
+      workspace_mode?: WorkspaceMode;
+      standalone_addon_id?: AddonId | null;
     }>('/api/v1/agency/tenants', {
       method: 'POST',
       body: payload,

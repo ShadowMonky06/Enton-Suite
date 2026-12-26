@@ -86,6 +86,8 @@ interface TenantBrandRow {
   tagline: string;
   email_domain: string | null;
   enabled_modules: string;
+  workspace_mode?: 'suite' | 'standalone';
+  standalone_addon_id?: string | null;
   billing_status?: string;
   next_billing_at?: string | null;
 }
@@ -142,11 +144,14 @@ authRoutes.post('/login', async (c) => {
   let tenant: TenantBrandRow | null = null;
   if (user.tenant_id) {
     tenant = await c.env.DB.prepare(
-      `SELECT id, slug, name, industry, currency, timezone, plan, status, business_model,
-              logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain, enabled_modules,
-              billing_status, next_billing_at
-       FROM tenants
-       WHERE id = ?`
+      `SELECT t.id, t.slug, t.name, t.industry, t.currency, t.timezone, t.plan, t.status, t.business_model,
+              t.logo_url, t.brand_primary, t.brand_secondary, t.login_motion, t.tagline, t.email_domain, t.enabled_modules,
+              t.billing_status, t.next_billing_at,
+              COALESCE(ts.workspace_mode, 'suite') AS workspace_mode,
+              ts.standalone_addon_id
+       FROM tenants t
+       LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+       WHERE t.id = ?`
     )
       .bind(user.tenant_id)
       .first<
@@ -377,10 +382,13 @@ authRoutes.get('/me', requireAuth, async (c) => {
   let tenant: TenantBrandRow | null = null;
   if (userRow.tenant_id) {
     tenant = await c.env.DB.prepare(
-      `SELECT id, slug, name, industry, currency, timezone, plan, status, business_model,
-              logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain, enabled_modules
-       FROM tenants
-       WHERE id = ?`
+      `SELECT t.id, t.slug, t.name, t.industry, t.currency, t.timezone, t.plan, t.status, t.business_model,
+              t.logo_url, t.brand_primary, t.brand_secondary, t.login_motion, t.tagline, t.email_domain, t.enabled_modules,
+              COALESCE(ts.workspace_mode, 'suite') AS workspace_mode,
+              ts.standalone_addon_id
+       FROM tenants t
+       LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+       WHERE t.id = ?`
     )
       .bind(userRow.tenant_id)
       .first<TenantBrandRow>();

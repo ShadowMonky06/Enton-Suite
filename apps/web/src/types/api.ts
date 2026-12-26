@@ -936,6 +936,8 @@ export interface GrowthMetaAdsSyncResponse {
 
 export interface GrowthOverviewResponse {
   source: 'enton-suite-native' | 'enton-growth-live' | 'suite-native';
+  workspace_mode?: WorkspaceMode;
+  standalone_addon_id?: AddonId | null;
   cohorts_source?: 'crm-live' | 'table';
   currency?: string;
   channel: string;
@@ -975,6 +977,17 @@ export interface GrowthOverviewResponse {
     repeat_rate_90d_pct: number;
     lta90_to_cpa_ratio: number;
   }>;
+  growth_onboarding?: {
+    completed: number;
+    total: number;
+    pct: number;
+    steps: Array<{
+      id: string;
+      label: string;
+      done: boolean;
+      route: string;
+    }>;
+  };
 }
 
 export interface GrowthCapiResponse {
@@ -2519,6 +2532,8 @@ export interface AgencySaasTenantRow {
   currency: string;
   plan: TenantPlan;
   status: TenantStatus;
+  workspace_mode?: WorkspaceMode;
+  standalone_addon_id?: AddonId | null;
   logo_url: string | null;
   brand_primary: string;
   brand_secondary: string;

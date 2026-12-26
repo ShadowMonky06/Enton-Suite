@@ -33,6 +33,7 @@ import {
   getSafeBrandGradientButtonStyle,
 } from '../../lib/contrast';
 import { getInitials } from '../../lib/formatters';
+import { isGrowthStandaloneTenant } from '../../lib/modules';
 
 const REMEMBERED_ACCOUNTS_KEY = 'enton-suite-remembered-accounts';
 
@@ -69,7 +70,7 @@ function saveRememberedAccounts(list: RememberedAccount[]): void {
 }
 
 export const LoginPage: React.FC = () => {
-  const { login, user } = useAuth();
+  const { login, user, activeTenant } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -104,10 +105,12 @@ export const LoginPage: React.FC = () => {
     if (!user) return;
     if (user.role === 'AGENCY_ADMIN') {
       navigate('/agency/saas', { replace: true });
+    } else if (isGrowthStandaloneTenant(activeTenant)) {
+      navigate('/growth/overview', { replace: true });
     } else {
       navigate('/', { replace: true });
     }
-  }, [user, navigate]);
+  }, [user, activeTenant, navigate]);
 
   // Cargar branding público si llega por enlace ?empresa=<slug>
   useEffect(() => {

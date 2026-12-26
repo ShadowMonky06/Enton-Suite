@@ -210,6 +210,8 @@ const createTenantSchema = z.object({
   timezone: z.string().default('America/Lima'),
   plan: z.enum(['Prueba', 'Pro', 'Escala']).default('Pro'),
   business_model: businessModelEnum.default('B2C'),
+  workspace_mode: z.enum(['suite', 'standalone']).default('suite'),
+  standalone_addon_id: addonIdEnum.nullable().optional(),
   enabled_modules: z.array(moduleEnum).min(1).optional(),
   logo_url: z.string().nullable().optional(),
   brand_primary: z.string().default('#6366f1'),
@@ -375,11 +377,29 @@ agencyRoutes.post('/tenants', async (c) => {
   const resolvedBusinessModel = (
     templateRow?.business_model ?? d.business_model
   ) as 'B2C' | 'B2B' | 'HYBRID';
-  const resolvedModules =
-    d.enabled_modules ??
-    (templateRow
-      ? (JSON.parse(String(templateRow.enabled_modules_json)) as CrmModuleId[])
-      : (defaultModulesForBusinessModel(resolvedBusinessModel) as CrmModuleId[]));
+  const resolvedWorkspaceMode = (
+    templateRow?.workspace_mode ?? d.workspace_mode ?? 'suite'
+  ) as 'suite' | 'standalone';
+  const resolvedStandaloneAddonId =
+    resolvedWorkspaceMode === 'standalone'
+      ? (templateRow?.standalone_addon_id
+          ? String(templateRow.standalone_addon_id)
+          : d.standalone_addon_id ?? 'addon_growth_profit')
+      : null;
+  const isGrowthStandalone =
+    resolvedWorkspaceMode === 'standalone' &&
+    resolvedStandaloneAddonId === 'addon_growth_profit';
+
+  const resolvedModules: CrmModuleId[] = isGrowthStandalone
+    ? ['growth', 'settings']
+    : (d.enabled_modules ??
+        (templateRow
+          ? (JSON.parse(
+              String(templateRow.enabled_modules_json)
+            ) as CrmModuleId[])
+          : (defaultModulesForBusinessModel(
+              resolvedBusinessModel
+            ) as CrmModuleId[])));
 
   const customStages = templateRow?.default_stages_json
     ? (JSON.parse(String(templateRow.default_stages_json)) as Array<{
@@ -554,20 +574,58 @@ agencyRoutes.post('/tenants', async (c) => {
       });
     }
   } else {
-    // Backfill default commercial addons matching resolvedModules
-    const defaultAddons: Array<[AddonId, CrmModuleId]> = [
-      ['addon_inbox', 'inbox'],
-      ['addon_appointments', 'appointments'],
-      ['addon_catalog', 'catalog'],
-      ['addon_companies', 'companies'],
-    ];
-    for (const [aid, mod] of defaultAddons) {
-      if (resolvedModules.includes(mod)) {
+    // Backfill default commercial addons matching resolvedModules or Solo EntonGrowth
+    if (isGrowthStandalone) {
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      templateExtraStmts.push(
+        c.env.DB.prepare(
+          `UPDATE tenant_settings
+           SET workspace_mode = 'standalone',
+               standalone_addon_id = 'addon_growth_profit',
+               updated_at = datetime('now')
+           WHERE tenant_id = ?`
+        ).bind(id),
+        c.env.DB.prepare(
+          `INSERT OR REPLACE INTO tenant_extensions (tenant_id, extension_id, status, notes, updated_at)
+           VALUES (?, 'ext_entongrowth', 'active', 'Producto independiente EntonGrowth Standalone', datetime('now'))`
+        ).bind(id),
+        c.env.DB.prepare(
+          `INSERT OR REPLACE INTO tenant_addons (tenant_id, addon_id, status, billing_mode, updated_at)
+           VALUES (?, 'addon_growth_profit', 'active', 'standalone', datetime('now'))`
+        ).bind(id),
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO growth_goals (
+             id, tenant_id, period_label, channel, revenue_target, net_profit_target,
+             roas_target, max_cpa_target, min_emq_target
+           ) VALUES (?, ?, ?, 'ALL', 30000, 9000, 3.0, 25, 7.5)`
+        ).bind(createId('ggr'), id, currentMonth)
+      );
+    } else {
+      if (resolvedWorkspaceMode === 'standalone' && resolvedStandaloneAddonId) {
         templateExtraStmts.push(
           c.env.DB.prepare(
-            `INSERT OR IGNORE INTO tenant_addons (tenant_id, addon_id, status, billing_mode) VALUES (?, ?, 'active', 'addon')`
-          ).bind(id, aid)
+            `UPDATE tenant_settings
+             SET workspace_mode = 'standalone',
+                 standalone_addon_id = ?,
+                 updated_at = datetime('now')
+             WHERE tenant_id = ?`
+          ).bind(resolvedStandaloneAddonId, id)
         );
+      }
+      const defaultAddons: Array<[AddonId, CrmModuleId]> = [
+        ['addon_inbox', 'inbox'],
+        ['addon_appointments', 'appointments'],
+        ['addon_catalog', 'catalog'],
+        ['addon_companies', 'companies'],
+      ];
+      for (const [aid, mod] of defaultAddons) {
+        if (resolvedModules.includes(mod)) {
+          templateExtraStmts.push(
+            c.env.DB.prepare(
+              `INSERT OR IGNORE INTO tenant_addons (tenant_id, addon_id, status, billing_mode) VALUES (?, ?, 'active', 'addon')`
+            ).bind(id, aid)
+          );
+        }
       }
     }
   }
@@ -601,7 +659,10 @@ agencyRoutes.post('/tenants', async (c) => {
       id,
       slug,
       status,
-      business_model: d.business_model,
+      business_model: resolvedBusinessModel,
+      workspace_mode: resolvedWorkspaceMode,
+      standalone_addon_id: resolvedStandaloneAddonId,
+      enabled_modules: resolvedModules,
       default_pipeline_id: pipelineId,
     },
     201
@@ -1279,6 +1340,14 @@ agencyRoutes.patch('/tenants/:id/addons', async (c) => {
     );
   }
 
+  // Modo Producto Independiente: Solo EntonGrowth (oculta CRM y activa ext_entongrowth)
+  const switchingToGrowthStandalone =
+    nextWorkspaceMode === 'standalone' &&
+    nextStandaloneAddon === 'addon_growth_profit';
+  if (switchingToGrowthStandalone) {
+    nextModules = ['growth', 'settings'];
+  }
+
   const nextModulesJson = JSON.stringify(nextModules);
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
@@ -1370,6 +1439,33 @@ agencyRoutes.patch('/tenants/:id/addons', async (c) => {
         ).bind(tenantId, ext.extension_id, ext.status, ext.notes ?? '')
       );
     }
+  }
+
+  if (switchingToGrowthStandalone) {
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO tenant_extensions (tenant_id, extension_id, status, notes, updated_at)
+         VALUES (?, 'ext_entongrowth', 'active', 'Producto independiente EntonGrowth Standalone', datetime('now'))
+         ON CONFLICT(tenant_id, extension_id) DO UPDATE SET
+           status = 'active',
+           updated_at = datetime('now')`
+      ).bind(tenantId),
+      c.env.DB.prepare(
+        `INSERT INTO tenant_addons (tenant_id, addon_id, status, billing_mode, updated_at)
+         VALUES (?, 'addon_growth_profit', 'active', 'standalone', datetime('now'))
+         ON CONFLICT(tenant_id, addon_id) DO UPDATE SET
+           status = 'active',
+           billing_mode = 'standalone',
+           updated_at = datetime('now')`
+      ).bind(tenantId),
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO growth_goals (
+           id, tenant_id, period_label, channel, revenue_target, net_profit_target,
+           roas_target, max_cpa_target, min_emq_target
+         ) VALUES (?, ?, ?, 'ALL', 30000, 9000, 3.0, 25, 7.5)`
+      ).bind(createId('ggr'), tenantId, currentMonth)
+    );
   }
 
   await c.env.DB.batch(stmts);
@@ -1739,6 +1835,11 @@ agencyRoutes.get('/saas/overview', async (c) => {
               COALESCE(ts.ai_daily_usage_count, 0) AS ai_daily_usage_count,
               COALESCE(ts.media_retention_days, 180) AS media_retention_days,
               COALESCE(ts.tax_configured, 0) AS tax_configured,
+              COALESCE(ts.workspace_mode, 'suite') AS workspace_mode,
+              ts.standalone_addon_id,
+              (SELECT COUNT(*) FROM growth_meta_integrations gmi WHERE gmi.tenant_id = t.id AND gmi.ad_account_id IS NOT NULL AND gmi.ads_access_token_enc IS NOT NULL) AS meta_ads_connected,
+              (SELECT COUNT(*) FROM growth_meta_integrations gmi WHERE gmi.tenant_id = t.id AND gmi.pixel_id IS NOT NULL AND gmi.capi_access_token_enc IS NOT NULL) AS meta_capi_connected,
+              (SELECT COUNT(*) FROM growth_product_economics gpe WHERE gpe.tenant_id = t.id) AS growth_econ_count,
               (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id AND u.active = 1 AND u.role != 'AGENCY_ADMIN') AS active_users_count,
               (SELECT COUNT(*) FROM conversations cv WHERE cv.tenant_id = t.id AND cv.created_at >= ?) AS conversations_30d,
               (SELECT COUNT(*) FROM messages m WHERE m.tenant_id = t.id AND m.created_at >= ?) AS messages_30d,
@@ -1856,13 +1957,30 @@ agencyRoutes.get('/saas/overview', async (c) => {
     totalConversations30d += convs30d;
     totalAiCallsToday += aiUsedToday;
 
-    // Porcentaje de onboarding (5 hitos reales)
+    // Porcentaje de onboarding (adaptado si es Solo EntonGrowth o Enton Suite)
+    const isGrowthSolo =
+      String(r.workspace_mode ?? 'suite') === 'standalone' &&
+      String(r.standalone_addon_id ?? '') === 'addon_growth_profit';
     let onbScore = 0;
-    if (Number(r.tax_configured ?? 0) === 1 || Boolean(r.logo_url)) onbScore++;
-    if (Number(r.wa_connected ?? 0) > 0) onbScore++;
-    if (Number(r.products_count ?? 0) > 0 && Number(r.offers_count ?? 0) > 0) onbScore++;
-    if (activeUsers >= 2) onbScore++;
-    if (Number(r.won_deals_count ?? 0) > 0) onbScore++;
+    let onbTotal = 5;
+    if (isGrowthSolo) {
+      onbTotal = 4;
+      if (Number(r.meta_ads_connected ?? 0) > 0) onbScore++;
+      if (Number(r.meta_capi_connected ?? 0) > 0) onbScore++;
+      if (
+        Number(r.products_count ?? 0) > 0 ||
+        Number(r.growth_econ_count ?? 0) > 0
+      ) {
+        onbScore++;
+      }
+      if (Number(r.tax_configured ?? 0) === 1 || Boolean(r.logo_url)) onbScore++;
+    } else {
+      if (Number(r.tax_configured ?? 0) === 1 || Boolean(r.logo_url)) onbScore++;
+      if (Number(r.wa_connected ?? 0) > 0) onbScore++;
+      if (Number(r.products_count ?? 0) > 0 && Number(r.offers_count ?? 0) > 0) onbScore++;
+      if (activeUsers >= 2) onbScore++;
+      if (Number(r.won_deals_count ?? 0) > 0) onbScore++;
+    }
 
     return {
       id: String(r.id),
@@ -1872,6 +1990,8 @@ agencyRoutes.get('/saas/overview', async (c) => {
       currency: String(r.currency ?? 'PEN'),
       plan: String(r.plan ?? 'Pro'),
       status,
+      workspace_mode: String(r.workspace_mode ?? 'suite') as 'suite' | 'standalone',
+      standalone_addon_id: r.standalone_addon_id ? String(r.standalone_addon_id) : null,
       logo_url: r.logo_url ? String(r.logo_url) : null,
       brand_primary: String(r.brand_primary ?? '#6366f1'),
       brand_secondary: String(r.brand_secondary ?? '#8b5cf6'),
@@ -1900,8 +2020,8 @@ agencyRoutes.get('/saas/overview', async (c) => {
       media_retention_days: Number(r.media_retention_days ?? 180),
       wa_connected: Number(r.wa_connected ?? 0) > 0,
       onboarding_completed: onbScore,
-      onboarding_total: 5,
-      onboarding_pct: Math.round((onbScore / 5) * 100),
+      onboarding_total: onbTotal,
+      onboarding_pct: Math.round((onbScore / onbTotal) * 100),
       created_at: String(r.created_at),
     };
   });

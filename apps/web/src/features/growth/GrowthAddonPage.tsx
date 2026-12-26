@@ -28,8 +28,10 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
+import { isGrowthStandaloneTenant } from '../../lib/modules';
 import { GrowthCreativeItem } from '../../types/api';
 import { ProfitabilityAddonPage } from '../profitability/ProfitabilityAddonPage';
+import { GrowthExternalSalesCard } from './GrowthExternalSalesCard';
 import { GrowthSettingsContent } from './GrowthSettingsContent';
 
 type GrowthSection =
@@ -78,6 +80,7 @@ export const GrowthAddonPage: React.FC = () => {
   const { user, activeTenant } = useAuth();
   const { toast } = useToast();
   const currency = activeTenant?.currency || 'PEN';
+  const isGrowthStandalone = isGrowthStandaloneTenant(activeTenant);
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
 
@@ -325,7 +328,15 @@ export const GrowthAddonPage: React.FC = () => {
               <h1 className="text-lg sm:text-xl font-semibold text-slate-100 tracking-tight">
                 Enton<span className="text-indigo-400">Growth</span> · Resumen y Metas del Mes
               </h1>
-              <StatusBadge label="Extensión Nativa" variant="indigo" dot />
+              <StatusBadge
+                label={
+                  isGrowthStandalone
+                    ? 'Producto Independiente'
+                    : 'Extensión Nativa'
+                }
+                variant="indigo"
+                dot
+              />
             </div>
             <p className="text-xs text-slate-400 mt-1">
               Cómo van tus ventas, inversión publicitaria y ganancias reales frente a tus objetivos.
@@ -333,6 +344,15 @@ export const GrowthAddonPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            {isGrowthStandalone && (
+              <Link
+                to="/settings/growth"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 border border-slate-800 hover:border-indigo-500/45 text-indigo-300 transition-colors"
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+                Conectar Meta / Tienda
+              </Link>
+            )}
             {['ALL', 'META', 'GOOGLE', 'TIKTOK', 'WEB'].map((ch) => (
               <button
                 key={ch}
@@ -358,6 +378,49 @@ export const GrowthAddonPage: React.FC = () => {
           </div>
         ) : (
           <>
+            {/* Checklist inicial guiado de EntonGrowth (4 pasos) */}
+            {overviewData?.growth_onboarding &&
+              overviewData.growth_onboarding.pct < 100 && (
+                <section className="surface-card rounded-2xl border border-indigo-500/30 bg-slate-900/85 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+                        <Sparkles className="h-4 w-4 text-indigo-400" />
+                        Puesta en marcha de EntonGrowth (
+                        {overviewData.growth_onboarding.completed}/
+                        {overviewData.growth_onboarding.total})
+                      </h2>
+                      <p className="text-[11px] text-slate-400">
+                        Completa estos pasos para ver tu ROAS, EMQ y utilidad neta real en piloto automático.
+                      </p>
+                    </div>
+                    <span className="text-xs font-bold tabular-nums text-indigo-300">
+                      {overviewData.growth_onboarding.pct}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    {overviewData.growth_onboarding.steps.map((st) => (
+                      <Link
+                        key={st.id}
+                        to={st.route}
+                        className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
+                          st.done
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-slate-950/75 border-slate-800 hover:border-indigo-500/45 text-slate-200'
+                        }`}
+                      >
+                        <CheckCircle2
+                          className={`h-4 w-4 shrink-0 ${
+                            st.done ? 'text-emerald-400' : 'text-slate-600'
+                          }`}
+                        />
+                        <span className="leading-snug">{st.label}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </section>
+              )}
+
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
               <KpiCard
                 label="Ventas Totales"
@@ -909,6 +972,8 @@ export const GrowthAddonPage: React.FC = () => {
     return (
       <div className="space-y-6">
         <ProfitabilityAddonPage embeddedInGrowth />
+
+        <GrowthExternalSalesCard canManage={canManage} currency={currency} />
 
         {/* Cohortes LTA (paridad 07_mod4_ganancias_producto_lta.png) */}
         <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 overflow-hidden">

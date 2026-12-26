@@ -15,7 +15,10 @@ import {
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
-import { getTenantEnabledModules } from '../../lib/modules';
+import {
+  getTenantEnabledModules,
+  isGrowthStandaloneTenant,
+} from '../../lib/modules';
 import { ProfitabilityTaxConfig } from '../../types/api';
 import { CommissionsPanel } from './CommissionsPanel';
 import { FixedExpensesModal } from './FixedExpensesModal';
@@ -62,6 +65,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
   const canManage =
     user?.role === 'AGENCY_ADMIN' || user?.role === 'CLIENT_OWNER';
   const growthActive = getTenantEnabledModules(activeTenant).has('growth');
+  const isGrowthStandalone = isGrowthStandaloneTenant(activeTenant);
 
   const [embeddedTab, setEmbeddedTab] = useState<ProfitabilityTab>('overview');
   const [taxModalOpen, setTaxModalOpen] = useState(false);
@@ -110,6 +114,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
   const { data: fulfillCountsData } = useQuery({
     queryKey: ['profitability-fulfillment', 'all', ''],
     queryFn: () => apiClient.getProfitabilityFulfillment({ status: 'all' }),
+    enabled: !isGrowthStandalone,
     staleTime: 30_000,
   });
   const pendingShipBadge =
@@ -120,6 +125,7 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
     queryKey: ['commissions-summary', new Date().toISOString().slice(0, 7)],
     queryFn: () =>
       apiClient.getCommissionsSummary(new Date().toISOString().slice(0, 7)),
+    enabled: !isGrowthStandalone,
     staleTime: 30_000,
   });
   const readySettleBadge = commBadgeData?.totals.reps_ready_to_settle ?? 0;
@@ -197,38 +203,56 @@ export const ProfitabilityAddonPage: React.FC<{ embeddedInGrowth?: boolean }> = 
       >
         {(
           canManage
-            ? ([
-                {
-                  id: 'overview',
-                  label: 'Rentabilidad por Oferta',
-                  icon: PieChart,
-                },
-                {
-                  id: 'offers',
-                  label: 'Ofertas',
-                  icon: Tag,
-                },
-                {
-                  id: 'products',
-                  label: 'Productos y Variantes',
-                  icon: Package,
-                },
-                {
-                  id: 'fulfillment',
-                  label: 'Entregas',
-                  icon: Truck,
-                },
-                {
-                  id: 'repurchase',
-                  label: 'Recompra (CPA 0)',
-                  icon: Megaphone,
-                },
-                {
-                  id: 'commissions',
-                  label: 'Comisiones',
-                  icon: Wallet,
-                },
-              ] as const)
+            ? isGrowthStandalone
+              ? ([
+                  {
+                    id: 'overview',
+                    label: 'Rentabilidad por Oferta',
+                    icon: PieChart,
+                  },
+                  {
+                    id: 'offers',
+                    label: 'Ofertas',
+                    icon: Tag,
+                  },
+                  {
+                    id: 'products',
+                    label: 'Productos y Variantes',
+                    icon: Package,
+                  },
+                ] as const)
+              : ([
+                  {
+                    id: 'overview',
+                    label: 'Rentabilidad por Oferta',
+                    icon: PieChart,
+                  },
+                  {
+                    id: 'offers',
+                    label: 'Ofertas',
+                    icon: Tag,
+                  },
+                  {
+                    id: 'products',
+                    label: 'Productos y Variantes',
+                    icon: Package,
+                  },
+                  {
+                    id: 'fulfillment',
+                    label: 'Entregas',
+                    icon: Truck,
+                  },
+                  {
+                    id: 'repurchase',
+                    label: 'Recompra (CPA 0)',
+                    icon: Megaphone,
+                  },
+                  {
+                    id: 'commissions',
+                    label: 'Comisiones',
+                    icon: Wallet,
+                  },
+                ] as const)
             : ([
                 {
                   id: 'commissions',
