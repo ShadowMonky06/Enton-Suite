@@ -14,6 +14,8 @@ import {
   downloadMetaWhatsAppMedia,
   isMetaBsuid,
   MetaRawInboundMessage,
+  normalizeE164Phone,
+  normalizeWhatsAppUsername,
   parseMetaInboundMessage,
   verifyMetaWebhookSignature,
 } from '../../lib/whatsapp-meta';
@@ -99,7 +101,9 @@ async function findContactByEmailOrPhone(
   db: D1Database,
   tenantId: string,
   email?: string | null,
-  phone?: string | null
+  phone?: string | null,
+  whatsappBsuid?: string | null,
+  whatsappUsername?: string | null
 ) {
   if (email?.trim()) {
     const byEmail = await db
@@ -112,32 +116,50 @@ async function findContactByEmailOrPhone(
     if (byEmail) return byEmail;
   }
 
-  const rawPhone = phone?.trim();
-  if (rawPhone && isMetaBsuid(rawPhone)) {
+  const rawBsuid =
+    whatsappBsuid?.trim() || (phone && isMetaBsuid(phone) ? phone.trim() : null);
+  if (rawBsuid) {
     const byBsuid = await db
       .prepare(
         `SELECT id, company_id, owner_id FROM contacts
-         WHERE tenant_id = ? AND deleted_at IS NULL AND phone = ?
+         WHERE tenant_id = ? AND deleted_at IS NULL
+           AND (whatsapp_bsuid = ? OR phone = ?)
          LIMIT 1`
       )
-      .bind(tenantId, rawPhone)
+      .bind(tenantId, rawBsuid, rawBsuid)
       .first<{ id: string; company_id: string | null; owner_id: string | null }>();
     if (byBsuid) return byBsuid;
   }
 
-  const digits = normalizePhoneDigits(phone);
+  const digits = phone && !isMetaBsuid(phone) ? normalizePhoneDigits(phone) : null;
   if (digits) {
     const suffix = digits.slice(-9);
     const byPhone = await db
       .prepare(
         `SELECT id, company_id, owner_id FROM contacts
          WHERE tenant_id = ? AND deleted_at IS NULL
+           AND phone IS NOT NULL
+           AND NOT (phone GLOB '[A-Za-z][A-Za-z].*')
            AND replace(replace(replace(replace(COALESCE(phone, ''), '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
          LIMIT 1`
       )
       .bind(tenantId, `%${suffix}`)
       .first<{ id: string; company_id: string | null; owner_id: string | null }>();
     if (byPhone) return byPhone;
+  }
+
+  const normUsername = normalizeWhatsAppUsername(whatsappUsername);
+  if (normUsername) {
+    const byUsername = await db
+      .prepare(
+        `SELECT id, company_id, owner_id FROM contacts
+         WHERE tenant_id = ? AND deleted_at IS NULL
+           AND lower(whatsapp_username) = lower(?)
+         LIMIT 1`
+      )
+      .bind(tenantId, normUsername)
+      .first<{ id: string; company_id: string | null; owner_id: string | null }>();
+    if (byUsername) return byUsername;
   }
 
   return null;
@@ -223,12 +245,20 @@ async function upsertConversationAndInboundMessage(params: {
                last_message_preview = ?,
                last_message_at = datetime('now'),
                last_inbound_at = datetime('now'),
+               external_thread_id = COALESCE(?, external_thread_id),
                deal_id = COALESCE(deal_id, ?),
                subject = COALESCE(?, subject),
                updated_at = datetime('now')
            WHERE id = ? AND tenant_id = ?`
         )
-        .bind(preview, params.dealId, params.subject, convId, params.tenantId)
+        .bind(
+          preview,
+          params.externalThreadId,
+          params.dealId,
+          params.subject,
+          convId,
+          params.tenantId
+        )
     );
   }
 
@@ -544,9 +574,11 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
         field?: string;
         value?: {
           contacts?: Array<{
-            profile?: { name?: string };
+            profile?: { name?: string; username?: string };
+            username?: string;
             wa_id?: string;
             user_id?: string;
+            parent_user_id?: string;
           }>;
           messages?: MetaRawInboundMessage[];
           statuses?: Array<{
@@ -634,30 +666,112 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
         }
       }
 
-      // Mapa wa_id / user_id -> nombre de perfil para conversaciones múltiples en un mismo batch
-      const profileByWaId = new Map<string, string>();
+      // Mapa wa_id / user_id / parent_user_id -> perfil completo (nombre, teléfono E.164, @username y BSUID)
+      type MetaContactEntry = {
+        name?: string;
+        username?: string;
+        wa_id?: string;
+        user_id?: string;
+        parent_user_id?: string;
+      };
+      const contactMetaByKey = new Map<string, MetaContactEntry>();
+      const contactEntries: MetaContactEntry[] = [];
       for (const ct of val.contacts ?? []) {
-        const name = ct.profile?.name?.trim();
-        if (!name) continue;
-        if (ct.wa_id) profileByWaId.set(ct.wa_id, name);
-        if (ct.user_id) profileByWaId.set(ct.user_id, name);
+        const entry: MetaContactEntry = {
+          name: ct.profile?.name?.trim() || undefined,
+          username:
+            normalizeWhatsAppUsername(ct.profile?.username || ct.username) ||
+            undefined,
+          wa_id: ct.wa_id?.trim() || undefined,
+          user_id: ct.user_id?.trim() || undefined,
+          parent_user_id: ct.parent_user_id?.trim() || undefined,
+        };
+        contactEntries.push(entry);
+        if (entry.wa_id) contactMetaByKey.set(entry.wa_id, entry);
+        if (entry.user_id) contactMetaByKey.set(entry.user_id, entry);
+        if (entry.parent_user_id) contactMetaByKey.set(entry.parent_user_id, entry);
       }
+      const singleContactFallback =
+        contactEntries.length === 1 ? contactEntries[0] : undefined;
       const fallbackProfileName =
-        val.contacts?.[0]?.profile?.name?.trim() || 'Contacto WhatsApp';
-      const fallbackContactId =
-        val.contacts?.[0]?.wa_id?.trim() ||
-        val.contacts?.[0]?.user_id?.trim() ||
-        '';
+        contactEntries[0]?.name || 'Contacto WhatsApp';
 
-      // Procesar mensajes entrantes con soporte BSUID (2026+), multimedia/interactivo, referral CTWA e idempotencia
+      // Procesar mensajes entrantes con soporte E.164 + @username + BSUID (2026+), multimedia/interactivo, referral CTWA e idempotencia
       for (const msg of val.messages ?? []) {
         if (msg.type) msgTypesSeen.add(String(msg.type));
-        const from =
-          msg.from?.trim() ||
-          msg.from_user_id?.trim() ||
-          fallbackContactId;
+
+        // Manejar evento del sistema Meta `user_changed_user_id` (rotación de BSUID sin romper hilo)
+        if (
+          msg.type === 'system' &&
+          msg.system?.type === 'user_changed_user_id' &&
+          msg.system.previous_user_id?.trim() &&
+          msg.system.user_id?.trim()
+        ) {
+          const prevBsuid = msg.system.previous_user_id.trim();
+          const nextBsuid = msg.system.user_id.trim();
+          await c.env.DB.batch([
+            c.env.DB.prepare(
+              `UPDATE contacts
+               SET whatsapp_bsuid = ?, updated_at = datetime('now')
+               WHERE tenant_id = ? AND (whatsapp_bsuid = ? OR phone = ?)`
+            ).bind(nextBsuid, tenant.id, prevBsuid, prevBsuid),
+            c.env.DB.prepare(
+              `UPDATE conversations
+               SET external_thread_id = ?, updated_at = datetime('now')
+               WHERE tenant_id = ? AND channel = 'WHATSAPP' AND external_thread_id = ?`
+            ).bind(nextBsuid, tenant.id, prevBsuid),
+          ]);
+          continue;
+        }
+
+        const msgFrom = msg.from?.trim() || '';
+        const msgFromUserId = msg.from_user_id?.trim() || '';
+        const msgFromParentUserId = msg.from_parent_user_id?.trim() || '';
+
+        const matchedCt =
+          (msgFrom && contactMetaByKey.get(msgFrom)) ||
+          (msgFromUserId && contactMetaByKey.get(msgFromUserId)) ||
+          (msgFromParentUserId && contactMetaByKey.get(msgFromParentUserId)) ||
+          singleContactFallback;
+
+        // Separar limpiamente: 1) teléfono real E.164 con código de país, 2) @usuario WhatsApp, 3) BSUID Meta
+        const rawPhoneCandidate =
+          (msgFrom && !isMetaBsuid(msgFrom) ? msgFrom : null) ||
+          (matchedCt?.wa_id && !isMetaBsuid(matchedCt.wa_id)
+            ? matchedCt.wa_id
+            : null);
+        const normalizedPhone = normalizeE164Phone(rawPhoneCandidate);
+
+        const waBsuid =
+          (msgFromUserId && isMetaBsuid(msgFromUserId) ? msgFromUserId : null) ||
+          (matchedCt?.user_id && isMetaBsuid(matchedCt.user_id)
+            ? matchedCt.user_id
+            : null) ||
+          (msgFrom && isMetaBsuid(msgFrom) ? msgFrom : null) ||
+          (matchedCt?.wa_id && isMetaBsuid(matchedCt.wa_id)
+            ? matchedCt.wa_id
+            : null) ||
+          (msgFromParentUserId && isMetaBsuid(msgFromParentUserId)
+            ? msgFromParentUserId
+            : null) ||
+          (matchedCt?.parent_user_id && isMetaBsuid(matchedCt.parent_user_id)
+            ? matchedCt.parent_user_id
+            : null) ||
+          msgFromUserId ||
+          matchedCt?.user_id ||
+          null;
+
+        const waUsername = normalizeWhatsAppUsername(
+          matchedCt?.username || msg.from_username || null
+        );
+
+        const externalThreadId =
+          normalizedPhone ||
+          waBsuid ||
+          (waUsername ? `@${waUsername}` : null);
+
         const parsedMsg = parseMetaInboundMessage(msg);
-        if (!from) {
+        if (!externalThreadId) {
           skippedReasons.push('missing_from');
           continue;
         }
@@ -672,20 +786,14 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
         const ctwaSourceUrl = msg.referral?.source_url?.trim() || null;
         const hasReferral = Boolean(ctwaClid || ctwaAdId);
 
-        const profileName =
-          profileByWaId.get(from) ||
-          (msg.from_user_id ? profileByWaId.get(msg.from_user_id.trim()) : undefined) ||
-          fallbackProfileName;
-        const formattedPhone = isMetaBsuid(from)
-          ? from
-          : from.startsWith('+')
-            ? from
-            : `+${from}`;
+        const profileName = matchedCt?.name || fallbackProfileName;
         const existing = await findContactByEmailOrPhone(
           c.env.DB,
           tenant.id,
           null,
-          formattedPhone
+          normalizedPhone,
+          waBsuid,
+          waUsername
         );
         let contactId: string;
         const companyId: string | null = existing?.company_id ?? null;
@@ -693,50 +801,65 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
 
         if (existing) {
           contactId = existing.id;
-          // Capturar ctwa_clid fresco del anuncio Click-to-WhatsApp (Meta solo lo envía en el 1er mensaje)
-          if (hasReferral) {
-            await c.env.DB.prepare(
-              `UPDATE contacts
-               SET ctwa_clid = COALESCE(?, ctwa_clid),
-                   ctwa_ad_id = COALESCE(?, ctwa_ad_id),
-                   ctwa_headline = COALESCE(?, ctwa_headline),
-                   ctwa_source_url = COALESCE(?, ctwa_source_url),
-                   ctwa_captured_at = datetime('now'),
-                   source = CASE WHEN source IN ('WHATSAPP', 'MANUAL') THEN 'META' ELSE source END,
-                   utm_campaign = COALESCE(?, utm_campaign),
-                   external_lead_id = COALESCE(?, external_lead_id),
-                   updated_at = datetime('now')
-               WHERE id = ? AND tenant_id = ?`
+          // Enriquecer siempre teléfono E.164, @usuario y BSUID (y capturar ctwa_clid si viene del anuncio)
+          await c.env.DB.prepare(
+            `UPDATE contacts
+             SET phone = CASE
+                   WHEN ? IS NOT NULL THEN ?
+                   WHEN phone IS NOT NULL AND phone GLOB '[A-Za-z][A-Za-z].*' THEN NULL
+                   ELSE phone
+                 END,
+                 whatsapp_username = COALESCE(?, whatsapp_username),
+                 whatsapp_bsuid = COALESCE(?, whatsapp_bsuid),
+                 ctwa_clid = COALESCE(?, ctwa_clid),
+                 ctwa_ad_id = COALESCE(?, ctwa_ad_id),
+                 ctwa_headline = COALESCE(?, ctwa_headline),
+                 ctwa_source_url = COALESCE(?, ctwa_source_url),
+                 ctwa_captured_at = CASE WHEN ? = 1 THEN datetime('now') ELSE ctwa_captured_at END,
+                 source = CASE WHEN ? = 1 AND source IN ('WHATSAPP', 'MANUAL') THEN 'META' ELSE source END,
+                 utm_campaign = CASE WHEN ? = 1 THEN COALESCE(?, utm_campaign) ELSE utm_campaign END,
+                 external_lead_id = CASE WHEN ? = 1 THEN COALESCE(?, external_lead_id) ELSE external_lead_id END,
+                 updated_at = datetime('now')
+             WHERE id = ? AND tenant_id = ?`
+          )
+            .bind(
+              normalizedPhone,
+              normalizedPhone,
+              waUsername,
+              waBsuid,
+              ctwaClid,
+              ctwaAdId,
+              ctwaHeadline,
+              ctwaSourceUrl,
+              hasReferral ? 1 : 0,
+              hasReferral ? 1 : 0,
+              hasReferral ? 1 : 0,
+              ctwaHeadline,
+              hasReferral ? 1 : 0,
+              ctwaAdId,
+              contactId,
+              tenant.id
             )
-              .bind(
-                ctwaClid,
-                ctwaAdId,
-                ctwaHeadline,
-                ctwaSourceUrl,
-                ctwaHeadline,
-                ctwaAdId,
-                contactId,
-                tenant.id
-              )
-              .run();
-          }
+            .run();
         } else {
           ownerId = await pickNextRoundRobinOwner(c.env.DB, tenant.id);
           contactId = createId('con');
           const [firstName, ...rest] = profileName.split(/\s+/);
           await c.env.DB.prepare(
             `INSERT INTO contacts (
-               id, tenant_id, first_name, last_name, phone, lifecycle_stage, source,
-               utm_campaign, external_lead_id, ctwa_clid, ctwa_ad_id, ctwa_headline,
-               ctwa_source_url, ctwa_captured_at, owner_id
-             ) VALUES (?, ?, ?, ?, ?, 'lead', ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, ?)`
+               id, tenant_id, first_name, last_name, phone, whatsapp_username, whatsapp_bsuid,
+               lifecycle_stage, source, utm_campaign, external_lead_id, ctwa_clid, ctwa_ad_id,
+               ctwa_headline, ctwa_source_url, ctwa_captured_at, owner_id
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'lead', ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, ?)`
           )
             .bind(
               contactId,
               tenant.id,
               firstName || 'WhatsApp',
               rest.join(' '),
-              formattedPhone,
+              normalizedPhone,
+              waUsername,
+              waBsuid,
               hasReferral ? 'META' : 'WHATSAPP',
               ctwaHeadline,
               ctwaAdId,
@@ -800,7 +923,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           dealId: null,
           assignedOwnerId: ownerId,
           channel: 'WHATSAPP',
-          externalThreadId: formattedPhone,
+          externalThreadId,
           subject: null,
           body: parsedMsg.body,
           externalMessageId: msg.id ?? null,

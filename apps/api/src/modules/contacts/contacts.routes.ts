@@ -7,6 +7,12 @@ import {
 } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
+import {
+  defaultCallingCodeForCurrency,
+  isMetaBsuid,
+  normalizeE164Phone,
+  normalizeWhatsAppUsername,
+} from '../../lib/whatsapp-meta';
 import { triggerTenantWorkflows } from '../../lib/workflows-engine';
 import {
   requireAuth,
@@ -43,6 +49,8 @@ const createContactSchema = z.object({
   last_name: z.string().default(''),
   email: z.string().email('Correo electrónico inválido.').nullable().optional(),
   phone: z.string().nullable().optional(),
+  whatsapp_username: z.string().max(64).nullable().optional(),
+  whatsapp_bsuid: z.string().max(130).nullable().optional(),
   document_id: z.string().nullable().optional(),
   instagram_handle: z.string().nullable().optional(),
   city: z.string().nullable().optional(),
@@ -129,9 +137,9 @@ contactsRoutes.get('/', async (c) => {
   if (q) {
     const like = `%${q.toLowerCase()}%`;
     whereParts.push(
-      `(lower(ct.first_name || ' ' || ct.last_name) LIKE ? OR lower(COALESCE(ct.email, '')) LIKE ? OR lower(COALESCE(ct.phone, '')) LIKE ? OR lower(COALESCE(ct.document_id, '')) LIKE ? OR lower(COALESCE(ct.instagram_handle, '')) LIKE ? OR lower(COALESCE(ct.interest, '')) LIKE ? OR lower(COALESCE(ct.job_title, '')) LIKE ? OR lower(COALESCE(cp.name, '')) LIKE ?)`
+      `(lower(ct.first_name || ' ' || ct.last_name) LIKE ? OR lower(COALESCE(ct.email, '')) LIKE ? OR lower(COALESCE(ct.phone, '')) LIKE ? OR lower(COALESCE(ct.whatsapp_username, '')) LIKE ? OR lower(COALESCE(ct.whatsapp_bsuid, '')) LIKE ? OR lower(COALESCE(ct.document_id, '')) LIKE ? OR lower(COALESCE(ct.instagram_handle, '')) LIKE ? OR lower(COALESCE(ct.interest, '')) LIKE ? OR lower(COALESCE(ct.job_title, '')) LIKE ? OR lower(COALESCE(cp.name, '')) LIKE ?)`
     );
-    params.push(like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like);
   }
 
   const whereSql = whereParts.join(' AND ');
@@ -235,6 +243,22 @@ contactsRoutes.post('/', async (c) => {
     }
   }
 
+  const tenantRow = await c.env.DB.prepare(
+    'SELECT name, currency FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{ name: string; currency: string }>();
+  const defaultCC = defaultCallingCodeForCurrency(tenantRow?.currency);
+  const rawPhoneInput = d.phone?.trim() || null;
+  const normalizedPhone =
+    rawPhoneInput && !isMetaBsuid(rawPhoneInput)
+      ? normalizeE164Phone(rawPhoneInput, defaultCC) || rawPhoneInput
+      : null;
+  const normalizedBsuid =
+    d.whatsapp_bsuid?.trim() ||
+    (rawPhoneInput && isMetaBsuid(rawPhoneInput) ? rawPhoneInput : null);
+  const normalizedWaUsername = normalizeWhatsAppUsername(d.whatsapp_username);
+
   const id = createId('con');
   const ownerId =
     d.owner_id !== undefined
@@ -246,10 +270,11 @@ contactsRoutes.post('/', async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO contacts (
        id, tenant_id, company_id, first_name, last_name, email, phone,
+       whatsapp_username, whatsapp_bsuid,
        document_id, instagram_handle, city, country, interest,
        job_title, buying_role, linkedin_url, lifecycle_stage, source, utm_campaign,
        external_lead_id, owner_id, custom_fields_json
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -258,7 +283,9 @@ contactsRoutes.post('/', async (c) => {
       d.first_name.trim(),
       d.last_name.trim(),
       emailNorm,
-      d.phone?.trim() || null,
+      normalizedPhone,
+      normalizedWaUsername,
+      normalizedBsuid,
       d.document_id?.trim() || null,
       d.instagram_handle?.trim() || null,
       d.city?.trim() || null,
@@ -284,9 +311,6 @@ contactsRoutes.post('/', async (c) => {
   });
 
   // Disparar flujos de trabajo activos para `lead_created`
-  const tenantRow = await c.env.DB.prepare('SELECT name FROM tenants WHERE id = ?')
-    .bind(tenantId)
-    .first<{ name: string }>();
   const fullContactName = `${d.first_name.trim()} ${d.last_name.trim()}`.trim();
   const wfLeadWork = triggerTenantWorkflows({
     env: c.env,
@@ -296,7 +320,7 @@ contactsRoutes.post('/', async (c) => {
     entityId: id,
     contactId: id,
     contactName: fullContactName,
-    contactPhone: d.phone?.trim() || null,
+    contactPhone: normalizedPhone || normalizedBsuid,
     assignedUserId: ownerId,
     variables: {
       cliente: fullContactName || 'Cliente',
@@ -576,9 +600,38 @@ contactsRoutes.patch('/:id', async (c) => {
     }
   }
 
+  const tenantCurrencyRow = await c.env.DB.prepare(
+    'SELECT currency FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{ currency: string }>();
+  const defaultCC = defaultCallingCodeForCurrency(tenantCurrencyRow?.currency);
+
+  let nextPhone: string | null = existing.phone as string | null;
+  let nextBsuid: string | null = (existing.whatsapp_bsuid as string | null) ?? null;
+  if (d.phone !== undefined) {
+    const rawP = d.phone?.trim() || null;
+    if (rawP && isMetaBsuid(rawP)) {
+      nextPhone = null;
+      nextBsuid = rawP;
+    } else if (rawP) {
+      nextPhone = normalizeE164Phone(rawP, defaultCC) || rawP;
+    } else {
+      nextPhone = null;
+    }
+  }
+  if (d.whatsapp_bsuid !== undefined) {
+    nextBsuid = d.whatsapp_bsuid?.trim() || null;
+  }
+  const nextWaUsername =
+    d.whatsapp_username !== undefined
+      ? normalizeWhatsAppUsername(d.whatsapp_username)
+      : ((existing.whatsapp_username as string | null) ?? null);
+
   await c.env.DB.prepare(
     `UPDATE contacts
      SET company_id = ?, first_name = ?, last_name = ?, email = ?, phone = ?,
+         whatsapp_username = ?, whatsapp_bsuid = ?,
          document_id = ?, instagram_handle = ?, city = ?, country = ?, interest = ?,
          job_title = ?, buying_role = ?, linkedin_url = ?, lifecycle_stage = ?,
          source = ?, utm_campaign = ?, external_lead_id = ?, owner_id = ?,
@@ -590,7 +643,9 @@ contactsRoutes.patch('/:id', async (c) => {
       d.first_name?.trim() ?? existing.first_name,
       d.last_name !== undefined ? d.last_name.trim() : existing.last_name,
       nextEmail,
-      d.phone !== undefined ? d.phone?.trim() || null : existing.phone,
+      nextPhone,
+      nextWaUsername,
+      nextBsuid,
       d.document_id !== undefined
         ? d.document_id?.trim() || null
         : existing.document_id,

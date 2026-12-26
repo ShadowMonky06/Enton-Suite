@@ -519,10 +519,16 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
 
     const savedContact = await db
       .prepare(
-        `SELECT id, first_name, phone FROM contacts WHERE tenant_id = 'ten_lumia_b2c' AND phone = 'PE.9876543210ABCDEF'`
+        `SELECT id, first_name, phone, whatsapp_bsuid FROM contacts WHERE tenant_id = 'ten_lumia_b2c' AND whatsapp_bsuid = 'PE.9876543210ABCDEF'`
       )
-      .first<{ id: string; first_name: string; phone: string }>();
-    expect(savedContact?.phone).toBe('PE.9876543210ABCDEF');
+      .first<{
+        id: string;
+        first_name: string;
+        phone: string | null;
+        whatsapp_bsuid: string | null;
+      }>();
+    expect(savedContact?.whatsapp_bsuid).toBe('PE.9876543210ABCDEF');
+    expect(savedContact?.phone).toBeNull();
 
     // Al responder a un contacto BSUID, Meta Cloud API requiere el campo `recipient` (NO `to`)
     const convRow = await db

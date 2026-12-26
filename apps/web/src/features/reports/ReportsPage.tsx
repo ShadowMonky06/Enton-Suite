@@ -33,7 +33,10 @@ import { KpiGridSkeleton, PanelSkeleton } from '../../components/ui/Skeleton';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
-import { formatMoneyFromCents } from '../../lib/formatters';
+import {
+  formatMoneyFromCents,
+  getContactWhatsAppDisplay,
+} from '../../lib/formatters';
 import { CommissionsPanel } from '../profitability/CommissionsPanel';
 
 type ReportTab = 'daily' | 'operational' | 'commercial' | 'commissions';
@@ -78,7 +81,7 @@ function formatWaitMinutes(min: number | null | undefined): string {
 }
 
 export const ReportsPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const { toast } = useToast();
   const isMember = user?.role === 'CLIENT_MEMBER';
   const [tab, setTab] = useState<ReportTab>('daily');
@@ -950,7 +953,19 @@ export const ReportsPage: React.FC = () => {
                           </div>
                           <p className="text-[11px] text-slate-400 mt-1">
                             {l.source} · {l.owner_name || 'Sin asignar'} ·{' '}
-                            {l.phone || l.email || 'Sin dato'}
+                            {(() => {
+                              const waDisp = getContactWhatsAppDisplay(
+                                l,
+                                activeTenant?.currency
+                              );
+                              return (
+                                (waDisp.canOpenWhatsApp
+                                  ? waDisp.label
+                                  : null) ||
+                                l.email ||
+                                'Sin dato'
+                              );
+                            })()}
                           </p>
                         </Link>
                       ))}

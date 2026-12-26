@@ -157,6 +157,10 @@ export function createTestD1(withSeed = true): {
     resolve(API_ROOT, 'migrations/0019_ads_fx_and_period_sync.sql'),
     'utf8'
   );
+  const m20 = readFileSync(
+    resolve(API_ROOT, 'migrations/0020_contact_whatsapp_identity.sql'),
+    'utf8'
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
@@ -176,6 +180,7 @@ export function createTestD1(withSeed = true): {
   sqlite.exec(m17);
   sqlite.exec(m18);
   sqlite.exec(m19);
+  sqlite.exec(m20);
 
   if (withSeed) {
     const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');

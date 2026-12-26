@@ -6,7 +6,6 @@ import {
   Clock,
   GitBranch,
   History,
-  MessageCircle,
   PauseCircle,
   Pencil,
   Play,
@@ -21,7 +20,8 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
-import { buildWhatsAppHref, formatDateTime } from '../../lib/formatters';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
+import { formatDateTime } from '../../lib/formatters';
 import {
   AutomationWorkflow,
   WorkflowStepNode,
@@ -535,10 +535,6 @@ export const WorkflowsPanel: React.FC<WorkflowsPanelProps> = ({ canManage }) => 
             />
           ) : (
             executions.map((ex) => {
-              const waHref = buildWhatsAppHref(
-                ex.contact_phone,
-                ex.rendered_message
-              );
               const trace = ex.steps_trace ?? [];
 
               return (
@@ -634,17 +630,26 @@ export const WorkflowsPanel: React.FC<WorkflowsPanelProps> = ({ canManage }) => 
                     )}
                   </div>
 
-                  {waHref && ex.delivery_channel !== 'task' && (
-                    <a
-                      href={waHref}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white shrink-0 self-start"
-                    >
-                      <MessageCircle className="h-3.5 w-3.5" />
-                      Enviar por WhatsApp
-                    </a>
-                  )}
+                  {ex.delivery_channel !== 'task' &&
+                    (ex.contact_id ||
+                      ex.contact_phone ||
+                      ex.contact_whatsapp_username ||
+                      ex.contact_whatsapp_bsuid) && (
+                      <ContactWhatsAppButton
+                        contactId={ex.contact_id}
+                        phone={ex.contact_phone}
+                        whatsappUsername={ex.contact_whatsapp_username}
+                        whatsappBsuid={ex.contact_whatsapp_bsuid}
+                        draftText={ex.rendered_message}
+                        variant="solid"
+                        label={
+                          ex.contact_id
+                            ? 'Abrir chat en CRM'
+                            : 'Enviar por WhatsApp'
+                        }
+                        className="px-3.5 shrink-0 self-start"
+                      />
+                    )}
                 </article>
               );
             })

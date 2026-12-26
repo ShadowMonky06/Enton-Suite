@@ -10,23 +10,23 @@ import {
   Instagram,
   Mail,
   MapPin,
-  MessageCircle,
-  Phone,
+  Pencil,
   Plus,
   Sparkles,
   Trash2,
   UserRound,
 } from 'lucide-react';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import { getTenantEnabledModules } from '../../lib/modules';
 import {
-  buildWhatsAppHref,
   BUYING_ROLE_META,
   formatDateShort,
   formatMoneyFromCents,
+  getContactWhatsAppDisplay,
   LIFECYCLE_META,
   SOURCE_LABELS,
 } from '../../lib/formatters';
@@ -46,6 +46,10 @@ export const ContactDetailPage: React.FC = () => {
   const [dealAmount, setDealAmount] = useState('');
   const [dealCloseDate, setDealCloseDate] = useState('');
 
+  const [editWaOpen, setEditWaOpen] = useState(false);
+  const [editPhone, setEditPhone] = useState('');
+  const [editWaUsername, setEditWaUsername] = useState('');
+
   const { data, isLoading } = useQuery({
     queryKey: ['contact-detail', id],
     queryFn: () => apiClient.getContactDetail(id!),
@@ -58,6 +62,20 @@ export const ContactDetailPage: React.FC = () => {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['contact-detail', id] });
       qc.invalidateQueries({ queryKey: ['contacts'] });
+    },
+  });
+
+  const updateWaMutation = useMutation({
+    mutationFn: () =>
+      apiClient.patchContact(id!, {
+        phone: editPhone.trim() || null,
+        whatsapp_username: editWaUsername.trim() || null,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contact-detail', id] });
+      qc.invalidateQueries({ queryKey: ['contacts'] });
+      qc.invalidateQueries({ queryKey: ['inbox-conversations'] });
+      setEditWaOpen(false);
     },
   });
 
@@ -94,7 +112,7 @@ export const ContactDetailPage: React.FC = () => {
     mutationFn: () =>
       apiClient.openConversation({
         contact_id: id!,
-        channel: data?.contact.phone ? 'WHATSAPP' : 'EMAIL',
+        channel: 'EMAIL',
       }),
     onSuccess: (res) => {
       navigate(`/inbox?conv=${res.id}`);
@@ -112,7 +130,7 @@ export const ContactDetailPage: React.FC = () => {
   const { contact, summary, deals, timeline, tags } = data;
   const roleMeta = BUYING_ROLE_META[contact.buying_role];
   const stageMeta = LIFECYCLE_META[contact.lifecycle_stage];
-  const waHref = buildWhatsAppHref(contact.phone);
+  const waDisp = getContactWhatsAppDisplay(contact, currency);
 
   return (
     <div className="space-y-6">
@@ -125,7 +143,22 @@ export const ContactDetailPage: React.FC = () => {
           Volver a Contactos
         </Link>
         <div className="flex items-center gap-2 flex-wrap">
-          {inboxEnabled && (
+          {(waDisp.canOpenWhatsApp || inboxEnabled) && (
+            <ContactWhatsAppButton
+              contactId={contact.id}
+              phone={contact.phone}
+              whatsappUsername={contact.whatsapp_username}
+              whatsappBsuid={contact.whatsapp_bsuid}
+              variant="solid"
+              label={
+                waDisp.canOpenWhatsApp
+                  ? 'Abrir chat en CRM'
+                  : 'Iniciar WhatsApp en CRM'
+              }
+              className="py-1.5"
+            />
+          )}
+          {inboxEnabled && contact.email && !waDisp.canOpenWhatsApp && (
             <button
               type="button"
               onClick={() => openInboxMutation.mutate()}
@@ -133,19 +166,8 @@ export const ContactDetailPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100"
             >
               <Inbox className="h-3.5 w-3.5 text-indigo-400" />
-              Responder en Bandeja
+              Responder por Correo
             </button>
-          )}
-          {waHref && (
-            <a
-              href={waHref}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              Escribir por WhatsApp
-            </a>
           )}
           <button
             type="button"
@@ -229,12 +251,47 @@ export const ContactDetailPage: React.FC = () => {
             )}
 
             <div className="mt-2 flex items-center gap-4 flex-wrap text-xs text-slate-400">
-              {contact.phone && (
-                <span className="inline-flex items-center gap-1">
-                  <Phone className="h-3.5 w-3.5 text-slate-500" />
-                  {contact.phone}
+              {waDisp.canOpenWhatsApp && (
+                <span className="inline-flex items-center gap-1.5">
+                  <ContactWhatsAppButton
+                    contactId={contact.id}
+                    phone={contact.phone}
+                    whatsappUsername={contact.whatsapp_username}
+                    whatsappBsuid={contact.whatsapp_bsuid}
+                    variant="inline"
+                  />
+                  {waDisp.secondary && (
+                    <span className="text-[11px] text-slate-400">
+                      ({waDisp.secondary})
+                    </span>
+                  )}
+                  {waDisp.kind === 'bsuid' && waDisp.fullBsuid && (
+                    <span
+                      title="Identificador privado de usuario WhatsApp (BSUID de Meta)"
+                      className="text-[10px] font-mono text-slate-500"
+                    >
+                      [{waDisp.fullBsuid}]
+                    </span>
+                  )}
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditPhone(contact.phone || '');
+                  setEditWaUsername(
+                    contact.whatsapp_username
+                      ? `@${contact.whatsapp_username}`
+                      : ''
+                  );
+                  setEditWaOpen(true);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:text-indigo-300"
+                title="Editar número WhatsApp o @usuario"
+              >
+                <Pencil className="h-3 w-3" />
+                {waDisp.kind === 'phone' ? 'Editar WhatsApp' : 'Agregar número / @usuario'}
+              </button>
               {contact.email && (
                 <a
                   href={`mailto:${contact.email}`}
@@ -463,6 +520,70 @@ export const ContactDetailPage: React.FC = () => {
               className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
             >
               Crear oportunidad
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={editWaOpen}
+        onClose={() => setEditWaOpen(false)}
+        title="WhatsApp del contacto"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateWaMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Número de WhatsApp (con código de país)
+            </label>
+            <input
+              value={editPhone}
+              onChange={(e) => setEditPhone(e.target.value)}
+              placeholder="+51 987 654 321"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Incluye el código de país (ej. +51 Perú, +52 México, +57 Colombia).
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Usuario de WhatsApp (si oculta su número)
+            </label>
+            <input
+              value={editWaUsername}
+              onChange={(e) => setEditWaUsername(e.target.value)}
+              placeholder="@alejandro_pe"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+          {contact.whatsapp_bsuid && (
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-400">
+              ID Meta (BSUID):{' '}
+              <span className="font-mono text-slate-200">
+                {contact.whatsapp_bsuid}
+              </span>
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setEditWaOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={updateWaMutation.isPending}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              Guardar WhatsApp
             </button>
           </div>
         </form>

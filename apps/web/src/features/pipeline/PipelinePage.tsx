@@ -23,12 +23,12 @@ import {
   Flame,
   GripVertical,
   Kanban,
-  MessageCircle,
   Plus,
   Search,
   Table2,
   UserRound,
 } from 'lucide-react';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
 import { Modal } from '../../components/ui/Modal';
 import { Sheet } from '../../components/ui/Sheet';
 import { PanelSkeleton } from '../../components/ui/Skeleton';
@@ -36,9 +36,9 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiError } from '../../lib/apiClient';
 import {
-  buildWhatsAppHref,
   formatDateShort,
   formatMoneyFromCents,
+  getContactWhatsAppDisplay,
   SOURCE_LABELS,
 } from '../../lib/formatters';
 import { Deal, LeadSource, PipelineStage, WonSalePayload } from '../../types/api';
@@ -62,7 +62,6 @@ const DealCardView: React.FC<{
   dragging?: boolean;
   onInspect?: (deal: Deal) => void;
 }> = ({ deal, dragging, onInspect }) => {
-  const waHref = buildWhatsAppHref(deal.primary_contact_phone);
   const rot = getDealRottingInfo(deal);
   return (
     <div
@@ -117,19 +116,18 @@ const DealCardView: React.FC<{
             <UserRound className="h-3 w-3 shrink-0 text-sky-400" />
             {deal.primary_contact_name}
           </p>
-          {waHref && (
-            <a
-              href={waHref}
-              target="_blank"
-              rel="noreferrer"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              aria-label={`Abrir WhatsApp con ${deal.primary_contact_name}`}
-              className="shrink-0 h-6 w-6 inline-flex items-center justify-center rounded-md bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
-              title={`WhatsApp: ${deal.primary_contact_phone}`}
-            >
-              <MessageCircle className="h-3 w-3" />
-            </a>
+          {deal.primary_contact_id && (
+            <ContactWhatsAppButton
+              contactId={deal.primary_contact_id}
+              phone={deal.primary_contact_phone}
+              whatsappUsername={deal.primary_contact_whatsapp_username}
+              whatsappBsuid={deal.primary_contact_whatsapp_bsuid}
+              dealId={deal.id}
+              variant="icon"
+              stopPropagation
+              ariaLabel={`Abrir chat CRM con ${deal.primary_contact_name}`}
+              className="h-6 w-6 rounded-md border-0"
+            />
           )}
         </div>
       )}
@@ -781,12 +779,18 @@ export const PipelinePage: React.FC = () => {
                 <option value="">Seleccionar contacto...</option>
                 {(contactsData?.contacts ?? [])
                   .filter((ct) => !companyId || ct.company_id === companyId)
-                  .map((ct) => (
-                    <option key={ct.id} value={ct.id}>
-                      {ct.first_name} {ct.last_name}
-                      {ct.phone ? ` (${ct.phone})` : ''}
-                    </option>
-                  ))}
+                  .map((ct) => {
+                    const waDisp = getContactWhatsAppDisplay(
+                      ct,
+                      activeTenant?.currency
+                    );
+                    return (
+                      <option key={ct.id} value={ct.id}>
+                        {ct.first_name} {ct.last_name}
+                        {waDisp.canOpenWhatsApp ? ` (${waDisp.label})` : ''}
+                      </option>
+                    );
+                  })}
               </select>
             </div>
             {showCompanies && (
@@ -981,16 +985,20 @@ export const PipelinePage: React.FC = () => {
         footer={
           inspectedDeal && (
             <div className="flex items-center gap-2">
-              {buildWhatsAppHref(inspectedDeal.primary_contact_phone) && (
-                <a
-                  href={buildWhatsAppHref(inspectedDeal.primary_contact_phone)!}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
-                >
-                  <MessageCircle className="h-3.5 w-3.5" />
-                  WhatsApp
-                </a>
+              {inspectedDeal.primary_contact_id && (
+                <ContactWhatsAppButton
+                  contactId={inspectedDeal.primary_contact_id}
+                  phone={inspectedDeal.primary_contact_phone}
+                  whatsappUsername={
+                    inspectedDeal.primary_contact_whatsapp_username
+                  }
+                  whatsappBsuid={inspectedDeal.primary_contact_whatsapp_bsuid}
+                  dealId={inspectedDeal.id}
+                  variant="solid"
+                  label="Abrir chat en CRM"
+                  className="flex-1 py-2.5 rounded-lg"
+                  onOpened={() => setInspectedDeal(null)}
+                />
               )}
               <Link
                 to={`/deals/${inspectedDeal.id}`}

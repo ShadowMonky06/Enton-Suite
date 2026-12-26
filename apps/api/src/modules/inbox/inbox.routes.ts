@@ -240,9 +240,9 @@ inboxRoutes.get('/conversations', async (c) => {
   if (q) {
     const like = `%${q.toLowerCase()}%`;
     whereParts.push(
-      `(lower(ct.first_name || ' ' || ct.last_name) LIKE ? OR lower(COALESCE(ct.phone, '')) LIKE ? OR lower(COALESCE(ct.email, '')) LIKE ? OR lower(COALESCE(cp.name, '')) LIKE ? OR lower(cv.last_message_preview) LIKE ? OR lower(COALESCE(cv.subject, '')) LIKE ?)`
+      `(lower(ct.first_name || ' ' || ct.last_name) LIKE ? OR lower(COALESCE(ct.phone, '')) LIKE ? OR lower(COALESCE(ct.whatsapp_username, '')) LIKE ? OR lower(COALESCE(ct.whatsapp_bsuid, '')) LIKE ? OR lower(COALESCE(ct.email, '')) LIKE ? OR lower(COALESCE(cp.name, '')) LIKE ? OR lower(cv.last_message_preview) LIKE ? OR lower(COALESCE(cv.subject, '')) LIKE ?)`
     );
-    params.push(like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like);
   }
 
   const [listRes, unreadRow, versionRow] = await Promise.all([
@@ -250,6 +250,8 @@ inboxRoutes.get('/conversations', async (c) => {
       `SELECT cv.*,
               TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
               ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               ct.email AS contact_email,
               ct.source AS contact_source,
               ct.lifecycle_stage AS contact_lifecycle,
@@ -302,10 +304,11 @@ inboxRoutes.get('/conversations', async (c) => {
   });
 });
 
-// Iniciar o recuperar una conversación abierta para un contacto + canal
+// Iniciar o recuperar la conversación del contacto + canal (reabre la última si estaba resuelta para preservar historial)
 inboxRoutes.post('/conversations', async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const body = await c.req.json().catch(() => null);
   const parsed = openConversationSchema.safeParse(body);
   if (!parsed.success) {
@@ -317,7 +320,7 @@ inboxRoutes.post('/conversations', async (c) => {
 
   const d = parsed.data;
   const contact = await c.env.DB.prepare(
-    `SELECT id, company_id, phone, email, instagram_handle, owner_id
+    `SELECT id, company_id, phone, whatsapp_username, whatsapp_bsuid, email, instagram_handle, owner_id
      FROM contacts
      WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`
   )
@@ -326,6 +329,8 @@ inboxRoutes.post('/conversations', async (c) => {
       id: string;
       company_id: string | null;
       phone: string | null;
+      whatsapp_username: string | null;
+      whatsapp_bsuid: string | null;
       email: string | null;
       instagram_handle: string | null;
       owner_id: string | null;
@@ -334,9 +339,15 @@ inboxRoutes.post('/conversations', async (c) => {
   if (!contact) {
     return c.json({ error: 'Contacto no encontrado.' }, 404);
   }
+  if (repRestricted && contact.owner_id && contact.owner_id !== user.userId) {
+    return c.json(
+      { error: 'Solo puedes abrir conversaciones de tus contactos asignados.' },
+      403
+    );
+  }
 
-  // Reutilizar conversación abierta si ya existe para este contacto y canal
-  const existing = await c.env.DB.prepare(
+  // 1. Reutilizar conversación abierta/pendiente si existe
+  const existingOpen = await c.env.DB.prepare(
     `SELECT id FROM conversations
      WHERE tenant_id = ? AND contact_id = ? AND channel = ? AND status != 'resolved'
      ORDER BY last_message_at DESC LIMIT 1`
@@ -344,14 +355,39 @@ inboxRoutes.post('/conversations', async (c) => {
     .bind(tenantId, contact.id, d.channel)
     .first<{ id: string }>();
 
-  if (existing) {
-    return c.json({ id: existing.id, reused: true }, 200);
+  if (existingOpen) {
+    return c.json({ id: existingOpen.id, reused: true }, 200);
+  }
+
+  // 2. Si existía una conversación resuelta previa del mismo contacto/canal, reabrirla para ver todo su historial
+  const existingResolved = await c.env.DB.prepare(
+    `SELECT id FROM conversations
+     WHERE tenant_id = ? AND contact_id = ? AND channel = ? AND status = 'resolved'
+     ORDER BY last_message_at DESC LIMIT 1`
+  )
+    .bind(tenantId, contact.id, d.channel)
+    .first<{ id: string }>();
+
+  if (existingResolved) {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE conversations
+         SET status = 'open',
+             deal_id = COALESCE(deal_id, ?),
+             updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      ).bind(d.deal_id ?? null, existingResolved.id, tenantId),
+      buildBumpInboxVersionStmt(c.env.DB, tenantId),
+    ]);
+    return c.json({ id: existingResolved.id, reused: true, reopened: true }, 200);
   }
 
   const convId = createId('cnv');
   const externalThreadId =
     d.channel === 'WHATSAPP'
-      ? contact.phone
+      ? contact.phone ||
+        contact.whatsapp_bsuid ||
+        (contact.whatsapp_username ? `@${contact.whatsapp_username}` : null)
       : d.channel === 'EMAIL'
         ? contact.email
         : d.channel === 'INSTAGRAM'
@@ -783,7 +819,10 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
   }
 
   const conv = await c.env.DB.prepare(
-    `SELECT cv.*, ct.phone AS contact_phone, ct.email AS contact_email
+    `SELECT cv.*,
+            ct.phone AS contact_phone,
+            ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
+            ct.email AS contact_email
      FROM conversations cv
      JOIN contacts ct ON ct.id = cv.contact_id AND ct.tenant_id = cv.tenant_id
      WHERE cv.id = ? AND cv.tenant_id = ?`
@@ -800,6 +839,7 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
       assigned_to_user_id: string | null;
       last_inbound_at: string | null;
       contact_phone: string | null;
+      contact_whatsapp_bsuid: string | null;
       contact_email: string | null;
     }>();
 
@@ -892,7 +932,10 @@ inboxRoutes.post('/conversations/:id/messages', async (c) => {
     const result = await dispatchOutboundMessage({
       channelConfig: channelRow,
       secretKeyMaterial: resolveSecretKeyMaterial(c.env),
-      recipientPhone: conv.contact_phone,
+      recipientPhone:
+        conv.contact_phone ||
+        conv.contact_whatsapp_bsuid ||
+        conv.external_thread_id,
       recipientEmail: conv.contact_email,
       externalThreadId: conv.external_thread_id,
       subject: effectiveSubject,

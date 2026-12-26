@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Bot,
   Calculator,
-  MessageCircle,
   RotateCcw,
   Send,
   SlidersHorizontal,
@@ -17,7 +16,8 @@ import {
 } from 'lucide-react';
 import { StatusBadge } from '../ui/StatusBadge';
 import { apiClient } from '../../lib/apiClient';
-import { buildWhatsAppHref, formatMoneyFromCents } from '../../lib/formatters';
+import { ContactWhatsAppButton } from '../common/ContactWhatsAppButton';
+import { formatMoneyFromCents } from '../../lib/formatters';
 import {
   AssistantAskResponse,
   AssistantContextResponse,
@@ -916,64 +916,62 @@ export const EntonAssistantDrawer: React.FC<EntonAssistantDrawerProps> = ({
                         </div>
                       )}
 
-                      {/* Lista de elementos con links y WhatsApp 1 clic */}
+                      {/* Lista de elementos con links y chat CRM 1 clic */}
                       {msg.response && msg.response.items.length > 0 && (
                         <div className="space-y-1.5">
-                          {msg.response.items.map((item, idx) => {
-                            const waHref = buildWhatsAppHref(
-                              item.whatsapp_phone,
-                              item.whatsapp_text
-                            );
-                            return (
-                              <div
-                                key={idx}
-                                className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 flex items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    {item.route ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleNavigateAndClose(item.route!)
-                                        }
-                                        className="font-semibold text-slate-100 hover:text-indigo-300 text-left truncate max-w-full"
-                                      >
-                                        {item.title}
-                                      </button>
-                                    ) : (
-                                      <span className="font-semibold text-slate-100 truncate">
-                                        {item.title}
-                                      </span>
-                                    )}
-                                    {item.badge && (
-                                      <StatusBadge
-                                        label={item.badge}
-                                        variant={item.badge_tone ?? 'slate'}
-                                      />
-                                    )}
-                                  </div>
-                                  {item.subtitle && (
-                                    <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
-                                      {item.subtitle}
-                                    </p>
+                          {msg.response.items.map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {item.route ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleNavigateAndClose(item.route!)
+                                      }
+                                      className="font-semibold text-slate-100 hover:text-indigo-300 text-left truncate max-w-full"
+                                    >
+                                      {item.title}
+                                    </button>
+                                  ) : (
+                                    <span className="font-semibold text-slate-100 truncate">
+                                      {item.title}
+                                    </span>
+                                  )}
+                                  {item.badge && (
+                                    <StatusBadge
+                                      label={item.badge}
+                                      variant={item.badge_tone ?? 'slate'}
+                                    />
                                   )}
                                 </div>
-
-                                {waHref && (
-                                  <a
-                                    href={waHref}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    title="Escribir por WhatsApp"
-                                    className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 shrink-0"
-                                  >
-                                    <MessageCircle className="h-3.5 w-3.5" />
-                                  </a>
+                                {item.subtitle && (
+                                  <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
+                                    {item.subtitle}
+                                  </p>
                                 )}
                               </div>
-                            );
-                          })}
+
+                              {(item.contact_id ||
+                                item.whatsapp_phone ||
+                                item.whatsapp_username ||
+                                item.whatsapp_bsuid) && (
+                                <ContactWhatsAppButton
+                                  contactId={item.contact_id}
+                                  phone={item.whatsapp_phone}
+                                  whatsappUsername={item.whatsapp_username}
+                                  whatsappBsuid={item.whatsapp_bsuid}
+                                  draftText={item.whatsapp_text}
+                                  variant="icon"
+                                  onOpened={onClose}
+                                  className="h-8 w-8"
+                                />
+                              )}
+                            </div>
+                          ))}
                         </div>
                       )}
 

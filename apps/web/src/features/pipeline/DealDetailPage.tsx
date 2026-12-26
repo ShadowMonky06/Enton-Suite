@@ -9,7 +9,6 @@ import {
   ExternalLink,
   FileText,
   Handshake,
-  MessageCircle,
   Package,
   Paperclip,
   Plus,
@@ -24,15 +23,16 @@ import {
   DEFAULT_ENTON_CRM_BRAND,
   tenantToActiveBrand,
 } from '../../components/auth/DynamicBrandBackdrop';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
 import { CustomFieldsSection } from '../../components/ui/CustomFieldsSection';
 import { Modal } from '../../components/ui/Modal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient, ApiError } from '../../lib/apiClient';
 import {
-  buildWhatsAppHref,
   formatDateShort,
   formatMoneyFromCents,
+  getContactWhatsAppDisplay,
   SOURCE_LABELS,
 } from '../../lib/formatters';
 import { getTenantEnabledModules } from '../../lib/modules';
@@ -571,25 +571,37 @@ export const DealDetailPage: React.FC = () => {
                     <p className="text-xs font-semibold text-slate-100 truncate">
                       {deal.primary_contact_name}
                     </p>
-                    <p className="text-[11px] text-slate-400 truncate">
-                      {deal.primary_contact_phone ||
-                        deal.primary_contact_email ||
-                        deal.primary_contact_job_title ||
-                        'Cliente principal'}
+                    <p className="text-[11px] text-slate-400 truncate tabular-nums">
+                      {(() => {
+                        const waDisp = getContactWhatsAppDisplay(
+                          {
+                            phone: deal.primary_contact_phone,
+                            whatsapp_username:
+                              deal.primary_contact_whatsapp_username,
+                            whatsapp_bsuid: deal.primary_contact_whatsapp_bsuid,
+                          },
+                          deal.currency
+                        );
+                        return (
+                          (waDisp.canOpenWhatsApp ? waDisp.label : null) ||
+                          deal.primary_contact_email ||
+                          deal.primary_contact_job_title ||
+                          'Cliente principal'
+                        );
+                      })()}
                     </p>
                   </div>
                 </Link>
-                {buildWhatsAppHref(deal.primary_contact_phone) && (
-                  <a
-                    href={buildWhatsAppHref(deal.primary_contact_phone)!}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-medium"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    Abrir WhatsApp
-                  </a>
-                )}
+                <ContactWhatsAppButton
+                  contactId={deal.primary_contact_id}
+                  phone={deal.primary_contact_phone}
+                  whatsappUsername={deal.primary_contact_whatsapp_username}
+                  whatsappBsuid={deal.primary_contact_whatsapp_bsuid}
+                  dealId={deal.id}
+                  variant="outline"
+                  label="Abrir chat en CRM"
+                  className="w-full py-1.5"
+                />
               </div>
             ) : (
               <p className="text-xs text-slate-500">
@@ -1166,9 +1178,19 @@ export const DealDetailPage: React.FC = () => {
               {deal.company_name && (
                 <p className="text-slate-600">{deal.company_name}</p>
               )}
-              {deal.primary_contact_phone && (
-                <p className="text-slate-600">{deal.primary_contact_phone}</p>
-              )}
+              {(() => {
+                const waDisp = getContactWhatsAppDisplay(
+                  {
+                    phone: deal.primary_contact_phone,
+                    whatsapp_username: deal.primary_contact_whatsapp_username,
+                    whatsapp_bsuid: deal.primary_contact_whatsapp_bsuid,
+                  },
+                  deal.currency
+                );
+                return waDisp.canOpenWhatsApp ? (
+                  <p className="text-slate-600 tabular-nums">{waDisp.label}</p>
+                ) : null;
+              })()}
               {deal.primary_contact_email && (
                 <p className="text-slate-600">{deal.primary_contact_email}</p>
               )}

@@ -110,6 +110,8 @@ export const contacts = sqliteTable('contacts', {
   lastName: text('last_name').notNull().default(''),
   email: text('email'),
   phone: text('phone'),
+  whatsappUsername: text('whatsapp_username'),
+  whatsappBsuid: text('whatsapp_bsuid'),
   jobTitle: text('job_title'),
   buyingRole: text('buying_role').notNull().default('other'),
   linkedinUrl: text('linkedin_url'),

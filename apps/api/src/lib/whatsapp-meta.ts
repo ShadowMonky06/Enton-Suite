@@ -23,11 +23,98 @@ export const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Detecta si un identificador de usuario de WhatsApp es un BSUID (Meta 2026+,
- * ej. "PE.13491208655302741918") en lugar de un número E.164 tradicional.
+ * ej. "PE.13491208655302741918" o "US.ENT.11815799212886844830") en lugar de
+ * un número E.164 tradicional.
  */
 export function isMetaBsuid(raw?: string | null): boolean {
   if (!raw) return false;
-  return /^[A-Za-z]{2}\.[A-Za-z0-9_-]{4,128}$/.test(raw.trim());
+  return /^[A-Za-z]{2}\.[A-Za-z0-9_.-]{4,128}$/.test(raw.trim());
+}
+
+/**
+ * Normaliza un @usuario de WhatsApp (sin arroba inicial ni espacios).
+ */
+export function normalizeWhatsAppUsername(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^@+/, '').replace(/\s+/g, '');
+  if (cleaned.length < 2 || cleaned.length > 64) return null;
+  return cleaned;
+}
+
+/**
+ * Normaliza un número telefónico a formato E.164 con prefijo `+` y código de país.
+ * Devuelve `null` si el valor es vacío, demasiado corto o corresponde a un BSUID de Meta.
+ */
+export function normalizeE164Phone(
+  raw?: string | null,
+  defaultCountryCallingCode?: string | null
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || isMetaBsuid(trimmed)) return null;
+
+  const hasPlus = trimmed.startsWith('+');
+  let digits = trimmed.replace(/[^\d]/g, '');
+  if (digits.startsWith('00') && digits.length >= 9) {
+    digits = digits.slice(2);
+  }
+  if (digits.length < 7 || digits.length > 15) return null;
+
+  if (hasPlus) {
+    return `+${digits}`;
+  }
+
+  // Si es un celular local de 9 dígitos (ej. Perú 9XXXXXXXX) y conocemos el país del tenant
+  if (
+    defaultCountryCallingCode === '51' &&
+    digits.length === 9 &&
+    digits.startsWith('9')
+  ) {
+    return `+51${digits}`;
+  }
+
+  // Si ya trae código de país internacional estándar (10–15 dígitos), anteponer '+'
+  if (digits.length >= 10) {
+    return `+${digits}`;
+  }
+
+  if (defaultCountryCallingCode && digits.length >= 7 && digits.length <= 9) {
+    return `+${defaultCountryCallingCode}${digits}`;
+  }
+
+  // Sin '+' ni código de país conocido: no inventar prefijo '+' sobre un número local corto
+  return digits;
+}
+
+export function defaultCallingCodeForCurrency(currency?: string | null): string | null {
+  switch ((currency || '').toUpperCase()) {
+    case 'PEN':
+      return '51';
+    case 'MXN':
+      return '52';
+    case 'COP':
+      return '57';
+    case 'CLP':
+      return '56';
+    case 'ARS':
+      return '54';
+    case 'BOB':
+      return '591';
+    case 'PYG':
+      return '595';
+    case 'UYU':
+      return '598';
+    case 'BRL':
+      return '55';
+    case 'CRC':
+      return '506';
+    case 'GTQ':
+      return '502';
+    case 'EUR':
+      return '34';
+    default:
+      return null;
+  }
 }
 
 export interface WhatsAppWindowState {
@@ -720,9 +807,18 @@ export interface MetaRawInboundMessage {
   id?: string;
   from?: string;
   from_user_id?: string;
+  from_parent_user_id?: string;
+  from_username?: string;
   type?: string;
   timestamp?: string;
   referral?: MetaInboundReferral;
+  system?: {
+    type?: string;
+    body?: string;
+    user_id?: string;
+    previous_user_id?: string;
+    wa_id?: string;
+  };
   text?: { body?: string };
   button?: { text?: string; payload?: string };
   interactive?: {

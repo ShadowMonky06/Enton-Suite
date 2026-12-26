@@ -16,7 +16,10 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { apiClient } from '../../lib/apiClient';
-import { formatMoneyFromCents } from '../../lib/formatters';
+import {
+  formatMoneyFromCents,
+  getContactWhatsAppDisplay,
+} from '../../lib/formatters';
 import { getTenantEnabledModules } from '../../lib/modules';
 import { NAV_ITEMS } from './WorkspaceLayout';
 
@@ -97,12 +100,17 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     // 1. Resultados FTS5 en vivo (contactos, deals, empresas)
     if (debounced.length >= 2 && data) {
       for (const ct of data.contacts) {
+        const waDisp = getContactWhatsAppDisplay(ct, activeTenant?.currency);
         list.push({
           id: `contact-${ct.id}`,
           section: 'Contactos / Clientes',
           title: `${ct.first_name} ${ct.last_name}`.trim(),
           subtitle:
-            ct.interest || ct.phone || ct.company_name || ct.email || 'Cliente',
+            ct.interest ||
+            (waDisp.canOpenWhatsApp ? waDisp.label : null) ||
+            ct.company_name ||
+            ct.email ||
+            'Cliente',
           icon: <UserRound className="h-4 w-4 text-sky-400 shrink-0" />,
           onSelect: () => goTo(`/contacts/${ct.id}`),
         });

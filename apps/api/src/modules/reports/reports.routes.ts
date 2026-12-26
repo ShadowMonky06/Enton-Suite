@@ -673,6 +673,8 @@ reportsRoutes.get('/operational', async (c) => {
               cv.last_inbound_at, cv.last_message_at, cv.assigned_to_user_id,
               TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
               ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               u.name AS assigned_to_name,
               CAST(ROUND((julianday('now') - julianday(COALESCE(cv.last_inbound_at, cv.last_message_at))) * 1440) AS INTEGER) AS waiting_minutes
        FROM conversations cv
@@ -687,7 +689,7 @@ reportsRoutes.get('/operational', async (c) => {
     c.env.DB.prepare(
       `SELECT ct.id,
               TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
-              ct.phone, ct.email, ct.source, ct.utm_campaign, ct.created_at,
+              ct.phone, ct.whatsapp_username, ct.whatsapp_bsuid, ct.email, ct.source, ct.utm_campaign, ct.created_at,
               u.name AS owner_name,
               CAST(ROUND((julianday('now') - julianday(ct.created_at)) * 24, 1) AS REAL) AS hours_waiting
        FROM contacts ct

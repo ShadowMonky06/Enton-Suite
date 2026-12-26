@@ -236,6 +236,8 @@ export interface Contact {
   last_name: string;
   email: string | null;
   phone: string | null;
+  whatsapp_username?: string | null;
+  whatsapp_bsuid?: string | null;
   document_id?: string | null;
   instagram_handle?: string | null;
   city?: string | null;
@@ -305,6 +307,8 @@ export interface Deal {
   primary_contact_name?: string | null;
   primary_contact_email?: string | null;
   primary_contact_phone?: string | null;
+  primary_contact_whatsapp_username?: string | null;
+  primary_contact_whatsapp_bsuid?: string | null;
   primary_contact_job_title?: string | null;
   owner_id: string | null;
   owner_name?: string | null;
@@ -471,6 +475,8 @@ export interface GlobalSearchResults {
     last_name: string;
     email: string | null;
     phone: string | null;
+    whatsapp_username?: string | null;
+    whatsapp_bsuid?: string | null;
     interest: string | null;
     job_title: string | null;
     company_id: string | null;
@@ -520,6 +526,8 @@ export interface ConversationListItem {
   updated_at?: string;
   contact_name: string;
   contact_phone: string | null;
+  contact_whatsapp_username?: string | null;
+  contact_whatsapp_bsuid?: string | null;
   contact_email: string | null;
   contact_source: LeadSource;
   contact_lifecycle: LifecycleStage;
@@ -1010,6 +1018,8 @@ export interface Appointment {
   contact_id: string | null;
   contact_name?: string | null;
   contact_phone?: string | null;
+  contact_whatsapp_username?: string | null;
+  contact_whatsapp_bsuid?: string | null;
   contact_email?: string | null;
   deal_id: string | null;
   deal_title?: string | null;
@@ -1120,6 +1130,8 @@ export interface OperationalReportResponse {
     last_message_preview: string;
     contact_name: string;
     contact_phone: string | null;
+    contact_whatsapp_username?: string | null;
+    contact_whatsapp_bsuid?: string | null;
     assigned_to_name: string | null;
     waiting_minutes: number;
   }>;
@@ -1127,6 +1139,8 @@ export interface OperationalReportResponse {
     id: string;
     contact_name: string;
     phone: string | null;
+    whatsapp_username?: string | null;
+    whatsapp_bsuid?: string | null;
     email: string | null;
     source: LeadSource;
     utm_campaign: string | null;
@@ -1618,8 +1632,11 @@ export interface FulfillmentItem {
   id: string;
   deal_id: string;
   deal_title: string;
+  contact_id?: string | null;
   contact_name: string | null;
   contact_phone: string | null;
+  contact_whatsapp_username?: string | null;
+  contact_whatsapp_bsuid?: string | null;
   contact_city: string | null;
   owner_name: string | null;
   offer_code: string;
@@ -1785,7 +1802,10 @@ export interface AssistantAskResponse {
     badge?: string;
     badge_tone?: 'emerald' | 'amber' | 'rose' | 'indigo' | 'sky' | 'slate';
     route?: string;
+    contact_id?: string | null;
     whatsapp_phone?: string | null;
+    whatsapp_username?: string | null;
+    whatsapp_bsuid?: string | null;
     whatsapp_text?: string | null;
   }>;
   actions: Array<{ label: string; route: string }>;
@@ -1990,6 +2010,8 @@ export interface WorkflowExecution {
   contact_id: string | null;
   contact_name: string | null;
   contact_phone: string | null;
+  contact_whatsapp_username?: string | null;
+  contact_whatsapp_bsuid?: string | null;
   rendered_message: string;
   delivery_channel: string;
   status: 'sent' | 'ready_manual' | 'task_created' | 'failed' | 'skipped';

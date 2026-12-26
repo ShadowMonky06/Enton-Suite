@@ -93,6 +93,8 @@ appointmentsRoutes.get('/', async (c) => {
       `SELECT a.*,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
               ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               ct.email AS contact_email,
               d.title AS deal_title,
               u.name AS assigned_to_name

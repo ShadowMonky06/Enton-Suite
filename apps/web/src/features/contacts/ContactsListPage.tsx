@@ -20,7 +20,6 @@ import {
   Eye,
   Mail,
   MapPin,
-  MessageCircle,
   Phone,
   Plus,
   Search,
@@ -28,6 +27,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { Sheet } from '../../components/ui/Sheet';
@@ -36,9 +36,9 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import {
-  buildWhatsAppHref,
   BUYING_ROLE_META,
   formatMoneyFromCents,
+  getContactWhatsAppDisplay,
   LIFECYCLE_META,
   SOURCE_LABELS,
 } from '../../lib/formatters';
@@ -69,6 +69,7 @@ export const ContactsListPage: React.FC = () => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
+  const [whatsappUsername, setWhatsappUsername] = useState('');
   const [email, setEmail] = useState('');
   const [interest, setInterest] = useState('');
   const [instagramHandle, setInstagramHandle] = useState('');
@@ -111,7 +112,8 @@ export const ContactsListPage: React.FC = () => {
     const headers = [
       'Nombre',
       'Apellido',
-      'Telefono',
+      'WhatsApp / Telefono',
+      'Usuario WhatsApp',
       'Correo',
       'Etapa',
       'Origen',
@@ -122,11 +124,13 @@ export const ContactsListPage: React.FC = () => {
     ];
     const csvLines = [
       headers.join(','),
-      ...list.map((c) =>
-        [
+      ...list.map((c) => {
+        const waDisp = getContactWhatsAppDisplay(c, activeTenant?.currency);
+        return [
           esc(c.first_name),
           esc(c.last_name),
-          esc(c.phone),
+          esc(waDisp.kind === 'phone' ? waDisp.label : waDisp.label || c.phone),
+          esc(c.whatsapp_username ? `@${c.whatsapp_username}` : ''),
           esc(c.email),
           esc(c.lifecycle_stage),
           esc(c.source),
@@ -134,8 +138,8 @@ export const ContactsListPage: React.FC = () => {
           esc(c.city),
           esc(c.instagram_handle),
           esc(c.company_name),
-        ].join(',')
-      ),
+        ].join(',');
+      }),
     ];
     const blob = new Blob(['\uFEFF' + csvLines.join('\n')], {
       type: 'text/csv;charset=utf-8;',
@@ -172,6 +176,7 @@ export const ContactsListPage: React.FC = () => {
         first_name: firstName,
         last_name: lastName,
         phone: phone || null,
+        whatsapp_username: whatsappUsername || null,
         email: email || null,
         interest: interest || null,
         instagram_handle: instagramHandle || null,
@@ -196,6 +201,7 @@ export const ContactsListPage: React.FC = () => {
       setFirstName('');
       setLastName('');
       setPhone('');
+      setWhatsappUsername('');
       setEmail('');
       setInterest('');
       setInstagramHandle('');
@@ -241,18 +247,17 @@ export const ContactsListPage: React.FC = () => {
         header: 'WhatsApp / Teléfono',
         cell: (info) => {
           const row = info.row.original;
-          const wa = buildWhatsAppHref(row.phone);
-          return wa ? (
+          const waDisp = getContactWhatsAppDisplay(row, activeTenant?.currency);
+          return waDisp.canOpenWhatsApp ? (
             <div className="flex items-center gap-2">
-              <a
-                href={wa}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium hover:bg-emerald-500/25"
-              >
-                <MessageCircle className="h-3 w-3" />
-                {row.phone}
-              </a>
+              <ContactWhatsAppButton
+                contactId={row.id}
+                phone={row.phone}
+                whatsappUsername={row.whatsapp_username}
+                whatsappBsuid={row.whatsapp_bsuid}
+                variant="pill"
+                showSecondaryUsername
+              />
             </div>
           ) : (
             <span className="text-slate-500">{row.email || '—'}</span>
@@ -559,7 +564,7 @@ export const ContactsListPage: React.FC = () => {
             <div className="md:hidden divide-y divide-slate-800/80">
               {(data?.contacts ?? []).map((c) => {
                 const meta = LIFECYCLE_META[c.lifecycle_stage];
-                const waHref = buildWhatsAppHref(c.phone);
+                const waDisp = getContactWhatsAppDisplay(c, activeTenant?.currency);
                 const won = Number(c.won_revenue_cents ?? 0);
                 return (
                   <div key={c.id} className="p-4 space-y-2.5">
@@ -581,6 +586,19 @@ export const ContactsListPage: React.FC = () => {
                         {meta.label}
                       </span>
                     </div>
+
+                    {waDisp.canOpenWhatsApp && (
+                      <div>
+                        <ContactWhatsAppButton
+                          contactId={c.id}
+                          phone={c.phone}
+                          whatsappUsername={c.whatsapp_username}
+                          whatsappBsuid={c.whatsapp_bsuid}
+                          variant="pill"
+                          showSecondaryUsername
+                        />
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                       <span className="truncate">
@@ -606,17 +624,17 @@ export const ContactsListPage: React.FC = () => {
                         <Eye className="h-3.5 w-3.5 text-indigo-400" />
                         Vista rápida
                       </button>
-                      {waHref && (
-                        <a
-                          href={waHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label={`WhatsApp a ${c.first_name}`}
-                          className="h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-300"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" />
-                          WhatsApp
-                        </a>
+                      {waDisp.canOpenWhatsApp && (
+                        <ContactWhatsAppButton
+                          contactId={c.id}
+                          phone={c.phone}
+                          whatsappUsername={c.whatsapp_username}
+                          whatsappBsuid={c.whatsapp_bsuid}
+                          variant="outline"
+                          label="Chat CRM"
+                          ariaLabel={`Abrir conversación CRM de ${c.first_name}`}
+                          className="h-9"
+                        />
                       )}
                       <Link
                         to={`/contacts/${c.id}`}
@@ -651,17 +669,16 @@ export const ContactsListPage: React.FC = () => {
         footer={
           inspectedContact && (
             <div className="flex items-center gap-2">
-              {buildWhatsAppHref(inspectedContact.phone) && (
-                <a
-                  href={buildWhatsAppHref(inspectedContact.phone)!}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
-                >
-                  <MessageCircle className="h-3.5 w-3.5" />
-                  Escribir por WhatsApp
-                </a>
-              )}
+              <ContactWhatsAppButton
+                contactId={inspectedContact.id}
+                phone={inspectedContact.phone}
+                whatsappUsername={inspectedContact.whatsapp_username}
+                whatsappBsuid={inspectedContact.whatsapp_bsuid}
+                variant="solid"
+                label="Abrir chat en CRM"
+                className="flex-1 py-2.5 rounded-lg"
+                onOpened={() => setInspectedContact(null)}
+              />
               <Link
                 to={`/contacts/${inspectedContact.id}`}
                 onClick={() => setInspectedContact(null)}
@@ -712,14 +729,40 @@ export const ContactsListPage: React.FC = () => {
             </div>
 
             <div className="rounded-xl bg-slate-950/60 border border-slate-800 divide-y divide-slate-800/80 text-xs">
-              {inspectedContact.phone && (
-                <div className="p-3 flex items-center gap-2.5">
-                  <Phone className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  <span className="text-slate-200 tabular-nums">
-                    {inspectedContact.phone}
-                  </span>
-                </div>
-              )}
+              {(() => {
+                const waDisp = getContactWhatsAppDisplay(
+                  inspectedContact,
+                  activeTenant?.currency
+                );
+                if (!waDisp.canOpenWhatsApp) return null;
+                return (
+                  <div className="p-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Phone className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <ContactWhatsAppButton
+                          contactId={inspectedContact.id}
+                          phone={inspectedContact.phone}
+                          whatsappUsername={inspectedContact.whatsapp_username}
+                          whatsappBsuid={inspectedContact.whatsapp_bsuid}
+                          variant="inline"
+                          onOpened={() => setInspectedContact(null)}
+                        />
+                        {waDisp.secondary && (
+                          <p className="text-[11px] text-slate-400 truncate">
+                            Usuario WA: {waDisp.secondary}
+                          </p>
+                        )}
+                        {waDisp.kind === 'bsuid' && waDisp.fullBsuid && (
+                          <p className="text-[10px] text-slate-500 font-mono truncate">
+                            ID Meta: {waDisp.fullBsuid}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               {inspectedContact.email && (
                 <div className="p-3 flex items-center gap-2.5">
                   <Mail className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
@@ -806,27 +849,39 @@ export const ContactsListPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                WhatsApp / Teléfono
+                WhatsApp / Teléfono (con código de país)
               </label>
               <input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="+51 999 000 000"
+                placeholder="+51 987 654 321"
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
               />
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                Correo electrónico (opcional)
+                Usuario de WhatsApp (opcional)
               </label>
               <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="cliente@gmail.com"
+                value={whatsappUsername}
+                onChange={(e) => setWhatsappUsername(e.target.value)}
+                placeholder="@usuario_whatsapp"
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Correo electrónico (opcional)
+            </label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="cliente@gmail.com"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+            />
           </div>
 
           <div>

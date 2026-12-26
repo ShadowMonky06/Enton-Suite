@@ -8,17 +8,16 @@ import {
   Handshake,
   Mail,
   MapPin,
-  MessageCircle,
   Phone,
   Plus,
   Trash2,
   UserPlus,
 } from 'lucide-react';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
 import { Modal } from '../../components/ui/Modal';
 import { apiClient } from '../../lib/apiClient';
 import {
   ACCOUNT_STATUS_META,
-  buildWhatsAppHref,
   BUYING_ROLE_META,
   formatDateShort,
   formatMoneyFromCents,
@@ -312,7 +311,6 @@ export const CompanyDetailPage: React.FC = () => {
           ) : (
             contacts.map((ct) => {
               const roleMeta = BUYING_ROLE_META[ct.buying_role];
-              const waHref = buildWhatsAppHref(ct.phone);
               return (
                 <div
                   key={ct.id}
@@ -345,17 +343,13 @@ export const CompanyDetailPage: React.FC = () => {
                           {ct.email}
                         </a>
                       )}
-                      {waHref && (
-                        <a
-                          href={waHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-emerald-400 hover:underline"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" />
-                          WhatsApp
-                        </a>
-                      )}
+                      <ContactWhatsAppButton
+                        contactId={ct.id}
+                        phone={ct.phone}
+                        whatsappUsername={ct.whatsapp_username}
+                        whatsappBsuid={ct.whatsapp_bsuid}
+                        variant="inline"
+                      />
                     </div>
                   </div>
                 </div>

@@ -122,6 +122,8 @@ dealsRoutes.get('/', async (c) => {
             TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS primary_contact_name,
             ct.email AS primary_contact_email,
             ct.phone AS primary_contact_phone,
+            ct.whatsapp_username AS primary_contact_whatsapp_username,
+            ct.whatsapp_bsuid AS primary_contact_whatsapp_bsuid,
             u.name AS owner_name,
             COALESCE((SELECT SUM(dp.amount_cents) FROM deal_payments dp WHERE dp.deal_id = d.id AND dp.tenant_id = d.tenant_id), 0) AS paid_cents,
             (SELECT COUNT(*) FROM deal_offer_sales dos WHERE dos.deal_id = d.id AND dos.tenant_id = d.tenant_id AND dos.fulfillment_status != 'cancelled') AS offer_sales_count
@@ -361,6 +363,8 @@ dealsRoutes.get('/:id', async (c) => {
             TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS primary_contact_name,
             ct.email AS primary_contact_email,
             ct.phone AS primary_contact_phone,
+            ct.whatsapp_username AS primary_contact_whatsapp_username,
+            ct.whatsapp_bsuid AS primary_contact_whatsapp_bsuid,
             ct.job_title AS primary_contact_job_title,
             u.name AS owner_name
      FROM deals d

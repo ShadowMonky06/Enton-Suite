@@ -826,7 +826,7 @@ export async function runRepurchaseWorkflow(params: {
             dos.gross_revenue_cents, dos.tracking_token,
             d.primary_contact_id AS contact_id, d.owner_id,
             TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
-            ct.phone AS contact_phone, ct.city AS contact_city
+            COALESCE(ct.phone, ct.whatsapp_bsuid) AS contact_phone, ct.city AS contact_city
      FROM deal_offer_sales dos
      JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
      JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id

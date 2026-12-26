@@ -48,14 +48,14 @@ searchRoutes.get('/', async (c) => {
     user.role === 'AGENCY_ADMIN' || enabledModules.includes('companies');
 
   const contactsSql = repRestricted
-    ? `SELECT ct.id, ct.first_name, ct.last_name, ct.email, ct.phone, ct.interest, ct.job_title, ct.company_id, cp.name AS company_name
+    ? `SELECT ct.id, ct.first_name, ct.last_name, ct.email, ct.phone, ct.whatsapp_username, ct.whatsapp_bsuid, ct.interest, ct.job_title, ct.company_id, cp.name AS company_name
        FROM contacts_fts f
        JOIN contacts ct ON ct.id = f.entity_id AND ct.tenant_id = f.tenant_id
        LEFT JOIN companies cp ON cp.id = ct.company_id AND cp.tenant_id = ct.tenant_id
        WHERE f.tenant_id = ? AND contacts_fts MATCH ? AND ct.deleted_at IS NULL AND ct.owner_id = ?
        ORDER BY rank
        LIMIT 8`
-    : `SELECT ct.id, ct.first_name, ct.last_name, ct.email, ct.phone, ct.interest, ct.job_title, ct.company_id, cp.name AS company_name
+    : `SELECT ct.id, ct.first_name, ct.last_name, ct.email, ct.phone, ct.whatsapp_username, ct.whatsapp_bsuid, ct.interest, ct.job_title, ct.company_id, cp.name AS company_name
        FROM contacts_fts f
        JOIN contacts ct ON ct.id = f.entity_id AND ct.tenant_id = f.tenant_id
        LEFT JOIN companies cp ON cp.id = ct.company_id AND cp.tenant_id = ct.tenant_id

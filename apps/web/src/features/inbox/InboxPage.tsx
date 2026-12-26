@@ -37,6 +37,7 @@ import { apiClient, ApiError } from '../../lib/apiClient';
 import {
   formatDateTime,
   formatMoneyFromCents,
+  getContactWhatsAppDisplay,
   getInitials,
   LIFECYCLE_META,
   SOURCE_LABELS,
@@ -228,6 +229,26 @@ export const InboxPage: React.FC = () => {
   const inboxVersionRef = useRef<number | null>(null);
   const activeConvUpdatedRef = useRef<string | null>(null);
   const lastMsgCreatedAtRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const convParam =
+      searchParams.get('conv') || searchParams.get('conversation');
+    const draftParam = searchParams.get('draft');
+    if (convParam && convParam !== selectedConvId) {
+      setSelectedConvId(convParam);
+      setMobilePane('chat');
+      setShowLgCrm(false);
+    } else if (convParam) {
+      setMobilePane('chat');
+    }
+    if (draftParam) {
+      setComposerMode('outbound');
+      setDraftBody(draftParam);
+      const next = new URLSearchParams(searchParams);
+      next.delete('draft');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, selectedConvId, setSearchParams]);
 
   useEffect(() => {
     setListLimit(50);
@@ -951,6 +972,22 @@ export const InboxPage: React.FC = () => {
                           {cv.company_name}
                         </p>
                       )}
+                      {cv.channel === 'WHATSAPP' &&
+                        (() => {
+                          const waDisp = getContactWhatsAppDisplay(
+                            {
+                              phone: cv.contact_phone,
+                              whatsapp_username: cv.contact_whatsapp_username,
+                              whatsapp_bsuid: cv.contact_whatsapp_bsuid,
+                            },
+                            currency
+                          );
+                          return waDisp.canOpenWhatsApp ? (
+                            <p className="text-[10px] text-emerald-400 truncate tabular-nums">
+                              {waDisp.label}
+                            </p>
+                          ) : null;
+                        })()}
                       <p className="text-[11px] text-slate-400 truncate mt-0.5">
                         {cv.last_message_preview || 'Sin mensajes'}
                       </p>
@@ -1086,21 +1123,53 @@ export const InboxPage: React.FC = () => {
                         </span>
                       </div>
 
-                      {/* Subtítulo compacto móvil (canal + estado/ventana 24h) */}
+                      {/* Subtítulo compacto móvil (identificador WhatsApp / canal + ventana 24h) */}
                       <p className="lg:hidden text-[11px] text-slate-400 truncate leading-tight mt-0.5">
-                        {activeChannelMeta?.label}
-                        {activeConv.status === 'resolved'
-                          ? ' · Resuelta'
-                          : activeConv.channel === 'WHATSAPP' &&
-                              detail.whatsapp_window?.is_open
-                            ? ` · 24h (${formatWindowRemaining(detail.whatsapp_window.remaining_minutes)})`
-                            : activeConv.channel === 'WHATSAPP' &&
-                                detail.whatsapp_window?.requires_template
-                              ? ' · Requiere plantilla Meta'
-                              : detail.channel_status.status === 'connected'
-                                ? ' · En vivo'
-                                : ' · Sandbox'}
+                        {(() => {
+                          const waDisp =
+                            activeConv.channel === 'WHATSAPP'
+                              ? getContactWhatsAppDisplay(
+                                  detail.crm_context.contact,
+                                  currency
+                                )
+                              : null;
+                          const head =
+                            waDisp && waDisp.canOpenWhatsApp
+                              ? waDisp.label
+                              : activeChannelMeta?.label;
+                          const tail =
+                            activeConv.status === 'resolved'
+                              ? ' · Resuelta'
+                              : activeConv.channel === 'WHATSAPP' &&
+                                  detail.whatsapp_window?.is_open
+                                ? ` · 24h (${formatWindowRemaining(detail.whatsapp_window.remaining_minutes)})`
+                                : activeConv.channel === 'WHATSAPP' &&
+                                    detail.whatsapp_window?.requires_template
+                                  ? ' · Requiere plantilla Meta'
+                                  : detail.channel_status.status === 'connected'
+                                    ? ' · En vivo'
+                                    : ' · Sandbox';
+                          return `${head ?? ''}${tail}`;
+                        })()}
                       </p>
+
+                      {activeConv.channel === 'WHATSAPP' &&
+                        (() => {
+                          const waDisp = getContactWhatsAppDisplay(
+                            detail.crm_context.contact,
+                            currency
+                          );
+                          if (!waDisp.canOpenWhatsApp) return null;
+                          return (
+                            <p
+                              title={waDisp.title}
+                              className="hidden lg:block text-[11px] text-emerald-400 truncate mt-0.5 tabular-nums"
+                            >
+                              {waDisp.label}
+                              {waDisp.secondary ? ` · ${waDisp.secondary}` : ''}
+                            </p>
+                          );
+                        })()}
 
                       {activeConv.subject && (
                         <p className="hidden lg:block text-[11px] text-slate-400 truncate mt-0.5">
@@ -1985,11 +2054,34 @@ export const InboxPage: React.FC = () => {
                 )}
 
                 <div className="space-y-1 text-xs text-slate-300">
-                  {detail.crm_context.contact.phone && (
-                    <p className="truncate">
-                      Tel: {detail.crm_context.contact.phone}
-                    </p>
-                  )}
+                  {(() => {
+                    const waDisp = getContactWhatsAppDisplay(
+                      detail.crm_context.contact,
+                      currency
+                    );
+                    if (!waDisp.canOpenWhatsApp) return null;
+                    return (
+                      <div className="space-y-0.5">
+                        <p className="truncate tabular-nums text-emerald-300 font-medium">
+                          {waDisp.kind === 'phone'
+                            ? `WhatsApp: ${waDisp.label}`
+                            : waDisp.kind === 'username'
+                              ? `Usuario WA: ${waDisp.label}`
+                              : `Usuario WA: ${waDisp.label}`}
+                        </p>
+                        {waDisp.secondary && (
+                          <p className="truncate text-[11px] text-slate-400">
+                            Usuario WA: {waDisp.secondary}
+                          </p>
+                        )}
+                        {waDisp.kind === 'bsuid' && waDisp.fullBsuid && (
+                          <p className="truncate text-[10px] font-mono text-slate-500">
+                            BSUID: {waDisp.fullBsuid}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {detail.crm_context.contact.email && (
                     <p className="truncate">
                       Email: {detail.crm_context.contact.email}
@@ -2198,12 +2290,19 @@ export const InboxPage: React.FC = () => {
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
             >
               <option value="">Seleccionar contacto...</option>
-              {(contactsData?.contacts ?? []).map((ct) => (
-                <option key={ct.id} value={ct.id}>
-                  {ct.first_name} {ct.last_name}{' '}
-                  {ct.phone ? `(${ct.phone})` : ct.email ? `(${ct.email})` : ''}
-                </option>
-              ))}
+              {(contactsData?.contacts ?? []).map((ct) => {
+                const waDisp = getContactWhatsAppDisplay(ct, currency);
+                const suffix = waDisp.canOpenWhatsApp
+                  ? `(${waDisp.label})`
+                  : ct.email
+                    ? `(${ct.email})`
+                    : '';
+                return (
+                  <option key={ct.id} value={ct.id}>
+                    {ct.first_name} {ct.last_name} {suffix}
+                  </option>
+                );
+              })}
             </select>
           </div>
           <div>

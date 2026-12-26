@@ -8,7 +8,6 @@ import {
   Download,
   GitBranch,
   Link2,
-  MessageCircle,
   PackageCheck,
   RotateCcw,
   Search,
@@ -16,6 +15,7 @@ import {
   Truck,
   Undo2,
 } from 'lucide-react';
+import { ContactWhatsAppButton } from '../../components/common/ContactWhatsAppButton';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { KpiCard } from '../../components/ui/KpiCard';
 import { Modal } from '../../components/ui/Modal';
@@ -25,9 +25,9 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import {
-  buildWhatsAppHref,
   formatDateTime,
   formatMoneyFromCents,
+  getContactWhatsAppDisplay,
 } from '../../lib/formatters';
 import {
   FulfillmentItem,
@@ -66,22 +66,32 @@ function exportDispatchCsv(items: FulfillmentItem[], currency: string) {
     'Asesor',
     'Fecha cierre',
   ];
-  const rows = items.map((i) => [
-    i.deal_title,
-    STATUS_BADGE[i.fulfillment_status].label,
-    i.contact_name || '',
-    i.contact_phone || '',
-    i.contact_city || '',
-    `${i.quantity_packs}x ${i.offer_name}`,
-    i.variants
-      .map((v) => `${v.quantity}x ${v.product_name} ${v.variant_label} (${v.sku})`)
-      .join(' | '),
-    (i.gross_revenue_cents / 100).toFixed(2),
-    ((i.paid_cents ?? 0) / 100).toFixed(2),
-    ((i.balance_due_cents ?? i.gross_revenue_cents) / 100).toFixed(2),
-    i.owner_name || '',
-    i.sold_at,
-  ]);
+  const rows = items.map((i) => {
+    const waDisp = getContactWhatsAppDisplay(
+      {
+        phone: i.contact_phone,
+        whatsapp_username: i.contact_whatsapp_username,
+        whatsapp_bsuid: i.contact_whatsapp_bsuid,
+      },
+      currency
+    );
+    return [
+      i.deal_title,
+      STATUS_BADGE[i.fulfillment_status].label,
+      i.contact_name || '',
+      waDisp.canOpenWhatsApp ? waDisp.label : i.contact_phone || '',
+      i.contact_city || '',
+      `${i.quantity_packs}x ${i.offer_name}`,
+      i.variants
+        .map((v) => `${v.quantity}x ${v.product_name} ${v.variant_label} (${v.sku})`)
+        .join(' | '),
+      (i.gross_revenue_cents / 100).toFixed(2),
+      ((i.paid_cents ?? 0) / 100).toFixed(2),
+      ((i.balance_due_cents ?? i.gross_revenue_cents) / 100).toFixed(2),
+      i.owner_name || '',
+      i.sold_at,
+    ];
+  });
   const csv = [
     headers.map(esc).join(','),
     ...rows.map((r) => r.map(esc).join(',')),
@@ -531,7 +541,6 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
         <div className="space-y-3">
           {items.map((item) => {
             const st = STATUS_BADGE[item.fulfillment_status];
-            const waHref = buildWhatsAppHref(item.contact_phone);
             return (
               <article
                 key={item.id}
@@ -584,17 +593,14 @@ export const FulfillmentQueueView: React.FC<FulfillmentQueueViewProps> = ({
                       </strong>
                       {item.contact_city ? ` · ${item.contact_city}` : ''}
                     </span>
-                    {waHref && (
-                      <a
-                        href={waHref}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-400 hover:underline"
-                      >
-                        <MessageCircle className="h-3 w-3" />
-                        {item.contact_phone}
-                      </a>
-                    )}
+                    <ContactWhatsAppButton
+                      contactId={item.contact_id}
+                      phone={item.contact_phone}
+                      whatsappUsername={item.contact_whatsapp_username}
+                      whatsappBsuid={item.contact_whatsapp_bsuid}
+                      dealId={item.deal_id}
+                      variant="inline"
+                    />
                     <span className="text-[11px] text-slate-500">
                       Cerrado: {formatDateTime(item.sold_at)}
                     </span>

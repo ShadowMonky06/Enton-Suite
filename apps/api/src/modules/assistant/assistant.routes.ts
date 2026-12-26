@@ -44,7 +44,10 @@ interface AssistantItem {
   badge?: string;
   badge_tone?: 'emerald' | 'amber' | 'rose' | 'indigo' | 'sky' | 'slate';
   route?: string;
+  contact_id?: string | null;
   whatsapp_phone?: string | null;
+  whatsapp_username?: string | null;
+  whatsapp_bsuid?: string | null;
   whatsapp_text?: string | null;
 }
 
@@ -992,8 +995,12 @@ assistantRoutes.post('/ask', async (c) => {
     const { results } = await c.env.DB.prepare(
       `SELECT dos.id, dos.deal_id, dos.offer_name_snapshot, dos.gross_revenue_cents,
               dos.fulfillment_status, dos.sold_at,
+              d.primary_contact_id AS contact_id,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
-              ct.phone AS contact_phone, ct.city AS contact_city
+              ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
+              ct.city AS contact_city
        FROM deal_offer_sales dos
        JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
        LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
@@ -1012,8 +1019,11 @@ assistantRoutes.post('/ask', async (c) => {
         gross_revenue_cents: number;
         fulfillment_status: 'pending' | 'shipped';
         sold_at: string;
+        contact_id: string | null;
         contact_name: string;
         contact_phone: string | null;
+        contact_whatsapp_username: string | null;
+        contact_whatsapp_bsuid: string | null;
         contact_city: string | null;
       }>();
 
@@ -1041,7 +1051,10 @@ assistantRoutes.post('/ask', async (c) => {
         badge: r.fulfillment_status === 'pending' ? 'Por despachar' : 'En camino',
         badge_tone: r.fulfillment_status === 'pending' ? 'amber' : 'sky',
         route: '/profitability/fulfillment',
+        contact_id: r.contact_id,
         whatsapp_phone: r.contact_phone,
+        whatsapp_username: r.contact_whatsapp_username,
+        whatsapp_bsuid: r.contact_whatsapp_bsuid,
         whatsapp_text: `Hola ${r.contact_name.trim() || ''}, te escribimos para coordinar la entrega de tu pedido (${r.offer_name_snapshot}). ¿Confirmamos tu horario de recepción?`,
       })),
       actions: [{ label: 'Abrir Cola de Entregas', route: '/profitability/fulfillment' }],
@@ -1054,8 +1067,11 @@ assistantRoutes.post('/ask', async (c) => {
   if (intent === 'cod_unpaid') {
     const { results } = await c.env.DB.prepare(
       `SELECT dos.id, dos.deal_id, dos.offer_name_snapshot, dos.gross_revenue_cents,
+              d.primary_contact_id AS contact_id,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
               ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               COALESCE(
                 (SELECT SUM(dp.amount_cents) FROM deal_payments dp
                  WHERE dp.deal_id = dos.deal_id AND dp.tenant_id = dos.tenant_id), 0
@@ -1076,8 +1092,11 @@ assistantRoutes.post('/ask', async (c) => {
         deal_id: string;
         offer_name_snapshot: string;
         gross_revenue_cents: number;
+        contact_id: string | null;
         contact_name: string;
         contact_phone: string | null;
+        contact_whatsapp_username: string | null;
+        contact_whatsapp_bsuid: string | null;
         paid_cents: number;
       }>();
 
@@ -1117,7 +1136,10 @@ assistantRoutes.post('/ask', async (c) => {
         badge: `Por rendir ${fmtMoney(u.balance, currency)}`,
         badge_tone: 'amber',
         route: '/profitability/fulfillment',
+        contact_id: u.contact_id,
         whatsapp_phone: u.contact_phone,
+        whatsapp_username: u.contact_whatsapp_username,
+        whatsapp_bsuid: u.contact_whatsapp_bsuid,
       })),
       actions: [
         { label: 'Conciliar en Entregas', route: '/profitability/fulfillment' },
@@ -1136,6 +1158,8 @@ assistantRoutes.post('/ask', async (c) => {
       `SELECT d.primary_contact_id AS contact_id,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
               ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               COUNT(DISTINCT dos.deal_id) AS orders_count,
               COALESCE(SUM(dos.gross_revenue_cents), 0) AS lifetime_cents,
               MAX(COALESCE(dos.delivered_at, dos.sold_at)) AS last_order_at,
@@ -1155,6 +1179,8 @@ assistantRoutes.post('/ask', async (c) => {
         contact_id: string;
         contact_name: string;
         contact_phone: string | null;
+        contact_whatsapp_username: string | null;
+        contact_whatsapp_bsuid: string | null;
         orders_count: number;
         lifetime_cents: number;
         last_order_at: string;
@@ -1205,7 +1231,10 @@ assistantRoutes.post('/ask', async (c) => {
           badge: `Hace ${Math.max(0, Number(r.days_since ?? 0))}d`,
           badge_tone: Number(r.days_since ?? 0) >= minDays ? 'emerald' : 'slate',
           route: `/contacts/${r.contact_id}`,
+          contact_id: r.contact_id,
           whatsapp_phone: r.contact_phone,
+          whatsapp_username: r.contact_whatsapp_username,
+          whatsapp_bsuid: r.contact_whatsapp_bsuid,
           whatsapp_text: `¡Hola ${firstName}! ¿Cómo te fue con tu último pedido en ${tenantRow?.name || 'nuestra tienda'}? Te escribo porque tenemos novedades y beneficios especiales para clientes frecuentes. ¿Te paso el catálogo actualizado?`,
         };
       }),

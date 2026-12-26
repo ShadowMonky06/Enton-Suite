@@ -187,9 +187,13 @@ workflowsRoutes.get('/', requireOwnerOrAgency, async (c) => {
       .bind(tenantId)
       .all<WorkflowRow>(),
     c.env.DB.prepare(
-      `SELECT * FROM workflow_executions
-       WHERE tenant_id = ?
-       ORDER BY created_at DESC
+      `SELECT we.*,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid
+       FROM workflow_executions we
+       LEFT JOIN contacts ct ON ct.id = we.contact_id AND ct.tenant_id = we.tenant_id
+       WHERE we.tenant_id = ?
+       ORDER BY we.created_at DESC
        LIMIT 60`
     )
       .bind(tenantId)
@@ -220,6 +224,12 @@ workflowsRoutes.get('/', requireOwnerOrAgency, async (c) => {
       contact_id: r.contact_id ? String(r.contact_id) : null,
       contact_name: r.contact_name ? String(r.contact_name) : null,
       contact_phone: r.contact_phone ? String(r.contact_phone) : null,
+      contact_whatsapp_username: r.contact_whatsapp_username
+        ? String(r.contact_whatsapp_username)
+        : null,
+      contact_whatsapp_bsuid: r.contact_whatsapp_bsuid
+        ? String(r.contact_whatsapp_bsuid)
+        : null,
       rendered_message: String(r.rendered_message ?? ''),
       delivery_channel: String(r.delivery_channel ?? 'whatsapp'),
       status: String(r.status),

@@ -2595,8 +2595,11 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
       `SELECT dos.*,
               d.title AS deal_title,
               d.currency AS deal_currency,
+              d.primary_contact_id AS contact_id,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
               ct.phone AS contact_phone,
+              ct.whatsapp_username AS contact_whatsapp_username,
+              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
               ct.city AS contact_city,
               COALESCE(dos.ctwa_ad_id_snapshot, ct.ctwa_ad_id) AS effective_ctwa_ad_id,
               u.name AS owner_name,
@@ -2728,8 +2731,15 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
       id: String(r.id),
       deal_id: String(r.deal_id),
       deal_title: String(r.deal_title ?? ''),
+      contact_id: r.contact_id ? String(r.contact_id) : null,
       contact_name: String(r.contact_name ?? '').trim() || null,
       contact_phone: r.contact_phone ? String(r.contact_phone) : null,
+      contact_whatsapp_username: r.contact_whatsapp_username
+        ? String(r.contact_whatsapp_username)
+        : null,
+      contact_whatsapp_bsuid: r.contact_whatsapp_bsuid
+        ? String(r.contact_whatsapp_bsuid)
+        : null,
       contact_city: r.contact_city ? String(r.contact_city) : null,
       owner_name: r.owner_name ? String(r.owner_name) : null,
       offer_code: String(r.offer_code_snapshot),
@@ -2770,7 +2780,7 @@ profitabilityRoutes.get('/fulfillment', async (c) => {
   }
   if (q) {
     items = items.filter((i) => {
-      const hay = `${i.deal_title} ${i.contact_name ?? ''} ${i.contact_phone ?? ''} ${i.offer_name} ${i.variants.map((v) => `${v.sku} ${v.variant_label}`).join(' ')}`.toLowerCase();
+      const hay = `${i.deal_title} ${i.contact_name ?? ''} ${i.contact_phone ?? ''} ${i.contact_whatsapp_username ?? ''} ${i.contact_whatsapp_bsuid ?? ''} ${i.offer_name} ${i.variants.map((v) => `${v.sku} ${v.variant_label}`).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
   }
@@ -2984,7 +2994,9 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
       c.env.DB.prepare(
         `SELECT d.primary_contact_id, d.owner_id,
                 TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
-                ct.phone AS contact_phone, ct.city AS contact_city
+                ct.phone AS contact_phone,
+                ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
+                ct.city AS contact_city
          FROM deals d
          LEFT JOIN contacts ct ON ct.id = d.primary_contact_id AND ct.tenant_id = d.tenant_id
          WHERE d.id = ? AND d.tenant_id = ?`
@@ -2995,6 +3007,7 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
           owner_id: string | null;
           contact_name: string | null;
           contact_phone: string | null;
+          contact_whatsapp_bsuid: string | null;
           contact_city: string | null;
         }>(),
       c.env.DB.prepare(
@@ -3043,7 +3056,10 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
       entityId: saleId,
       contactId: dealContact?.primary_contact_id ?? null,
       contactName: dealContact?.contact_name?.trim() || null,
-      contactPhone: dealContact?.contact_phone ?? null,
+      contactPhone:
+        dealContact?.contact_phone ??
+        dealContact?.contact_whatsapp_bsuid ??
+        null,
       dealId: String(sale.deal_id),
       assignedUserId: dealContact?.owner_id ?? user.userId,
       variables: {
