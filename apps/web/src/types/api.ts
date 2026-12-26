@@ -142,6 +142,8 @@ export interface Tenant extends TenantBrand {
   created_at?: string;
 }
 
+export type UserAccountStatus = 'active' | 'trial' | 'inactive';
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -149,12 +151,17 @@ export interface AuthUser {
   role: UserRole;
   role_label: string;
   tenant_id: string | null;
+  account_status?: UserAccountStatus;
+  trial_ends_at?: string | null;
   allowed_modules: CrmModuleId[];
 }
 
 export interface AgencyUser extends AuthUser {
   active: boolean;
+  account_status: UserAccountStatus;
+  trial_ends_at: string | null;
   tenant_name: string | null;
+  tenant_status?: TenantStatus | null;
   created_at: string;
 }
 

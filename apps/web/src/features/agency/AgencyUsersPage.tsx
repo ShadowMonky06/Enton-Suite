@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
+  Calendar,
   KeyRound,
   Link2,
   Search,
@@ -16,6 +17,46 @@ import { PanelSkeleton } from '../../components/ui/Skeleton';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
+import { AgencyUser, UserAccountStatus } from '../../types/api';
+
+const USER_STATUS_META: Record<
+  UserAccountStatus,
+  {
+    label: string;
+    variant: 'emerald' | 'amber' | 'rose';
+    activePillClass: string;
+  }
+> = {
+  active: {
+    label: 'Activo',
+    variant: 'emerald',
+    activePillClass:
+      'bg-emerald-500/20 text-emerald-300 border-emerald-500/45 shadow-sm',
+  },
+  trial: {
+    label: 'En prueba',
+    variant: 'amber',
+    activePillClass:
+      'bg-amber-500/20 text-amber-300 border-amber-500/45 shadow-sm',
+  },
+  inactive: {
+    label: 'Inactivo',
+    variant: 'rose',
+    activePillClass:
+      'bg-rose-500/20 text-rose-300 border-rose-500/45 shadow-sm',
+  },
+};
+
+function resolveUserStatus(u: AgencyUser): UserAccountStatus {
+  if (
+    u.account_status === 'active' ||
+    u.account_status === 'trial' ||
+    u.account_status === 'inactive'
+  ) {
+    return u.account_status;
+  }
+  return u.active ? 'active' : 'inactive';
+}
 
 /**
  * Gestión de Usuarios de Empresas Clientes — Patrón Master-Detail 2 columnas
@@ -26,9 +67,13 @@ export const AgencyUsersPage: React.FC = () => {
   const { toast } = useToast();
 
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | UserAccountStatus>(
+    'all'
+  );
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [inlinePassword, setInlinePassword] = useState('');
+  const [inlineTrialEnds, setInlineTrialEnds] = useState('');
 
   // Form crear usuario
   const [name, setName] = useState('');
@@ -39,6 +84,9 @@ export const AgencyUsersPage: React.FC = () => {
   );
   const [roleLabel, setRoleLabel] = useState('Asesor Comercial');
   const [tenantId, setTenantId] = useState('');
+  const [createAccountStatus, setCreateAccountStatus] =
+    useState<UserAccountStatus>('active');
+  const [createTrialEnds, setCreateTrialEnds] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
   const { data: usersData, isLoading } = useQuery({
@@ -75,14 +123,18 @@ export const AgencyUsersPage: React.FC = () => {
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter(
-      (u) =>
+    return users.filter((u) => {
+      if (statusFilter !== 'all' && resolveUserStatus(u) !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         (u.tenant_name || '').toLowerCase().includes(q)
-    );
-  }, [users, search]);
+      );
+    });
+  }, [users, search, statusFilter]);
 
   useEffect(() => {
     if (
@@ -96,6 +148,10 @@ export const AgencyUsersPage: React.FC = () => {
   const selectedUser =
     filteredUsers.find((u) => u.id === selectedUserId) ?? null;
 
+  useEffect(() => {
+    setInlineTrialEnds(selectedUser?.trial_ends_at?.slice(0, 10) ?? '');
+  }, [selectedUser?.id, selectedUser?.trial_ends_at]);
+
   const createMutation = useMutation({
     mutationFn: () =>
       apiClient.createAgencyUser({
@@ -105,33 +161,64 @@ export const AgencyUsersPage: React.FC = () => {
         role,
         role_label: roleLabel,
         tenant_id: tenantId || tenants[0]?.id || '',
+        account_status: createAccountStatus,
+        trial_ends_at:
+          createAccountStatus === 'trial'
+            ? createTrialEnds.trim() || null
+            : null,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agency-users'] });
       qc.invalidateQueries({ queryKey: ['agency-tenants'] });
       toast({
         title: 'Usuario cliente creado',
-        description: `${name} (${email}) ya puede iniciar sesión.`,
+        description: `${name} (${email}) creado en estado ${USER_STATUS_META[createAccountStatus].label}.`,
       });
       setCreateOpen(false);
       setName('');
       setEmail('');
       setPassword('');
+      setCreateAccountStatus('active');
+      setCreateTrialEnds('');
       setFormError(null);
     },
     onError: (err: Error) => setFormError(err.message),
   });
 
-  const toggleActiveMutation = useMutation({
-    mutationFn: ({ id, active }: { id: string; active: boolean }) =>
-      apiClient.patchAgencyUser(id, { active }),
+  const updateUserStatusMutation = useMutation({
+    mutationFn: ({
+      id,
+      account_status,
+      trial_ends_at,
+    }: {
+      id: string;
+      account_status: UserAccountStatus;
+      trial_ends_at?: string | null;
+    }) =>
+      apiClient.patchAgencyUser(id, {
+        account_status,
+        ...(trial_ends_at !== undefined ? { trial_ends_at } : {}),
+      }),
     onSuccess: (_res, vars) => {
       qc.invalidateQueries({ queryKey: ['agency-users'] });
+      qc.invalidateQueries({ queryKey: ['agency-tenants'] });
       toast({
-        title: vars.active ? 'Acceso reactivado' : 'Acceso desactivado',
-        variant: vars.active ? 'success' : 'info',
+        title: `Usuario actualizado a ${USER_STATUS_META[vars.account_status].label}`,
+        description:
+          vars.account_status === 'inactive'
+            ? 'Sus sesiones activas fueron revocadas de inmediato.'
+            : vars.account_status === 'trial'
+              ? 'Acceso habilitado en modo prueba.'
+              : 'Acceso completo habilitado.',
+        variant: vars.account_status === 'inactive' ? 'info' : 'success',
       });
     },
+    onError: (err: Error) =>
+      toast({
+        title: 'No se pudo cambiar el estado del usuario',
+        description: err.message,
+        variant: 'error',
+      }),
   });
 
   const resetPwdMutation = useMutation({
@@ -218,12 +305,42 @@ export const AgencyUsersPage: React.FC = () => {
             </div>
 
             <div
+              role="group"
+              aria-label="Filtrar usuarios por estancia"
+              className="grid grid-cols-4 gap-1 bg-slate-950/80 border border-slate-800 rounded-lg p-1"
+            >
+              {(
+                [
+                  { id: 'all', label: 'Todos' },
+                  { id: 'active', label: 'Activos' },
+                  { id: 'trial', label: 'Prueba' },
+                  { id: 'inactive', label: 'Inactivos' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setStatusFilter(f.id)}
+                  className={`py-1 rounded-md text-[11px] font-medium transition-colors ${
+                    statusFilter === f.id
+                      ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div
               role="listbox"
               aria-label="Lista de usuarios clientes"
               className="space-y-2 max-h-[520px] overflow-y-auto pr-0.5"
             >
               {filteredUsers.map((u) => {
                 const isSelected = u.id === selectedUser?.id;
+                const st = resolveUserStatus(u);
+                const stMeta = USER_STATUS_META[st];
                 return (
                   <button
                     key={u.id}
@@ -245,8 +362,8 @@ export const AgencyUsersPage: React.FC = () => {
                         {u.name}
                       </span>
                       <StatusBadge
-                        label={u.active ? 'Activo' : 'Inactivo'}
-                        variant={u.active ? 'emerald' : 'rose'}
+                        label={stMeta.label}
+                        variant={stMeta.variant}
                       />
                     </div>
                     <p className="text-[11px] text-slate-400 truncate mt-0.5">
@@ -268,41 +385,115 @@ export const AgencyUsersPage: React.FC = () => {
           {/* Columna derecha: Panel de control del usuario seleccionado (Detail) */}
           <div className="lg:col-span-7 surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-5 space-y-5">
             {selectedUser ? (
+              (() => {
+                const currentStatus = resolveUserStatus(selectedUser);
+                const currentMeta = USER_STATUS_META[currentStatus];
+                return (
               <>
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-slate-800/80">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-base font-semibold text-slate-100">
-                        Acceso y Empresa de {selectedUser.name}
-                      </h2>
-                      <StatusBadge
-                        label={selectedUser.active ? 'Activo' : 'Inactivo'}
-                        variant={selectedUser.active ? 'emerald' : 'rose'}
-                        dot
-                      />
+                <div className="flex flex-col gap-3 pb-4 border-b border-slate-800/80">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-base font-semibold text-slate-100">
+                          Acceso y Empresa de {selectedUser.name}
+                        </h2>
+                        <StatusBadge
+                          label={currentMeta.label}
+                          variant={currentMeta.variant}
+                          dot
+                        />
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {selectedUser.email} · {selectedUser.role_label}
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-400 mt-1">
-                      {selectedUser.email} · {selectedUser.role_label}
-                    </p>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={toggleActiveMutation.isPending}
-                    onClick={() =>
-                      toggleActiveMutation.mutate({
-                        id: selectedUser.id,
-                        active: !selectedUser.active,
-                      })
-                    }
-                    className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors shrink-0 ${
-                      selectedUser.active
-                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
-                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
-                    }`}
-                  >
-                    {selectedUser.active ? 'Desactivar acceso' : 'Reactivar acceso'}
-                  </button>
+                  {/* Selector directo de estancia del usuario: Activo / En prueba / Inactivo */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-950/75 border border-slate-800/90">
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-200">
+                        Estancia en el sistema
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        Cambia entre Activo, En prueba o Inactivo (revoca sesiones).
+                      </p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Cambiar estancia del usuario"
+                      className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800 shrink-0"
+                    >
+                      {(['active', 'trial', 'inactive'] as const).map((st) => {
+                        const meta = USER_STATUS_META[st];
+                        const isCurrent = currentStatus === st;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            disabled={updateUserStatusMutation.isPending}
+                            onClick={() => {
+                              if (isCurrent) return;
+                              updateUserStatusMutation.mutate({
+                                id: selectedUser.id,
+                                account_status: st,
+                                trial_ends_at:
+                                  st === 'trial'
+                                    ? inlineTrialEnds.trim() || null
+                                    : null,
+                              });
+                            }}
+                            className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                              isCurrent
+                                ? meta.activePillClass
+                                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                            }`}
+                          >
+                            {meta.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {currentStatus === 'trial' && (
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <Calendar className="h-4 w-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold text-amber-200">
+                            Fin de prueba del usuario (opcional)
+                          </p>
+                          <p className="text-[10px] text-amber-200/75">
+                            Si defines fecha, el acceso vencerá automáticamente al día siguiente.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="date"
+                          aria-label="Fecha fin de prueba del usuario"
+                          value={inlineTrialEnds}
+                          onChange={(e) => setInlineTrialEnds(e.target.value)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={updateUserStatusMutation.isPending}
+                          onClick={() =>
+                            updateUserStatusMutation.mutate({
+                              id: selectedUser.id,
+                              account_status: 'trial',
+                              trial_ends_at: inlineTrialEnds.trim() || null,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold"
+                        >
+                          Guardar
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -378,7 +569,8 @@ export const AgencyUsersPage: React.FC = () => {
                   <button
                     type="button"
                     disabled={
-                      issueResetLinkMutation.isPending || !selectedUser.active
+                      issueResetLinkMutation.isPending ||
+                      currentStatus === 'inactive'
                     }
                     onClick={() => issueResetLinkMutation.mutate(selectedUser.id)}
                     title="Generar enlace seguro de 1 hora para que el usuario cambie su propia contraseña"
@@ -391,6 +583,8 @@ export const AgencyUsersPage: React.FC = () => {
                   </button>
                 </form>
               </>
+                );
+              })()
             ) : (
               <p className="text-xs text-slate-400 py-10 text-center">
                 Selecciona un usuario de la lista para gestionar su acceso.
@@ -503,20 +697,60 @@ export const AgencyUsersPage: React.FC = () => {
               </select>
             </div>
           </div>
-          <div>
-            <label
-              htmlFor="agency-user-label"
-              className="block text-xs text-slate-400 mb-1"
-            >
-              Cargo
-            </label>
-            <input
-              id="agency-user-label"
-              value={roleLabel}
-              onChange={(e) => setRoleLabel(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="agency-user-label"
+                className="block text-xs text-slate-400 mb-1"
+              >
+                Cargo
+              </label>
+              <input
+                id="agency-user-label"
+                value={roleLabel}
+                onChange={(e) => setRoleLabel(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="agency-user-status"
+                className="block text-xs text-slate-400 mb-1"
+              >
+                Estancia inicial
+              </label>
+              <select
+                id="agency-user-status"
+                value={createAccountStatus}
+                onChange={(e) =>
+                  setCreateAccountStatus(e.target.value as UserAccountStatus)
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              >
+                <option value="active">Activo</option>
+                <option value="trial">En prueba</option>
+                <option value="inactive">Inactivo</option>
+              </select>
+            </div>
           </div>
+
+          {createAccountStatus === 'trial' && (
+            <div>
+              <label
+                htmlFor="agency-user-trial-end"
+                className="block text-xs text-slate-400 mb-1"
+              >
+                Fin de prueba (opcional)
+              </label>
+              <input
+                id="agency-user-trial-end"
+                type="date"
+                value={createTrialEnds}
+                onChange={(e) => setCreateTrialEnds(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              />
+            </div>
+          )}
 
           {formError && (
             <p role="alert" className="text-xs text-rose-400">

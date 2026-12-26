@@ -209,6 +209,7 @@ const createTenantSchema = z.object({
   currency: z.string().min(3).max(5).default('USD'),
   timezone: z.string().default('America/Lima'),
   plan: z.enum(['Prueba', 'Pro', 'Escala']).default('Pro'),
+  status: z.enum(['active', 'trial', 'suspended']).optional(),
   business_model: businessModelEnum.default('B2C'),
   workspace_mode: z.enum(['suite', 'standalone']).default('suite'),
   standalone_addon_id: addonIdEnum.nullable().optional(),
@@ -253,6 +254,8 @@ const createUserSchema = z.object({
   role: z.enum(['CLIENT_OWNER', 'CLIENT_MEMBER']).default('CLIENT_MEMBER'),
   role_label: z.string().default('Ejecutivo Comercial'),
   tenant_id: z.string().min(1),
+  account_status: z.enum(['active', 'trial', 'inactive']).optional(),
+  trial_ends_at: z.string().nullable().optional(),
 });
 
 const patchUserSchema = z.object({
@@ -261,6 +264,8 @@ const patchUserSchema = z.object({
   role_label: z.string().optional(),
   tenant_id: z.string().min(1).optional(),
   active: z.boolean().optional(),
+  account_status: z.enum(['active', 'trial', 'inactive']).optional(),
+  trial_ends_at: z.string().nullable().optional(),
   allowed_modules: z.array(moduleEnum).min(1).optional(),
 });
 
@@ -362,7 +367,7 @@ agencyRoutes.post('/tenants', async (c) => {
     slug = `${slug}-${id.slice(-4)}`;
   }
 
-  const status = d.plan === 'Prueba' ? 'trial' : 'active';
+  const status = d.status ?? (d.plan === 'Prueba' ? 'trial' : 'active');
   const normalizedEmailDomain = normalizeDomain(d.email_domain);
 
   let templateRow: Record<string, unknown> | null = null;
@@ -445,13 +450,18 @@ agencyRoutes.post('/tenants', async (c) => {
   }
 
   const planPreset = getPlanPreset(d.plan);
-  const initialBillingStatus = d.plan === 'Prueba' ? 'trial' : 'current';
+  const initialBillingStatus =
+    status === 'suspended'
+      ? 'suspended'
+      : status === 'trial'
+        ? 'trial'
+        : 'current';
   const initialTrialEndsAt =
-    d.plan === 'Prueba'
+    status === 'trial'
       ? addDaysIsoDate(planPreset.default_trial_days || 14)
       : null;
   const initialNextBillingAt =
-    d.plan === 'Prueba' ? initialTrialEndsAt : addDaysIsoDate(30);
+    status === 'trial' ? initialTrialEndsAt : addDaysIsoDate(30);
   const initialPriceCents =
     d.monthly_price_cents !== undefined
       ? d.monthly_price_cents
@@ -681,7 +691,7 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    `SELECT id, name, industry, currency, status, plan, business_model, enabled_modules,
+    `SELECT id, name, industry, currency, status, billing_status, plan, business_model, enabled_modules,
             logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain
      FROM tenants WHERE id = ?`
   )
@@ -693,6 +703,21 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
   }
 
   const d = parsed.data;
+  const nextStatus = (d.status ?? existing.status ?? 'active') as
+    | 'active'
+    | 'trial'
+    | 'suspended';
+  const existingBillingStatus = String(existing.billing_status ?? 'current');
+  const nextBillingStatus = d.status
+    ? nextStatus === 'suspended'
+      ? 'suspended'
+      : nextStatus === 'trial'
+        ? 'trial'
+        : existingBillingStatus === 'suspended' ||
+            existingBillingStatus === 'trial'
+          ? 'current'
+          : existingBillingStatus
+    : existingBillingStatus;
   const nextBusinessModel = (d.business_model ?? existing.business_model ?? 'B2C') as
     | 'B2C'
     | 'B2B'
@@ -716,7 +741,7 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE tenants
-       SET name = ?, industry = ?, currency = ?, status = ?, plan = ?, business_model = ?,
+       SET name = ?, industry = ?, currency = ?, status = ?, billing_status = ?, plan = ?, business_model = ?,
            enabled_modules = ?, logo_url = ?, brand_primary = ?, brand_secondary = ?,
            login_motion = ?, tagline = ?, email_domain = ?, updated_at = datetime('now')
        WHERE id = ?`
@@ -724,7 +749,8 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
       d.name?.trim() ?? existing.name,
       d.industry?.trim() ?? existing.industry,
       d.currency?.toUpperCase() ?? existing.currency,
-      d.status ?? existing.status,
+      nextStatus,
+      nextBillingStatus,
       d.plan ?? existing.plan,
       nextBusinessModel,
       nextModulesJson,
@@ -737,6 +763,18 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
       tenantId
     ),
   ];
+
+  // Si la empresa pasa a Inactiva / Suspendida, revocar tokens de sus usuarios de inmediato
+  if (d.status === 'suspended') {
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE refresh_tokens
+         SET revoked_at = datetime('now')
+         WHERE revoked_at IS NULL
+           AND user_id IN (SELECT id FROM users WHERE tenant_id = ?)`
+      ).bind(tenantId)
+    );
+  }
 
   if (nextModules) {
     statements.push(
@@ -801,19 +839,32 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
 // 2. Usuarios y Permisos
 agencyRoutes.get('/users', async (c) => {
   const { results } = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.role_label, u.tenant_id, u.active, u.allowed_modules, u.created_at,
-            t.name AS tenant_name
+    `SELECT u.id, u.email, u.name, u.role, u.role_label, u.tenant_id, u.active,
+            u.account_status, u.trial_ends_at, u.allowed_modules, u.created_at,
+            t.name AS tenant_name, t.status AS tenant_status
      FROM users u
      LEFT JOIN tenants t ON t.id = u.tenant_id
      WHERE u.role != 'AGENCY_ADMIN'
      ORDER BY u.created_at DESC`
   ).all<Record<string, unknown>>();
 
-  const users = results.map((u) => ({
-    ...u,
-    active: u.active === 1,
-    allowed_modules: JSON.parse(String(u.allowed_modules ?? '[]')),
-  }));
+  const users = results.map((u) => {
+    const rawStatus = String(u.account_status ?? '');
+    const accountStatus: 'active' | 'trial' | 'inactive' =
+      rawStatus === 'trial' || rawStatus === 'inactive' || rawStatus === 'active'
+        ? rawStatus
+        : Number(u.active) === 1
+          ? 'active'
+          : 'inactive';
+    return {
+      ...u,
+      active: Number(u.active) === 1 && accountStatus !== 'inactive',
+      account_status: accountStatus,
+      trial_ends_at: u.trial_ends_at ? String(u.trial_ends_at) : null,
+      tenant_status: u.tenant_status ? String(u.tenant_status) : null,
+      allowed_modules: JSON.parse(String(u.allowed_modules ?? '[]')),
+    };
+  });
 
   return c.json({ users });
 });
@@ -855,10 +906,14 @@ agencyRoutes.post('/users', async (c) => {
 
   const id = createId('usr');
   const passwordHash = await hashPassword(d.password);
+  const accountStatus = d.account_status ?? 'active';
+  const activeFlag = accountStatus === 'inactive' ? 0 : 1;
+  const trialEndsAt =
+    accountStatus === 'trial' ? (d.trial_ends_at?.trim() || null) : null;
 
   await c.env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, name, role, role_label, tenant_id, active, allowed_modules)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+    `INSERT INTO users (id, email, password_hash, name, role, role_label, tenant_id, active, account_status, trial_ends_at, allowed_modules)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -868,6 +923,9 @@ agencyRoutes.post('/users', async (c) => {
       d.role,
       d.role_label.trim(),
       d.tenant_id,
+      activeFlag,
+      accountStatus,
+      trialEndsAt,
       tenant.enabled_modules
     )
     .run();
@@ -877,10 +935,10 @@ agencyRoutes.post('/users', async (c) => {
     actorUserId: c.get('user').userId,
     category: 'USER',
     event: 'USER_CREATED',
-    message: `Usuario ${d.name.trim()} (${emailNorm}) asignado a ${tenant.name}.`,
+    message: `Usuario ${d.name.trim()} (${emailNorm}) asignado a ${tenant.name} [${accountStatus}].`,
   });
 
-  return c.json({ id, tenant_id: d.tenant_id }, 201);
+  return c.json({ id, tenant_id: d.tenant_id, account_status: accountStatus }, 201);
 });
 
 agencyRoutes.patch('/users/:id', async (c) => {
@@ -895,7 +953,7 @@ agencyRoutes.patch('/users/:id', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    `SELECT id, name, role, role_label, tenant_id, active, allowed_modules
+    `SELECT id, name, role, role_label, tenant_id, active, account_status, trial_ends_at, allowed_modules
      FROM users WHERE id = ? AND role != 'AGENCY_ADMIN'`
   )
     .bind(userId)
@@ -927,13 +985,37 @@ agencyRoutes.patch('/users/:id', async (c) => {
     nextAllowedModules = JSON.stringify(d.allowed_modules);
   }
 
-  const nextActive =
-    typeof d.active === 'boolean' ? (d.active ? 1 : 0) : Number(existing.active);
+  const currentAccountStatus: 'active' | 'trial' | 'inactive' =
+    existing.account_status === 'trial' ||
+    existing.account_status === 'inactive' ||
+    existing.account_status === 'active'
+      ? (existing.account_status as 'active' | 'trial' | 'inactive')
+      : Number(existing.active) === 1
+        ? 'active'
+        : 'inactive';
+
+  let nextAccountStatus: 'active' | 'trial' | 'inactive' = currentAccountStatus;
+  if (d.account_status !== undefined) {
+    nextAccountStatus = d.account_status;
+  } else if (typeof d.active === 'boolean') {
+    nextAccountStatus = d.active ? 'active' : 'inactive';
+  }
+  const nextActive = nextAccountStatus === 'inactive' ? 0 : 1;
+
+  const nextTrialEndsAt =
+    d.trial_ends_at !== undefined
+      ? d.trial_ends_at?.trim() || null
+      : nextAccountStatus === 'trial'
+        ? existing.trial_ends_at
+          ? String(existing.trial_ends_at)
+          : null
+        : null;
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE users
-       SET name = ?, role = ?, role_label = ?, tenant_id = ?, active = ?, allowed_modules = ?, updated_at = datetime('now')
+       SET name = ?, role = ?, role_label = ?, tenant_id = ?, active = ?,
+           account_status = ?, trial_ends_at = ?, allowed_modules = ?, updated_at = datetime('now')
        WHERE id = ?`
     ).bind(
       d.name?.trim() ?? existing.name,
@@ -941,6 +1023,8 @@ agencyRoutes.patch('/users/:id', async (c) => {
       d.role_label?.trim() ?? existing.role_label,
       nextTenantId,
       nextActive,
+      nextAccountStatus,
+      nextTrialEndsAt,
       nextAllowedModules,
       userId
     ),
@@ -962,11 +1046,17 @@ agencyRoutes.patch('/users/:id', async (c) => {
     actorUserId: c.get('user').userId,
     category: 'USER',
     event: 'USER_UPDATED',
-    message: `Permisos o estado de ${String(d.name ?? existing.name)} actualizados.`,
-    payload: { changes: Object.keys(d) },
+    message: `Estancia/permisos de ${String(d.name ?? existing.name)} actualizados (${nextAccountStatus}).`,
+    payload: { changes: Object.keys(d), account_status: nextAccountStatus },
   });
 
-  return c.json({ ok: true, id: userId });
+  return c.json({
+    ok: true,
+    id: userId,
+    active: nextActive === 1,
+    account_status: nextAccountStatus,
+    trial_ends_at: nextTrialEndsAt,
+  });
 });
 
 agencyRoutes.patch('/users/:id/password', async (c) => {

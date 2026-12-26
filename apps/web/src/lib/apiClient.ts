@@ -116,6 +116,7 @@ import {
   TenantPlan,
   TenantSlaConfig,
   TenantStatus,
+  UserAccountStatus,
   UserNotificationPreferences,
   VerifyInstagramChannelResponse,
   WonSalePayload,
@@ -398,6 +399,7 @@ export const apiClient = {
     industry: string;
     currency: string;
     plan: TenantPlan;
+    status?: TenantStatus;
     business_model: BusinessModel;
     workspace_mode?: WorkspaceMode;
     standalone_addon_id?: AddonId | null;
@@ -461,8 +463,10 @@ export const apiClient = {
     role: 'CLIENT_OWNER' | 'CLIENT_MEMBER';
     role_label: string;
     tenant_id: string;
+    account_status?: UserAccountStatus;
+    trial_ends_at?: string | null;
   }) =>
-    request<{ id: string }>('/api/v1/agency/users', {
+    request<{ id: string; account_status?: UserAccountStatus }>('/api/v1/agency/users', {
       method: 'POST',
       body: payload,
       skipTenantHeader: true,
@@ -476,10 +480,17 @@ export const apiClient = {
       role_label: string;
       tenant_id: string;
       active: boolean;
+      account_status: UserAccountStatus;
+      trial_ends_at: string | null;
       allowed_modules: CrmModuleId[];
     }>
   ) =>
-    request<{ ok: boolean }>(`/api/v1/agency/users/${userId}`, {
+    request<{
+      ok: boolean;
+      active?: boolean;
+      account_status?: UserAccountStatus;
+      trial_ends_at?: string | null;
+    }>(`/api/v1/agency/users/${userId}`, {
       method: 'PATCH',
       body: patch,
       skipTenantHeader: true,

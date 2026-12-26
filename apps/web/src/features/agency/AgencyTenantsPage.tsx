@@ -32,7 +32,7 @@ import {
   formatMoneyFromCents,
 } from '../../lib/formatters';
 import { isGrowthStandaloneTenant } from '../../lib/modules';
-import { BusinessModel, Tenant, TenantPlan } from '../../types/api';
+import { BusinessModel, Tenant, TenantPlan, TenantStatus } from '../../types/api';
 import { TenantBrandingModal } from './TenantBrandingModal';
 import { TenantModulesModal } from './TenantModulesModal';
 
@@ -54,6 +54,7 @@ export const AgencyTenantsPage: React.FC = () => {
   const [industry, setIndustry] = useState('Comercio y Servicios B2C');
   const [currency, setCurrency] = useState('USD');
   const [plan, setPlan] = useState<TenantPlan>('Pro');
+  const [initialStatus, setInitialStatus] = useState<TenantStatus>('active');
   const [businessModel, setBusinessModel] = useState<BusinessModel>('B2C');
   const [productMode, setProductMode] = useState<'suite' | 'growth_standalone'>(
     'suite'
@@ -78,6 +79,7 @@ export const AgencyTenantsPage: React.FC = () => {
         industry,
         currency,
         plan,
+        status: initialStatus,
         business_model: businessModel,
         workspace_mode:
           productMode === 'growth_standalone' ? 'standalone' : 'suite',
@@ -104,6 +106,7 @@ export const AgencyTenantsPage: React.FC = () => {
       setName('');
       setEmailDomain('');
       setTemplateId('');
+      setInitialStatus('active');
       setBusinessModel('B2C');
       setProductMode('suite');
     },
@@ -118,17 +121,32 @@ export const AgencyTenantsPage: React.FC = () => {
     }: {
       id: string;
       name: string;
-      status: 'active' | 'suspended';
+      status: TenantStatus;
     }) => apiClient.patchAgencyTenant(id, { status }),
     onSuccess: (_res, vars) => {
       qc.invalidateQueries({ queryKey: ['agency-tenants'] });
+      qc.invalidateQueries({ queryKey: ['agency-saas-overview'] });
+      qc.invalidateQueries({ queryKey: ['agency-users'] });
       toast({
         title:
-          vars.status === 'active' ? 'Empresa reactivada' : 'Empresa pausada',
-        description: vars.name,
-        variant: vars.status === 'active' ? 'success' : 'info',
+          vars.status === 'active'
+            ? 'Empresa marcada como Activa'
+            : vars.status === 'trial'
+              ? 'Empresa pasada a En prueba'
+              : 'Empresa marcada como Inactiva (Suspendida)',
+        description:
+          vars.status === 'suspended'
+            ? `${vars.name} · Sesiones de sus usuarios revocadas.`
+            : vars.name,
+        variant: vars.status === 'suspended' ? 'info' : 'success',
       });
     },
+    onError: (err: Error) =>
+      toast({
+        title: 'No se pudo actualizar el estado',
+        description: err.message,
+        variant: 'error',
+      }),
   });
 
   const tenants = data?.tenants ?? [];
@@ -167,10 +185,40 @@ export const AgencyTenantsPage: React.FC = () => {
     navigate(isGrowthStandaloneTenant(tenant) ? '/growth/overview' : '/');
   };
 
-  const renderStatusBadge = (status: Tenant['status']) => {
-    if (status === 'active') return <StatusBadge label="Activa" variant="emerald" />;
-    if (status === 'trial') return <StatusBadge label="En prueba" variant="amber" />;
-    return <StatusBadge label="Suspendida" variant="rose" />;
+  const renderStatusSelect = (tenant: Tenant) => {
+    const toneClass =
+      tenant.status === 'active'
+        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+        : tenant.status === 'trial'
+          ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+          : 'bg-rose-500/15 border-rose-500/35 text-rose-300';
+    return (
+      <select
+        aria-label={`Estado de ${tenant.name}`}
+        disabled={statusMutation.isPending}
+        value={tenant.status}
+        onChange={(e) => {
+          const next = e.target.value as TenantStatus;
+          if (next === tenant.status) return;
+          statusMutation.mutate({
+            id: tenant.id,
+            name: tenant.name,
+            status: next,
+          });
+        }}
+        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/40 transition-colors ${toneClass}`}
+      >
+        <option value="active" className="bg-slate-900 text-slate-100">
+          Activa
+        </option>
+        <option value="trial" className="bg-slate-900 text-slate-100">
+          En prueba
+        </option>
+        <option value="suspended" className="bg-slate-900 text-slate-100">
+          Inactiva
+        </option>
+      </select>
+    );
   };
 
   return (
@@ -183,7 +231,7 @@ export const AgencyTenantsPage: React.FC = () => {
           <KpiCard
             label="Empresas Activas"
             value={`${activeCount} / ${tenants.length}`}
-            sublabel={`${trialCount} en prueba · ${suspendedCount} suspendidas`}
+            sublabel={`${trialCount} en prueba · ${suspendedCount} inactivas`}
             accent="indigo"
             icon={<Building2 className="h-4 w-4" />}
           />
@@ -240,7 +288,7 @@ export const AgencyTenantsPage: React.FC = () => {
                   { id: 'all', label: 'Todas' },
                   { id: 'active', label: 'Activas' },
                   { id: 'trial', label: 'En prueba' },
-                  { id: 'suspended', label: 'Suspendidas' },
+                  { id: 'suspended', label: 'Inactivas' },
                 ] as const
               ).map((f) => (
                 <button
@@ -354,7 +402,7 @@ export const AgencyTenantsPage: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-3 py-3.5">
-                          {renderStatusBadge(tenant.status)}
+                          {renderStatusSelect(tenant)}
                         </td>
                         <td className="px-3 py-3.5 text-right tabular-nums text-slate-200">
                           {tenant.active_users_count ?? 0}
@@ -467,7 +515,7 @@ export const AgencyTenantsPage: React.FC = () => {
                           </p>
                         </div>
                       </div>
-                      {renderStatusBadge(tenant.status)}
+                      {renderStatusSelect(tenant)}
                     </div>
 
                     <div className="grid grid-cols-3 gap-2 text-center">
@@ -687,7 +735,7 @@ export const AgencyTenantsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label
                 htmlFor="tenant-plan"
@@ -698,12 +746,36 @@ export const AgencyTenantsPage: React.FC = () => {
               <select
                 id="tenant-plan"
                 value={plan}
-                onChange={(e) => setPlan(e.target.value as TenantPlan)}
+                onChange={(e) => {
+                  const nextPlan = e.target.value as TenantPlan;
+                  setPlan(nextPlan);
+                  setInitialStatus(nextPlan === 'Prueba' ? 'trial' : 'active');
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
               >
                 <option value="Prueba">Prueba</option>
                 <option value="Pro">Pro</option>
                 <option value="Escala">Escala</option>
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="tenant-status"
+                className="block text-xs text-slate-400 mb-1"
+              >
+                Estancia inicial
+              </label>
+              <select
+                id="tenant-status"
+                value={initialStatus}
+                onChange={(e) =>
+                  setInitialStatus(e.target.value as TenantStatus)
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+              >
+                <option value="active">Activa</option>
+                <option value="trial">En prueba</option>
+                <option value="suspended">Inactiva</option>
               </select>
             </div>
             <div>

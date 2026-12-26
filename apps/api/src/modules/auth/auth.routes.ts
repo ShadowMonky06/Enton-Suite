@@ -66,6 +66,8 @@ interface UserDbRow {
   role_label: string;
   tenant_id: string | null;
   active: number;
+  account_status?: string | null;
+  trial_ends_at?: string | null;
   allowed_modules: string;
 }
 
@@ -119,7 +121,8 @@ authRoutes.post('/login', async (c) => {
   }
 
   const user = await c.env.DB.prepare(
-    `SELECT id, email, password_hash, name, role, role_label, tenant_id, active, allowed_modules
+    `SELECT id, email, password_hash, name, role, role_label, tenant_id, active,
+            account_status, trial_ends_at, allowed_modules
      FROM users
      WHERE lower(email) = lower(?)`
   )
@@ -133,12 +136,41 @@ authRoutes.post('/login', async (c) => {
     return c.json({ error: 'Correo o contraseña incorrectos.' }, 401);
   }
 
-  if (user.active !== 1) {
+  const userAccountStatus =
+    user.account_status === 'trial' || user.account_status === 'inactive'
+      ? user.account_status
+      : user.active === 1
+        ? 'active'
+        : 'inactive';
+
+  if (user.active !== 1 || userAccountStatus === 'inactive') {
     apiLogger.warn('AUTH', 'LOGIN_USER_INACTIVE', { user_id: user.id });
     return c.json(
-      { error: 'Tu usuario está desactivado por el administrador.' },
+      { error: 'Tu usuario está inactivo por el administrador.' },
       403
     );
+  }
+
+  if (
+    userAccountStatus === 'trial' &&
+    user.trial_ends_at &&
+    /^\d{4}-\d{2}-\d{2}/.test(user.trial_ends_at)
+  ) {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (todayIso > user.trial_ends_at.slice(0, 10)) {
+      apiLogger.warn('AUTH', 'LOGIN_USER_TRIAL_EXPIRED', {
+        user_id: user.id,
+        trial_ends_at: user.trial_ends_at,
+      });
+      return c.json(
+        {
+          error:
+            'El período de prueba de tu usuario venció. Contacta a tu agencia para activarlo.',
+          code: 'USER_TRIAL_EXPIRED',
+        },
+        403
+      );
+    }
   }
 
   let tenant: TenantBrandRow | null = null;
@@ -229,6 +261,8 @@ authRoutes.post('/login', async (c) => {
         role: authPayload.role,
         role_label: authPayload.roleLabel,
         tenant_id: authPayload.tenantId,
+        account_status: userAccountStatus,
+        trial_ends_at: user.trial_ends_at ?? null,
         allowed_modules: authPayload.allowedModules,
       },
       tenant: tenant
@@ -262,7 +296,8 @@ authRoutes.post('/refresh', async (c) => {
   const incomingHash = await hashOpaqueToken(parsed.data.refresh_token);
   const tokenRow = await c.env.DB.prepare(
     `SELECT rt.id AS token_id, rt.user_id, rt.expires_at, rt.revoked_at,
-            u.email, u.name, u.role, u.role_label, u.tenant_id, u.active, u.allowed_modules
+            u.email, u.name, u.role, u.role_label, u.tenant_id, u.active,
+            u.account_status, u.trial_ends_at, u.allowed_modules
      FROM refresh_tokens rt
      JOIN users u ON u.id = rt.user_id
      WHERE rt.token_hash = ?`
@@ -279,6 +314,8 @@ authRoutes.post('/refresh', async (c) => {
       role_label: string;
       tenant_id: string | null;
       active: number;
+      account_status?: string | null;
+      trial_ends_at?: string | null;
       allowed_modules: string;
     }>();
 
@@ -290,8 +327,24 @@ authRoutes.post('/refresh', async (c) => {
     return c.json({ error: 'Refresh token expirado.' }, 401);
   }
 
-  if (tokenRow.active !== 1) {
-    return c.json({ error: 'Usuario desactivado.' }, 403);
+  const refreshAccountStatus =
+    tokenRow.account_status === 'trial' || tokenRow.account_status === 'inactive'
+      ? tokenRow.account_status
+      : tokenRow.active === 1
+        ? 'active'
+        : 'inactive';
+
+  if (tokenRow.active !== 1 || refreshAccountStatus === 'inactive') {
+    return c.json({ error: 'Usuario inactivo.' }, 403);
+  }
+
+  if (
+    refreshAccountStatus === 'trial' &&
+    tokenRow.trial_ends_at &&
+    /^\d{4}-\d{2}-\d{2}/.test(tokenRow.trial_ends_at) &&
+    new Date().toISOString().slice(0, 10) > tokenRow.trial_ends_at.slice(0, 10)
+  ) {
+    return c.json({ error: 'Período de prueba del usuario vencido.' }, 403);
   }
 
   if (tokenRow.tenant_id) {
@@ -340,6 +393,8 @@ authRoutes.post('/refresh', async (c) => {
         role: authPayload.role,
         role_label: authPayload.roleLabel,
         tenant_id: authPayload.tenantId,
+        account_status: refreshAccountStatus,
+        trial_ends_at: tokenRow.trial_ends_at ?? null,
         allowed_modules: authPayload.allowedModules,
       },
     });
