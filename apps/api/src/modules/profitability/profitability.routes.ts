@@ -47,7 +47,11 @@ const patchFulfillmentSchema = z.object({
 });
 
 const collectPaymentSchema = z.object({
-  amount_cents: z.number().int().positive('El monto del cobro debe ser mayor a 0.'),
+  amount_cents: z
+    .number()
+    .int()
+    .positive('El monto del cobro debe ser mayor a 0.')
+    .max(100_000_000, 'El monto excede el máximo permitido.'),
   payment_method: z
     .enum(['YAPE_PLIN', 'TRANSFER', 'CARD', 'CASH', 'LINK', 'OTHER'])
     .default('CASH'),
@@ -78,9 +82,17 @@ const restockVariantSchema = z.object({
   qty_delta: z
     .number()
     .int()
+    .min(-100_000, 'El ajuste de stock es demasiado bajo.')
+    .max(100_000, 'El ajuste de stock excede el máximo permitido.')
     .refine((v) => v !== 0, 'El ajuste de stock no puede ser 0.'),
   movement_type: z.enum(['restock', 'manual_adjustment']).default('restock'),
-  new_unit_cost_cents: z.number().int().nonnegative().nullable().optional(),
+  new_unit_cost_cents: z
+    .number()
+    .int()
+    .min(0)
+    .max(100_000_000)
+    .nullable()
+    .optional(),
   notes: z.string().max(400).default(''),
 });
 
@@ -95,12 +107,12 @@ const bulkImportRowSchema = z.object({
   axis1_value: z.string().max(60).optional(),
   axis2_name: z.string().max(40).optional(),
   axis2_value: z.string().max(60).optional(),
-  unit_price_cents: z.number().int().nonnegative(),
-  unit_cost_cents: z.number().int().nonnegative().default(0),
-  packaging_cost_cents: z.number().int().nonnegative().default(0),
-  shipping_cost_cents: z.number().int().nonnegative().default(0),
-  stock_qty: z.number().int().default(0),
-  low_stock_threshold: z.number().int().nonnegative().default(5),
+  unit_price_cents: z.number().int().min(0).max(100_000_000),
+  unit_cost_cents: z.number().int().min(0).max(100_000_000).default(0),
+  packaging_cost_cents: z.number().int().min(0).max(10_000_000).default(0),
+  shipping_cost_cents: z.number().int().min(0).max(10_000_000).default(0),
+  stock_qty: z.number().int().min(0).max(1_000_000).default(0),
+  low_stock_threshold: z.number().int().min(0).max(100_000).default(5),
   track_inventory: z.boolean().optional(),
 });
 
@@ -125,10 +137,10 @@ const variantInputSchema = z.object({
   sku: z.string().min(1, 'El SKU de variante es obligatorio.').max(64),
   variant_label: z.string().min(1).max(120),
   attributes: z.record(z.string()).default({}),
-  unit_price_cents: z.number().int().nonnegative().nullable().optional(),
-  unit_cost_cents: z.number().int().nonnegative().default(0),
-  stock_qty: z.number().int().default(0),
-  low_stock_threshold: z.number().int().nonnegative().default(5),
+  unit_price_cents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  unit_cost_cents: z.number().int().min(0).max(100_000_000).default(0),
+  stock_qty: z.number().int().min(0).max(1_000_000).default(0),
+  low_stock_threshold: z.number().int().min(0).max(100_000).default(5),
   active: z.boolean().default(true),
 });
 
@@ -138,14 +150,14 @@ const createProductSchema = z.object({
   description: z.string().max(600).default(''),
   category: z.string().max(60).default('General'),
   product_kind: z.enum(['physical', 'service']).default('physical'),
-  unit_price_cents: z.number().int().nonnegative(),
-  unit_cost_cents: z.number().int().nonnegative().default(0),
-  packaging_cost_cents: z.number().int().nonnegative().default(0),
-  shipping_cost_cents: z.number().int().nonnegative().default(0),
+  unit_price_cents: z.number().int().min(0).max(100_000_000),
+  unit_cost_cents: z.number().int().min(0).max(100_000_000).default(0),
+  packaging_cost_cents: z.number().int().min(0).max(10_000_000).default(0),
+  shipping_cost_cents: z.number().int().min(0).max(10_000_000).default(0),
   has_variants: z.boolean().default(false),
   track_inventory: z.boolean().default(true),
-  stock_qty: z.number().int().default(0),
-  low_stock_threshold: z.number().int().nonnegative().default(5),
+  stock_qty: z.number().int().min(0).max(1_000_000).default(0),
+  low_stock_threshold: z.number().int().min(0).max(100_000).default(5),
   variant_axes: z.array(z.string().min(1).max(40)).max(3).default([]),
   variants: z.array(variantInputSchema).default([]),
   currency: z.string().min(3).max(5).optional(),
@@ -158,14 +170,14 @@ const patchProductSchema = z.object({
   description: z.string().max(600).optional(),
   category: z.string().max(60).optional(),
   product_kind: z.enum(['physical', 'service']).optional(),
-  unit_price_cents: z.number().int().nonnegative().optional(),
-  unit_cost_cents: z.number().int().nonnegative().optional(),
-  packaging_cost_cents: z.number().int().nonnegative().optional(),
-  shipping_cost_cents: z.number().int().nonnegative().optional(),
+  unit_price_cents: z.number().int().min(0).max(100_000_000).optional(),
+  unit_cost_cents: z.number().int().min(0).max(100_000_000).optional(),
+  packaging_cost_cents: z.number().int().min(0).max(10_000_000).optional(),
+  shipping_cost_cents: z.number().int().min(0).max(10_000_000).optional(),
   has_variants: z.boolean().optional(),
   track_inventory: z.boolean().optional(),
-  stock_qty: z.number().int().optional(),
-  low_stock_threshold: z.number().int().nonnegative().optional(),
+  stock_qty: z.number().int().min(0).max(1_000_000).optional(),
+  low_stock_threshold: z.number().int().min(0).max(100_000).optional(),
   variant_axes: z.array(z.string().min(1).max(40)).max(3).optional(),
   active: z.boolean().optional(),
 });
@@ -178,23 +190,23 @@ const patchVariantSchema = z.object({
   sku: z.string().min(1).max(64).optional(),
   variant_label: z.string().min(1).max(120).optional(),
   attributes: z.record(z.string()).optional(),
-  unit_price_cents: z.number().int().nonnegative().nullable().optional(),
-  unit_cost_cents: z.number().int().nonnegative().optional(),
-  stock_qty: z.number().int().optional(),
-  low_stock_threshold: z.number().int().nonnegative().optional(),
+  unit_price_cents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  unit_cost_cents: z.number().int().min(0).max(100_000_000).optional(),
+  stock_qty: z.number().int().min(0).max(1_000_000).optional(),
+  low_stock_threshold: z.number().int().min(0).max(100_000).optional(),
   active: z.boolean().optional(),
 });
 
 const offerComponentSchema = z.object({
   product_id: z.string().min(1),
   variant_id: z.string().nullable().optional(),
-  quantity: z.number().int().positive().default(1),
+  quantity: z.number().int().min(1).max(10_000).default(1),
 });
 
 const offerTierSchema = z.object({
-  min_qty: z.number().int().positive(),
-  max_qty: z.number().int().positive().nullable().optional(),
-  unit_price_cents: z.number().int().nonnegative(),
+  min_qty: z.number().int().min(1).max(10_000),
+  max_qty: z.number().int().min(1).max(10_000).nullable().optional(),
+  unit_price_cents: z.number().int().min(0).max(100_000_000),
 });
 
 const createOfferSchema = z.object({
@@ -208,8 +220,8 @@ const createOfferSchema = z.object({
     'tiered_volume',
     'free_pack',
   ]),
-  sale_price_cents: z.number().int().nonnegative().default(0),
-  required_qty: z.number().int().positive().default(1),
+  sale_price_cents: z.number().int().min(0).max(100_000_000).default(0),
+  required_qty: z.number().int().min(1).max(10_000).default(1),
   free_pack_scope: z.enum(['all', 'categories', 'products']).default('all'),
   free_pack_categories: z.array(z.string().min(1)).default([]),
   free_pack_product_ids: z.array(z.string().min(1)).default([]),
@@ -3184,8 +3196,8 @@ profitabilityRoutes.patch('/fulfillment/:saleId', async (c) => {
   });
 });
 
-// Conciliación de caja COD en 1 clic desde la cola de Entregas (funciona con o sin módulo catalog)
-profitabilityRoutes.post('/fulfillment/:saleId/collect', async (c) => {
+// Conciliación de caja COD en 1 clic desde la cola de Entregas (solo Propietario o Agencia)
+profitabilityRoutes.post('/fulfillment/:saleId/collect', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
   const repRestricted = c.get('repRestricted');

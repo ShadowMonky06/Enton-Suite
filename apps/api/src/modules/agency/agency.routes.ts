@@ -15,6 +15,7 @@ import { callGrowthInterop } from '../../lib/growth-interop';
 import { createId, normalizeDomain, slugify } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { hashPassword } from '../../lib/password';
+import { resolveAllowedAppOrigin } from '../../lib/rate-limit';
 import {
   addDaysIsoDate,
   advanceNextBillingDate,
@@ -2509,11 +2510,11 @@ agencyRoutes.post('/users/:id/reset-link', async (c) => {
     .bind(createId('prt'), target.id, tokenHash, expiresAt, actor.userId)
     .run();
 
-  const originHeader = c.req.header('Origin')?.trim();
-  const appBase =
-    originHeader && /^https?:\/\//i.test(originHeader)
-      ? originHeader.replace(/\/$/, '')
-      : 'https://entonsuite.monniagency.com';
+  const appBase = resolveAllowedAppOrigin({
+    reqOrigin: c.req.header('Origin'),
+    corsOrigins: c.env.CORS_ORIGINS,
+    appEnv: c.env.APP_ENV,
+  });
   const resetUrl = `${appBase}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
   await recordAuditLog(c.env.DB, {

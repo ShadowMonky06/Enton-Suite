@@ -222,8 +222,12 @@ export const LoginPage: React.FC = () => {
   };
 
   const quickFill = (demoEmail: string) => {
+    if (!import.meta.env.DEV) return;
     setEmail(demoEmail);
-    setPassword('EntonDemo2026!');
+    setPassword(
+      (import.meta.env.VITE_DEV_DEMO_PASSWORD as string | undefined) ||
+        'EntonDemo2026!'
+    );
     setError(null);
   };
 

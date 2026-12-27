@@ -16,22 +16,38 @@ import {
   OfferType,
   resolveTieredUnitPriceCents,
 } from './profitability-engine';
+import type { UserRole } from '../types/env';
 
 export const wonSaleVariantSchema = z.object({
   variant_id: z.string().min(1),
-  quantity: z.number().int().positive(),
+  quantity: z.number().int().min(1).max(10_000),
 });
 
 export const wonSaleLineSchema = z.object({
   offer_id: z.string().min(1),
-  quantity_packs: z.number().int().positive().default(1),
-  override_gross_revenue_cents: z.number().int().nonnegative().nullable().optional(),
-  shipping_cents: z.number().int().nonnegative().nullable().optional(),
-  variants: z.array(wonSaleVariantSchema).default([]),
+  quantity_packs: z.number().int().min(1).max(1_000).default(1),
+  override_gross_revenue_cents: z
+    .number()
+    .int()
+    .min(0)
+    .max(100_000_000)
+    .nullable()
+    .optional(),
+  shipping_cents: z
+    .number()
+    .int()
+    .min(0)
+    .max(10_000_000)
+    .nullable()
+    .optional(),
+  variants: z.array(wonSaleVariantSchema).max(100).default([]),
 });
 
 export const wonSalePayloadSchema = z.object({
-  items: z.array(wonSaleLineSchema).min(1, 'Debes registrar al menos una oferta vendida.'),
+  items: z
+    .array(wonSaleLineSchema)
+    .min(1, 'Debes registrar al menos una oferta vendida.')
+    .max(30, 'Máximo 30 líneas de oferta por cierre.'),
 });
 
 export type WonSalePayload = z.infer<typeof wonSalePayloadSchema>;
@@ -136,6 +152,7 @@ export async function prepareWonSaleStatements(params: {
   payload: WonSalePayload;
   deductStock: boolean;
   soldAtIso?: string;
+  actorRole?: UserRole;
 }): Promise<PreparedWonSale> {
   const { db, tenantId, dealId, contactId, dealSource, payload, deductStock } = params;
   const soldAt =
@@ -453,7 +470,7 @@ export async function prepareWonSaleStatements(params: {
     }
 
     const shippingCents =
-      line.shipping_cents != null
+      line.shipping_cents != null && params.actorRole !== 'CLIENT_MEMBER'
         ? line.shipping_cents
         : Number(offer.estimated_shipping_cents || 0) * line.quantity_packs;
 
@@ -465,6 +482,30 @@ export async function prepareWonSaleStatements(params: {
       salesCommissionPct: Number(offer.sales_commission_pct || 0),
       tax: taxConfig,
     });
+
+    if (
+      params.actorRole === 'CLIENT_MEMBER' &&
+      line.override_gross_revenue_cents != null &&
+      Number(offer.allow_price_override) === 1
+    ) {
+      if (finalGrossRevenueCents <= 0 && computedGrossRevenueCents > 0) {
+        throw new OfferSaleValidationError(
+          'Un asesor no puede dejar el precio final en 0.',
+          'PRICE_OVERRIDE_FORBIDDEN',
+          422
+        );
+      }
+      if (
+        Number(offer.min_margin_pct || 0) > 0 &&
+        fin.contribution_margin_pct < Number(offer.min_margin_pct)
+      ) {
+        throw new OfferSaleValidationError(
+          `El precio modificado está por debajo del margen mínimo permitido (${offer.min_margin_pct}%).`,
+          'BELOW_MIN_MARGIN',
+          422
+        );
+      }
+    }
 
     const saleId = createId('dos');
     const trackingToken = createId('trk');

@@ -79,7 +79,54 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
       return c.json({ error: 'Token inválido o expirado.' }, 401);
     }
 
-    c.set('user', user);
+    // Verificar en D1 que la cuenta siga activa y no haya vencido su período de prueba
+    const liveUser = await c.env.DB.prepare(
+      `SELECT active, account_status, trial_ends_at, role, tenant_id
+       FROM users
+       WHERE id = ?`
+    )
+      .bind(user.userId)
+      .first<{
+        active: number;
+        account_status: string | null;
+        trial_ends_at: string | null;
+        role: string;
+        tenant_id: string | null;
+      }>();
+
+    const liveStatus =
+      liveUser?.account_status === 'trial' || liveUser?.account_status === 'inactive'
+        ? liveUser.account_status
+        : liveUser?.active === 1
+          ? 'active'
+          : 'inactive';
+    const trialExpired =
+      liveStatus === 'trial' &&
+      Boolean(liveUser?.trial_ends_at) &&
+      /^\d{4}-\d{2}-\d{2}/.test(String(liveUser?.trial_ends_at)) &&
+      new Date().toISOString().slice(0, 10) >
+        String(liveUser?.trial_ends_at).slice(0, 10);
+
+    if (!liveUser || liveUser.active !== 1 || liveStatus === 'inactive' || trialExpired) {
+      apiLogger.warn('AUTH', 'REVOKED_OR_INACTIVE_USER_BLOCKED', {
+        user_id: user.userId,
+        path: c.req.path,
+      });
+      return c.json(
+        {
+          error: trialExpired
+            ? 'El período de prueba de tu usuario venció.'
+            : 'Tu usuario está inactivo o fue deshabilitado.',
+        },
+        403
+      );
+    }
+
+    c.set('user', {
+      ...user,
+      role: liveUser.role as typeof user.role,
+      tenantId: liveUser.tenant_id,
+    });
     await next();
   } catch (err) {
     if (err instanceof AuthConfigError) {

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { createId, normalizePhoneDigits } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
+import { getClientIp, recordRateLimitAttempt } from '../../lib/rate-limit';
 import { pickNextRoundRobinOwner } from '../../lib/round-robin';
 import { AppEnv } from '../../types/env';
 
@@ -82,6 +83,22 @@ publicBookingRoutes.get('/:tenantSlug', async (c) => {
 });
 
 publicBookingRoutes.post('/:tenantSlug', async (c) => {
+  const clientIp = getClientIp(c.req);
+  const bookingLimit = await recordRateLimitAttempt({
+    db: c.env.DB,
+    key: `pub_book:ip:${clientIp}`,
+    maxAttempts: 15,
+    windowSeconds: 900,
+    blockSeconds: 900,
+  });
+  if (!bookingLimit.allowed) {
+    c.header('Retry-After', String(bookingLimit.retryAfterSec));
+    return c.json(
+      { error: 'Demasiadas reservas desde esta conexión. Intenta más tarde.' },
+      429
+    );
+  }
+
   const slug = c.req.param('tenantSlug').trim().toLowerCase();
   const body = await c.req.json().catch(() => null);
   const parsed = publicBookSchema.safeParse(body);

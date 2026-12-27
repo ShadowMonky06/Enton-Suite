@@ -8,6 +8,7 @@ import {
   bytesToBase64,
   extensionForMime,
   hydrateMediaSummary,
+  matchesMagicBytes,
   MAX_BYTES_D1_FALLBACK,
   MAX_BYTES_LOGO,
   MAX_BYTES_R2,
@@ -312,6 +313,26 @@ mediaRoutes.post('/upload', requireAuth, async (c) => {
     return c.json({ error: 'Contexto de empresa no válido.' }, 403);
   }
 
+  // Verificar que la empresa no esté suspendida y leer cuota de almacenamiento
+  const tenantInfo = await c.env.DB.prepare(
+    'SELECT status, max_storage_mb FROM tenants WHERE id = ?'
+  )
+    .bind(targetTenantId)
+    .first<{ status: string; max_storage_mb: number | null }>();
+  if (!tenantInfo) {
+    return c.json({ error: 'Empresa destino no encontrada.' }, 404);
+  }
+  if (user.role !== 'AGENCY_ADMIN' && tenantInfo.status === 'suspended') {
+    return c.json(
+      {
+        error:
+          'La cuenta de tu empresa está temporalmente suspendida. No puedes subir nuevos archivos.',
+        code: 'TENANT_SUSPENDED',
+      },
+      403
+    );
+  }
+
   if (rawCategory === 'logo' && user.role === 'CLIENT_MEMBER') {
     return c.json(
       { error: 'Solo el Propietario o la Agencia pueden cambiar el logo.' },
@@ -319,7 +340,10 @@ mediaRoutes.post('/upload', requireAuth, async (c) => {
     );
   }
 
-  const contentType = (file.type || 'application/octet-stream').toLowerCase().trim();
+  const contentType = (file.type || 'application/octet-stream')
+    .split(';')[0]
+    .toLowerCase()
+    .trim();
   const allowedSet =
     rawCategory === 'logo' ? ALLOWED_LOGO_TYPES : ALLOWED_FILE_TYPES;
   if (!allowedSet.has(contentType)) {
@@ -355,6 +379,37 @@ mediaRoutes.post('/upload', requireAuth, async (c) => {
       },
       413
     );
+  }
+
+  // Validar contenido real (magic bytes) contra el tipo MIME declarado
+  if (!matchesMagicBytes(bytes, contentType)) {
+    return c.json(
+      {
+        error:
+          'El contenido real del archivo no coincide con el formato declarado o contiene código no permitido.',
+      },
+      400
+    );
+  }
+
+  // Validar cuota de almacenamiento del plan si está configurada
+  const maxStorageMb = Number(tenantInfo.max_storage_mb ?? 0);
+  if (maxStorageMb > 0) {
+    const usedRow = await c.env.DB.prepare(
+      'SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM media_files WHERE tenant_id = ?'
+    )
+      .bind(targetTenantId)
+      .first<{ total_bytes: number }>();
+    const usedBytes = Number(usedRow?.total_bytes ?? 0);
+    if (usedBytes + bytes.byteLength > maxStorageMb * 1024 * 1024) {
+      return c.json(
+        {
+          error: `Alcanzaste el límite de almacenamiento de tu plan (${maxStorageMb} MB). Elimina archivos antiguos o solicita ampliación.`,
+          code: 'STORAGE_QUOTA_EXCEEDED',
+        },
+        413
+      );
+    }
   }
 
   const id = createId('med');
@@ -444,12 +499,51 @@ mediaRoutes.post('/upload', requireAuth, async (c) => {
  */
 mediaRoutes.get('/', requireAuth, requireTenantContext, async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const entityType = c.req.query('entity_type')?.trim();
   const entityId = c.req.query('entity_id')?.trim();
   const category = c.req.query('category')?.trim();
 
   const whereParts = ['tenant_id = ?'];
   const params: unknown[] = [tenantId];
+
+  if (repRestricted) {
+    whereParts.push(
+      `(category = 'logo'
+        OR uploaded_by_user_id = ?
+        OR (entity_type = 'deal' AND entity_id IN (SELECT id FROM deals WHERE tenant_id = ? AND owner_id = ?))
+        OR (entity_type = 'payment' AND entity_id IN (
+          SELECT dp.id FROM deal_payments dp
+          JOIN deals d ON d.id = dp.deal_id AND d.tenant_id = dp.tenant_id
+          WHERE dp.tenant_id = ? AND d.owner_id = ?
+        ))
+        OR (entity_type = 'message' AND entity_id IN (
+          SELECT m.id FROM messages m
+          JOIN conversations cv ON cv.id = m.conversation_id AND cv.tenant_id = m.tenant_id
+          WHERE m.tenant_id = ? AND cv.assigned_to_user_id = ?
+        ))
+        OR (entity_type = 'order_confirmation' AND entity_id IN (
+          SELECT oc.id FROM order_confirmations oc
+          LEFT JOIN deals d ON d.id = oc.deal_id AND d.tenant_id = oc.tenant_id
+          LEFT JOIN conversations cv ON cv.id = oc.conversation_id AND cv.tenant_id = oc.tenant_id
+          WHERE oc.tenant_id = ? AND (oc.created_by_user_id = ? OR d.owner_id = ? OR cv.assigned_to_user_id = ?)
+        )))`
+    );
+    params.push(
+      user.userId,
+      tenantId,
+      user.userId,
+      tenantId,
+      user.userId,
+      tenantId,
+      user.userId,
+      tenantId,
+      user.userId,
+      user.userId,
+      user.userId
+    );
+  }
 
   if (entityType) {
     whereParts.push('entity_type = ?');
@@ -484,10 +578,12 @@ mediaRoutes.get('/', requireAuth, requireTenantContext, async (c) => {
 });
 
 /**
- * 6. Descarga autenticada directa aislada por tenant.
+ * 6. Descarga autenticada directa aislada por tenant (y por cartera si repRestricted).
  */
 mediaRoutes.get('/:id', requireAuth, requireTenantContext, async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const id = c.req.param('id').trim();
   const download = c.req.query('download') === '1';
 
@@ -499,6 +595,50 @@ mediaRoutes.get('/:id', requireAuth, requireTenantContext, async (c) => {
 
   if (!row) {
     return c.json({ error: 'Archivo no encontrado.' }, 404);
+  }
+
+  if (repRestricted && row.category !== 'logo' && row.uploaded_by_user_id !== user.userId) {
+    let allowed = false;
+    if (row.entity_type === 'deal' && row.entity_id) {
+      const own = await c.env.DB.prepare(
+        'SELECT 1 FROM deals WHERE id = ? AND tenant_id = ? AND owner_id = ?'
+      )
+        .bind(row.entity_id, tenantId, user.userId)
+        .first();
+      allowed = Boolean(own);
+    } else if (row.entity_type === 'payment' && row.entity_id) {
+      const own = await c.env.DB.prepare(
+        `SELECT 1 FROM deal_payments dp
+         JOIN deals d ON d.id = dp.deal_id AND d.tenant_id = dp.tenant_id
+         WHERE dp.id = ? AND dp.tenant_id = ? AND d.owner_id = ?`
+      )
+        .bind(row.entity_id, tenantId, user.userId)
+        .first();
+      allowed = Boolean(own);
+    } else if (row.entity_type === 'message' && row.entity_id) {
+      const own = await c.env.DB.prepare(
+        `SELECT 1 FROM messages m
+         JOIN conversations cv ON cv.id = m.conversation_id AND cv.tenant_id = m.tenant_id
+         WHERE m.id = ? AND m.tenant_id = ? AND cv.assigned_to_user_id = ?`
+      )
+        .bind(row.entity_id, tenantId, user.userId)
+        .first();
+      allowed = Boolean(own);
+    } else if (row.entity_type === 'order_confirmation' && row.entity_id) {
+      const own = await c.env.DB.prepare(
+        `SELECT 1 FROM order_confirmations oc
+         LEFT JOIN deals d ON d.id = oc.deal_id AND d.tenant_id = oc.tenant_id
+         LEFT JOIN conversations cv ON cv.id = oc.conversation_id AND cv.tenant_id = oc.tenant_id
+         WHERE oc.id = ? AND oc.tenant_id = ?
+           AND (oc.created_by_user_id = ? OR d.owner_id = ? OR cv.assigned_to_user_id = ?)`
+      )
+        .bind(row.entity_id, tenantId, user.userId, user.userId, user.userId)
+        .first();
+      allowed = Boolean(own);
+    }
+    if (!allowed) {
+      return c.json({ error: 'No tienes permiso para acceder a este archivo.' }, 403);
+    }
   }
 
   const bytes = await readMediaBytes(row, c.env.MEDIA);

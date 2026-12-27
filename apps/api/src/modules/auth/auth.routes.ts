@@ -13,6 +13,13 @@ import { decryptSecret, resolveSecretKeyMaterial } from '../../lib/crypto';
 import { createId } from '../../lib/ids';
 import { apiLogger } from '../../lib/logger';
 import { hashPassword, verifyPassword } from '../../lib/password';
+import {
+  clearRateLimit,
+  getClientIp,
+  isRateLimited,
+  recordRateLimitAttempt,
+  resolveAllowedAppOrigin,
+} from '../../lib/rate-limit';
 import { requireAuth } from '../../middleware/auth.middleware';
 import { ALL_CRM_MODULES, AppEnv, CrmModuleId, UserRole } from '../../types/env';
 
@@ -120,6 +127,33 @@ authRoutes.post('/login', async (c) => {
     );
   }
 
+  const clientIp = getClientIp(c.req);
+  const emailNorm = parsed.data.email.trim().toLowerCase();
+  const ipKey = `login:ip:${clientIp}`;
+  const acctKey = `login:acct:${emailNorm}`;
+
+  const [ipCheck, acctCheck] = await Promise.all([
+    isRateLimited(c.env.DB, ipKey),
+    isRateLimited(c.env.DB, acctKey),
+  ]);
+  if (ipCheck.blocked || acctCheck.blocked) {
+    const retryAfter = Math.max(ipCheck.retryAfterSec, acctCheck.retryAfterSec);
+    c.header('Retry-After', String(retryAfter));
+    apiLogger.warn('AUTH', 'LOGIN_RATE_LIMITED', {
+      ip: clientIp,
+      email: emailNorm,
+      retry_after: retryAfter,
+    });
+    return c.json(
+      {
+        error:
+          'Demasiados intentos fallidos. Espera unos minutos antes de volver a intentar.',
+        retry_after_seconds: retryAfter,
+      },
+      429
+    );
+  }
+
   const user = await c.env.DB.prepare(
     `SELECT id, email, password_hash, name, role, role_label, tenant_id, active,
             account_status, trial_ends_at, allowed_modules
@@ -130,8 +164,24 @@ authRoutes.post('/login', async (c) => {
     .first<UserDbRow>();
 
   if (!user) {
+    await Promise.all([
+      recordRateLimitAttempt({
+        db: c.env.DB,
+        key: ipKey,
+        maxAttempts: 20,
+        windowSeconds: 900,
+        blockSeconds: 900,
+      }),
+      recordRateLimitAttempt({
+        db: c.env.DB,
+        key: acctKey,
+        maxAttempts: 8,
+        windowSeconds: 900,
+        blockSeconds: 900,
+      }),
+    ]);
     apiLogger.warn('AUTH', 'LOGIN_USER_NOT_FOUND', {
-      email: parsed.data.email.trim().toLowerCase(),
+      email: emailNorm,
     });
     return c.json({ error: 'Correo o contraseña incorrectos.' }, 401);
   }
@@ -210,9 +260,27 @@ authRoutes.post('/login', async (c) => {
 
   const valid = await verifyPassword(parsed.data.password, user.password_hash);
   if (!valid) {
+    await Promise.all([
+      recordRateLimitAttempt({
+        db: c.env.DB,
+        key: ipKey,
+        maxAttempts: 20,
+        windowSeconds: 900,
+        blockSeconds: 900,
+      }),
+      recordRateLimitAttempt({
+        db: c.env.DB,
+        key: acctKey,
+        maxAttempts: 8,
+        windowSeconds: 900,
+        blockSeconds: 900,
+      }),
+    ]);
     apiLogger.warn('AUTH', 'LOGIN_INVALID_PASSWORD', { user_id: user.id });
     return c.json({ error: 'Correo o contraseña incorrectos.' }, 401);
   }
+
+  await clearRateLimit(c.env.DB, acctKey);
 
   const authPayload = {
     userId: user.id,
@@ -501,13 +569,31 @@ authRoutes.post('/change-password', requireAuth, async (c) => {
     return c.json({ error: 'Usuario no encontrado.' }, 404);
   }
 
+  const chPwdKey = `chpwd:user:${currentUser.userId}`;
+  const chPwdBlocked = await isRateLimited(c.env.DB, chPwdKey);
+  if (chPwdBlocked.blocked) {
+    c.header('Retry-After', String(chPwdBlocked.retryAfterSec));
+    return c.json(
+      { error: 'Demasiados intentos incorrectos. Intenta nuevamente más tarde.' },
+      429
+    );
+  }
+
   const matches = await verifyPassword(
     parsed.data.current_password,
     userRow.password_hash
   );
   if (!matches) {
+    await recordRateLimitAttempt({
+      db: c.env.DB,
+      key: chPwdKey,
+      maxAttempts: 8,
+      windowSeconds: 900,
+      blockSeconds: 900,
+    });
     return c.json({ error: 'La contraseña actual es incorrecta.' }, 401);
   }
+  await clearRateLimit(c.env.DB, chPwdKey);
 
   const nextHash = await hashPassword(parsed.data.new_password);
   const authPayload = {
@@ -689,6 +775,35 @@ authRoutes.post('/forgot-password', async (c) => {
   }
 
   const emailNorm = parsed.data.email.trim().toLowerCase();
+  const clientIp = getClientIp(c.req);
+  const [fpIp, fpAcct] = await Promise.all([
+    recordRateLimitAttempt({
+      db: c.env.DB,
+      key: `forgot:ip:${clientIp}`,
+      maxAttempts: 10,
+      windowSeconds: 900,
+      blockSeconds: 900,
+    }),
+    recordRateLimitAttempt({
+      db: c.env.DB,
+      key: `forgot:acct:${emailNorm}`,
+      maxAttempts: 5,
+      windowSeconds: 900,
+      blockSeconds: 900,
+    }),
+  ]);
+  if (!fpIp.allowed || !fpAcct.allowed) {
+    const retryAfter = Math.max(fpIp.retryAfterSec, fpAcct.retryAfterSec);
+    c.header('Retry-After', String(retryAfter));
+    return c.json(
+      {
+        error:
+          'Demasiadas solicitudes de recuperación. Espera unos minutos antes de reintentar.',
+      },
+      429
+    );
+  }
+
   const user = await c.env.DB.prepare(
     `SELECT id, email, name, tenant_id, active FROM users WHERE lower(email) = ?`
   )
@@ -717,11 +832,11 @@ authRoutes.post('/forgot-password', async (c) => {
       .bind(createId('prt'), user.id, tokenHash, expiresAt)
       .run();
 
-    const originHeader = c.req.header('Origin')?.trim();
-    const appBase =
-      originHeader && /^https?:\/\//i.test(originHeader)
-        ? originHeader.replace(/\/$/, '')
-        : 'https://entonsuite.monniagency.com';
+    const appBase = resolveAllowedAppOrigin({
+      reqOrigin: c.req.header('Origin'),
+      corsOrigins: c.env.CORS_ORIGINS,
+      appEnv: c.env.APP_ENV,
+    });
     const resetUrl = `${appBase}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
     // Intentar enviar correo vía Resend si la empresa configuró canal EMAIL
@@ -775,7 +890,6 @@ authRoutes.post('/forgot-password', async (c) => {
 
   return c.json({
     ok: true,
-    email_sent: emailSent,
     message:
       'Si tu correo está registrado, enviamos las instrucciones de recuperación. Si no tienes correo saliente configurado, tu administrador de agencia puede generarte un enlace directo en 1 clic.',
   });
@@ -786,6 +900,17 @@ authRoutes.post('/forgot-password', async (c) => {
  * Revoca todas las sesiones activas anteriores del usuario.
  */
 authRoutes.post('/reset-password', async (c) => {
+  const clientIp = getClientIp(c.req);
+  const resetIpKey = `reset:ip:${clientIp}`;
+  const resetBlocked = await isRateLimited(c.env.DB, resetIpKey);
+  if (resetBlocked.blocked) {
+    c.header('Retry-After', String(resetBlocked.retryAfterSec));
+    return c.json(
+      { error: 'Demasiados intentos inválidos. Espera unos minutos.' },
+      429
+    );
+  }
+
   const body = await c.req.json().catch(() => null);
   const parsed = resetPasswordConfirmSchema.safeParse(body);
   if (!parsed.success) {
@@ -815,6 +940,13 @@ authRoutes.post('/reset-password', async (c) => {
     }>();
 
   if (!tokenRow || tokenRow.used_at || tokenRow.active !== 1) {
+    await recordRateLimitAttempt({
+      db: c.env.DB,
+      key: resetIpKey,
+      maxAttempts: 15,
+      windowSeconds: 900,
+      blockSeconds: 900,
+    });
     return c.json(
       { error: 'El enlace de recuperación es inválido o ya fue utilizado.' },
       400

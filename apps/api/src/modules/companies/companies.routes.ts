@@ -41,9 +41,16 @@ companiesRoutes.use('*', requireAuth, requireTenantContext, requireModule('compa
 
 companiesRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const q = c.req.query('q')?.trim();
   const status = c.req.query('account_status')?.trim();
-  const ownerId = c.req.query('owner_id')?.trim();
+  const ownerIdParam = c.req.query('owner_id')?.trim();
+  const ownerId = repRestricted
+    ? user.userId
+    : ownerIdParam === 'me'
+      ? user.userId
+      : ownerIdParam;
   const industry = c.req.query('industry')?.trim();
   const page = Math.max(1, Number(c.req.query('page') || '1'));
   const pageSize = Math.min(100, Math.max(1, Number(c.req.query('page_size') || '25')));
@@ -192,6 +199,8 @@ companiesRoutes.post('/', async (c) => {
  */
 companiesRoutes.get('/:id', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const companyId = c.req.param('id');
 
   const company = await c.env.DB.prepare(
@@ -205,6 +214,12 @@ companiesRoutes.get('/:id', async (c) => {
 
   if (!company) {
     return c.json({ error: 'Empresa no encontrada.' }, 404);
+  }
+  if (repRestricted && company.owner_id !== user.userId) {
+    return c.json(
+      { error: 'Solo puedes acceder a tus propias empresas asignadas.' },
+      403
+    );
   }
 
   const [contactsRes, dealsRes, tagsRes, timelineRes] = await Promise.all([
@@ -303,6 +318,8 @@ companiesRoutes.get('/:id', async (c) => {
 
 companiesRoutes.patch('/:id', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const companyId = c.req.param('id');
   const body = await c.req.json().catch(() => null);
   const parsed = patchCompanySchema.safeParse(body);
@@ -322,12 +339,20 @@ companiesRoutes.patch('/:id', async (c) => {
   if (!existing) {
     return c.json({ error: 'Empresa no encontrada.' }, 404);
   }
+  if (repRestricted && existing.owner_id !== user.userId) {
+    return c.json({ error: 'Solo puedes editar tus propias empresas.' }, 403);
+  }
 
   const d = parsed.data;
   const nextDomain =
     d.domain !== undefined
       ? normalizeDomain(d.domain)
       : (existing.domain as string | null);
+  const nextOwnerId = repRestricted
+    ? existing.owner_id
+    : d.owner_id !== undefined
+      ? d.owner_id
+      : existing.owner_id;
 
   await c.env.DB.prepare(
     `UPDATE companies
@@ -348,7 +373,7 @@ companiesRoutes.patch('/:id', async (c) => {
       d.country !== undefined ? d.country?.trim() || null : existing.country,
       d.city !== undefined ? d.city?.trim() || null : existing.city,
       d.account_status ?? existing.account_status,
-      d.owner_id !== undefined ? d.owner_id : existing.owner_id,
+      nextOwnerId,
       d.custom_fields !== undefined
         ? JSON.stringify(d.custom_fields)
         : existing.custom_fields_json,
@@ -362,15 +387,25 @@ companiesRoutes.patch('/:id', async (c) => {
 
 companiesRoutes.delete('/:id', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const companyId = c.req.param('id');
 
-  const res = await c.env.DB.prepare(
-    `UPDATE companies
-     SET deleted_at = datetime('now'), updated_at = datetime('now')
-     WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`
-  )
-    .bind(companyId, tenantId)
-    .run();
+  const res = repRestricted
+    ? await c.env.DB.prepare(
+        `UPDATE companies
+         SET deleted_at = datetime('now'), updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ? AND owner_id = ? AND deleted_at IS NULL`
+      )
+        .bind(companyId, tenantId, user.userId)
+        .run()
+    : await c.env.DB.prepare(
+        `UPDATE companies
+         SET deleted_at = datetime('now'), updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`
+      )
+        .bind(companyId, tenantId)
+        .run();
 
   if ((res.meta.changes ?? 0) === 0) {
     return c.json({ error: 'Empresa no encontrada.' }, 404);

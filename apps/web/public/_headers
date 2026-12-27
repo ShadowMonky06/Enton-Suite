@@ -1,0 +1,6 @@
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), geolocation=(), payment=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://api-entonsuite.monniagency.com; media-src 'self' blob: https://api-entonsuite.monniagency.com; connect-src 'self' https://api-entonsuite.monniagency.com wss://api-entonsuite.monniagency.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'

@@ -2540,7 +2540,7 @@ export const apiClient = {
     }),
 
   forgotPassword: (email: string) =>
-    request<{ ok: boolean; email_sent: boolean; message: string }>(
+    request<{ ok: boolean; email_sent?: boolean; message: string }>(
       '/api/v1/auth/forgot-password',
       {
         method: 'POST',

@@ -26,14 +26,23 @@ const patchProductSchema = createProductSchema.partial();
 const addDealItemSchema = z.object({
   product_id: z.string().nullable().optional(),
   description: z.string().min(1, 'La descripción del ítem es obligatoria.').max(200),
-  quantity: z.number().positive().default(1),
-  unit_price_cents: z.number().int().nonnegative(),
+  quantity: z
+    .number()
+    .int('La cantidad debe ser un número entero.')
+    .min(1, 'La cantidad mínima es 1.')
+    .max(10_000, 'La cantidad máxima por ítem es 10,000.')
+    .default(1),
+  unit_price_cents: z.number().int().min(0).max(100_000_000),
   discount_pct: z.number().min(0).max(100).default(0),
   sync_deal_amount: z.boolean().default(true),
 });
 
 const createPaymentSchema = z.object({
-  amount_cents: z.number().int().positive('El monto del abono debe ser mayor a 0.'),
+  amount_cents: z
+    .number()
+    .int()
+    .positive('El monto del abono debe ser mayor a 0.')
+    .max(100_000_000, 'El monto excede el máximo permitido.'),
   payment_method: z
     .enum(['YAPE_PLIN', 'TRANSFER', 'CARD', 'CASH', 'LINK', 'OTHER'])
     .default('YAPE_PLIN'),
@@ -247,9 +256,51 @@ catalogRoutes.post('/deals/:dealId/items', async (c) => {
   }
 
   const d = parsed.data;
+  let resolvedUnitPriceCents = d.unit_price_cents;
+  let resolvedDescription = d.description.trim();
+
+  if (d.product_id) {
+    const product = await c.env.DB.prepare(
+      `SELECT id, name, unit_price_cents
+       FROM products
+       WHERE id = ? AND tenant_id = ? AND active = 1`
+    )
+      .bind(d.product_id, tenantId)
+      .first<{ id: string; name: string; unit_price_cents: number }>();
+
+    if (!product) {
+      return c.json(
+        { error: 'Producto no encontrado o inactivo en esta empresa.' },
+        404
+      );
+    }
+
+    // Los precios de productos de catálogo se calculan en el servidor para asesores
+    resolvedUnitPriceCents =
+      user.role === 'CLIENT_MEMBER'
+        ? Number(product.unit_price_cents)
+        : d.unit_price_cents;
+    if (!resolvedDescription) {
+      resolvedDescription = product.name;
+    }
+  }
+
+  if (user.role === 'CLIENT_MEMBER' && d.discount_pct > 0) {
+    return c.json(
+      {
+        error:
+          'Solo el propietario o la agencia pueden aplicar descuentos manuales sobre ítems.',
+      },
+      403
+    );
+  }
+
+  const effectiveDiscountPct = user.role === 'CLIENT_MEMBER' ? 0 : d.discount_pct;
   const lineTotalCents = Math.max(
     0,
-    Math.round(d.quantity * d.unit_price_cents * (1 - d.discount_pct / 100))
+    Math.round(
+      d.quantity * resolvedUnitPriceCents * (1 - effectiveDiscountPct / 100)
+    )
   );
   const maxPosRow = await c.env.DB.prepare(
     'SELECT COALESCE(MAX(position), -1) AS max_pos FROM deal_items WHERE tenant_id = ? AND deal_id = ?'
@@ -268,10 +319,10 @@ catalogRoutes.post('/deals/:dealId/items', async (c) => {
       tenantId,
       dealId,
       d.product_id || null,
-      d.description.trim(),
+      resolvedDescription,
       d.quantity,
-      d.unit_price_cents,
-      d.discount_pct,
+      resolvedUnitPriceCents,
+      effectiveDiscountPct,
       lineTotalCents,
       Number(maxPosRow?.max_pos ?? -1) + 1
     )
@@ -428,7 +479,7 @@ catalogRoutes.get('/deals/:dealId/payments', async (c) => {
   });
 });
 
-catalogRoutes.post('/deals/:dealId/payments', async (c) => {
+catalogRoutes.post('/deals/:dealId/payments', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
   const repRestricted = c.get('repRestricted');

@@ -5,7 +5,7 @@ import {
   formatMoneyFromCents,
   getContactWhatsAppDisplay,
 } from '../../lib/formatters';
-import { renderQrSvgString } from '../../lib/qrCode';
+import { generateQrMatrix, renderQrSvgString } from '../../lib/qrCode';
 import { FulfillmentItem } from '../../types/api';
 
 type LabelLayoutMode = 'thermal_100x150' | 'a4_4up';
@@ -332,14 +332,6 @@ function buildPrintableHtml(params: {
 </head>
 <body>
   <main class="sheet">${cardsHtml}</main>
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        window.focus();
-        window.print();
-      }, 150);
-    };
-  </script>
 </body>
 </html>`;
 }
@@ -380,12 +372,23 @@ export const ShippingLabelsModal: React.FC<ShippingLabelsModalProps> = ({
   );
 
   const previewQrs = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, { total: number; pathD: string }>();
     for (const item of items) {
       try {
-        map.set(item.id, renderQrSvgString(buildTrackUrl(item), 84));
+        const matrix = generateQrMatrix(buildTrackUrl(item));
+        const n = matrix.length;
+        const quiet = 4;
+        const paths: string[] = [];
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            if (matrix[r][c]) {
+              paths.push(`M${c + quiet},${r + quiet}h1v1h-1z`);
+            }
+          }
+        }
+        map.set(item.id, { total: n + quiet * 2, pathD: paths.join('') });
       } catch {
-        map.set(item.id, '');
+        // fallback icon
       }
     }
     return map;
@@ -425,6 +428,10 @@ export const ShippingLabelsModal: React.FC<ShippingLabelsModalProps> = ({
       win.document.open();
       win.document.write(html);
       win.document.close();
+      setTimeout(() => {
+        win.focus();
+        win.print();
+      }, 180);
     } else {
       // Fallback limpio vía iframe oculto si el navegador bloqueó ventanas emergentes
       const iframe = document.createElement('iframe');
@@ -542,7 +549,7 @@ export const ShippingLabelsModal: React.FC<ShippingLabelsModalProps> = ({
               item.balance_due_cents ?? item.gross_revenue_cents;
             const hasCod =
               balanceDue > 0 && item.fulfillment_status !== 'returned';
-            const qrSvg = previewQrs.get(item.id) || '';
+            const qrData = previewQrs.get(item.id) || null;
 
             return (
               <div
@@ -655,11 +662,25 @@ export const ShippingLabelsModal: React.FC<ShippingLabelsModalProps> = ({
                   </div>
 
                   <div className="shrink-0 text-center">
-                    {qrSvg ? (
-                      <div
-                        className="inline-block border border-black bg-white"
-                        dangerouslySetInnerHTML={{ __html: qrSvg }}
-                      />
+                    {qrData ? (
+                      <div className="inline-block border border-black bg-white">
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox={`0 0 ${qrData.total} ${qrData.total}`}
+                          width={84}
+                          height={84}
+                          shapeRendering="crispEdges"
+                          role="img"
+                          aria-label="Código QR de seguimiento"
+                        >
+                          <rect
+                            width={qrData.total}
+                            height={qrData.total}
+                            fill="#ffffff"
+                          />
+                          <path d={qrData.pathD} fill="#000000" />
+                        </svg>
+                      </div>
                     ) : (
                       <QrCode className="h-16 w-16 text-black" />
                     )}

@@ -43,7 +43,7 @@ const createDealSchema = z.object({
   company_id: z.string().nullable().optional(),
   primary_contact_id: z.string().nullable().optional(),
   owner_id: z.string().nullable().optional(),
-  amount_cents: z.number().int().nonnegative().default(0),
+  amount_cents: z.number().int().min(0).max(100_000_000).default(0),
   currency: z.string().min(3).max(5).optional(),
   expected_close_date: z.string().nullable().optional(),
   source: sourceEnum.default('MANUAL'),
@@ -566,6 +566,26 @@ dealsRoutes.patch('/:id', async (c) => {
   }
 
   const d = parsed.data;
+  if (
+    user.role === 'CLIENT_MEMBER' &&
+    String(existing.status) === 'won' &&
+    d.amount_cents !== undefined &&
+    d.amount_cents !== Number(existing.amount_cents)
+  ) {
+    return c.json(
+      {
+        error:
+          'Solo el propietario o la agencia pueden modificar el monto de un negocio ya ganado.',
+      },
+      403
+    );
+  }
+  const nextOwnerId = repRestricted
+    ? existing.owner_id
+    : d.owner_id !== undefined
+      ? d.owner_id
+      : existing.owner_id;
+
   await c.env.DB.prepare(
     `UPDATE deals
      SET title = ?, company_id = ?, primary_contact_id = ?, owner_id = ?,
@@ -579,7 +599,7 @@ dealsRoutes.patch('/:id', async (c) => {
       d.primary_contact_id !== undefined
         ? d.primary_contact_id
         : existing.primary_contact_id,
-      d.owner_id !== undefined ? d.owner_id : existing.owner_id,
+      nextOwnerId,
       d.amount_cents ?? existing.amount_cents,
       d.currency?.toUpperCase() ?? existing.currency,
       d.expected_close_date !== undefined
@@ -701,6 +721,7 @@ dealsRoutes.patch('/:id/move', async (c) => {
           payload: parsed.data.won_sale,
           deductStock: true,
           soldAtIso: nextClosedAt?.replace('T', ' ').slice(0, 19),
+          actorRole: user.role,
         });
       } catch (err) {
         if (err instanceof OfferSaleValidationError) {
@@ -1019,6 +1040,7 @@ dealsRoutes.post('/:id/offer-sales', async (c) => {
       soldAtIso: deal.closed_at
         ? deal.closed_at.replace('T', ' ').slice(0, 19)
         : undefined,
+      actorRole: user.role,
     });
 
     await c.env.DB.batch([

@@ -11,9 +11,11 @@ import { dispatchTenantNotification } from '../../lib/notifications-engine';
 import {
   bytesToBase64,
   extensionForMime,
+  matchesMagicBytes,
   MAX_BYTES_D1_FALLBACK,
   sanitizeFilename,
 } from '../../lib/media-storage';
+import { getClientIp, recordRateLimitAttempt } from '../../lib/rate-limit';
 import { AppEnv } from '../../types/env';
 
 const ALLOWED_VOUCHER_TYPES = new Set([
@@ -59,7 +61,7 @@ const submitConfirmationSchema = z.object({
   payment_mode: z
     .enum(['cod', 'yape_plin', 'transfer', 'card', 'other'])
     .default('cod'),
-  paid_amount_cents: z.number().int().nonnegative().optional().default(0),
+  paid_amount_cents: z.number().int().min(0).max(50_000_000).optional().default(0),
   payment_reference_code: z.string().max(120).nullable().optional(),
   voucher_media_id: z.string().max(80).nullable().optional(),
   customer_notes: z.string().max(400).nullable().optional(),
@@ -257,8 +259,34 @@ publicConfirmRoutes.post('/:token/voucher', async (c) => {
     return c.json({ error: 'Enlace inválido.' }, 400);
   }
 
+  const clientIp = getClientIp(c.req);
+  const [ipLimit, tokenLimit] = await Promise.all([
+    recordRateLimitAttempt({
+      db: c.env.DB,
+      key: `pub_voucher:ip:${clientIp}`,
+      maxAttempts: 20,
+      windowSeconds: 900,
+      blockSeconds: 900,
+    }),
+    recordRateLimitAttempt({
+      db: c.env.DB,
+      key: `pub_voucher:tok:${token}`,
+      maxAttempts: 10,
+      windowSeconds: 900,
+      blockSeconds: 900,
+    }),
+  ]);
+  if (!ipLimit.allowed || !tokenLimit.allowed) {
+    const wait = Math.max(ipLimit.retryAfterSec, tokenLimit.retryAfterSec);
+    c.header('Retry-After', String(wait));
+    return c.json(
+      { error: 'Demasiadas subidas de comprobante. Espera unos minutos.' },
+      429
+    );
+  }
+
   const conf = await c.env.DB.prepare(
-    `SELECT id, tenant_id, status, expires_at
+    `SELECT id, tenant_id, status, expires_at, voucher_media_id
      FROM order_confirmations
      WHERE token = ?
      LIMIT 1`
@@ -269,6 +297,7 @@ publicConfirmRoutes.post('/:token/voucher', async (c) => {
       tenant_id: string;
       status: string;
       expires_at: string;
+      voucher_media_id: string | null;
     }>();
 
   if (!conf) {
@@ -314,6 +343,36 @@ publicConfirmRoutes.post('/:token/voucher', async (c) => {
       },
       400
     );
+  }
+
+  if (!matchesMagicBytes(bytes, normalizedType)) {
+    return c.json(
+      {
+        error:
+          'El archivo no corresponde a una imagen JPG, PNG, WebP o PDF válida.',
+      },
+      400
+    );
+  }
+
+  // Si ya había un comprobante previo en esta confirmación pendiente, limpiarlo para no acumular huérfanos
+  if (conf.voucher_media_id) {
+    const prevMedia = await c.env.DB.prepare(
+      `SELECT id, storage_backend, r2_key FROM media_files
+       WHERE id = ? AND tenant_id = ? AND entity_type = 'order_confirmation' AND entity_id = ?`
+    )
+      .bind(conf.voucher_media_id, conf.tenant_id, conf.id)
+      .first<{ id: string; storage_backend: string; r2_key: string | null }>();
+    if (prevMedia) {
+      if (prevMedia.storage_backend === 'r2' && prevMedia.r2_key && c.env.MEDIA) {
+        await c.env.MEDIA.delete(prevMedia.r2_key).catch(() => undefined);
+      }
+      await c.env.DB.prepare(
+        `DELETE FROM media_files WHERE id = ? AND tenant_id = ?`
+      )
+        .bind(prevMedia.id, conf.tenant_id)
+        .run();
+    }
   }
 
   const mediaId = createId('med');
@@ -385,6 +444,22 @@ publicConfirmRoutes.post('/:token', async (c) => {
   const token = c.req.param('token')?.trim();
   if (!token || token.length < 8) {
     return c.json({ error: 'Enlace inválido.' }, 400);
+  }
+
+  const clientIp = getClientIp(c.req);
+  const submitLimit = await recordRateLimitAttempt({
+    db: c.env.DB,
+    key: `pub_confirm:ip:${clientIp}`,
+    maxAttempts: 20,
+    windowSeconds: 900,
+    blockSeconds: 900,
+  });
+  if (!submitLimit.allowed) {
+    c.header('Retry-After', String(submitLimit.retryAfterSec));
+    return c.json(
+      { error: 'Demasiados envíos desde esta conexión. Intenta más tarde.' },
+      429
+    );
   }
 
   const body = await c.req.json().catch(() => null);

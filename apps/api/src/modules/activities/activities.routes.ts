@@ -97,7 +97,10 @@ activitiesRoutes.get('/', async (c) => {
       whereParts.push('a.type = ?');
       params.push(type);
     }
-    if (assignedTo) {
+    if (repRestricted) {
+      whereParts.push('(a.assigned_to_user_id = ? OR a.actor_user_id = ?)');
+      params.push(user.userId, user.userId);
+    } else if (assignedTo) {
       whereParts.push('a.assigned_to_user_id = ?');
       params.push(assignedTo);
     }
@@ -247,6 +250,8 @@ activitiesRoutes.post('/', async (c) => {
 
 activitiesRoutes.patch('/:id', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const activityId = c.req.param('id');
   const body = await c.req.json().catch(() => null);
   const parsed = patchActivitySchema.safeParse(body);
@@ -266,6 +271,16 @@ activitiesRoutes.patch('/:id', async (c) => {
   if (!existing) {
     return c.json({ error: 'Actividad no encontrada.' }, 404);
   }
+  if (
+    repRestricted &&
+    existing.assigned_to_user_id !== user.userId &&
+    existing.actor_user_id !== user.userId
+  ) {
+    return c.json(
+      { error: 'Solo puedes modificar tus propias actividades.' },
+      403
+    );
+  }
 
   const d = parsed.data;
   const nextCompletedAt =
@@ -274,6 +289,11 @@ activitiesRoutes.patch('/:id', async (c) => {
       : d.completed
         ? new Date().toISOString()
         : null;
+  const nextAssignedTo = repRestricted
+    ? existing.assigned_to_user_id
+    : d.assigned_to_user_id !== undefined
+      ? d.assigned_to_user_id
+      : existing.assigned_to_user_id;
 
   await c.env.DB.prepare(
     `UPDATE activities
@@ -286,9 +306,7 @@ activitiesRoutes.patch('/:id', async (c) => {
       d.body !== undefined ? d.body.trim() : existing.body,
       d.due_at !== undefined ? d.due_at : existing.due_at,
       d.priority ?? existing.priority,
-      d.assigned_to_user_id !== undefined
-        ? d.assigned_to_user_id
-        : existing.assigned_to_user_id,
+      nextAssignedTo,
       nextCompletedAt,
       activityId,
       tenantId
@@ -300,16 +318,33 @@ activitiesRoutes.patch('/:id', async (c) => {
 
 activitiesRoutes.patch('/:id/complete', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const activityId = c.req.param('id');
 
   const existing = await c.env.DB.prepare(
-    'SELECT id, completed_at FROM activities WHERE id = ? AND tenant_id = ?'
+    'SELECT id, completed_at, assigned_to_user_id, actor_user_id FROM activities WHERE id = ? AND tenant_id = ?'
   )
     .bind(activityId, tenantId)
-    .first<{ id: string; completed_at: string | null }>();
+    .first<{
+      id: string;
+      completed_at: string | null;
+      assigned_to_user_id: string | null;
+      actor_user_id: string | null;
+    }>();
 
   if (!existing) {
     return c.json({ error: 'Actividad no encontrada.' }, 404);
+  }
+  if (
+    repRestricted &&
+    existing.assigned_to_user_id !== user.userId &&
+    existing.actor_user_id !== user.userId
+  ) {
+    return c.json(
+      { error: 'Solo puedes completar tus propias actividades.' },
+      403
+    );
   }
 
   const nextCompleted = existing.completed_at ? null : new Date().toISOString();
@@ -324,13 +359,23 @@ activitiesRoutes.patch('/:id/complete', async (c) => {
 
 activitiesRoutes.delete('/:id', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const activityId = c.req.param('id');
 
-  const res = await c.env.DB.prepare(
-    `DELETE FROM activities WHERE id = ? AND tenant_id = ? AND type != 'system_event'`
-  )
-    .bind(activityId, tenantId)
-    .run();
+  const res = repRestricted
+    ? await c.env.DB.prepare(
+        `DELETE FROM activities
+         WHERE id = ? AND tenant_id = ? AND type != 'system_event'
+           AND (assigned_to_user_id = ? OR actor_user_id = ?)`
+      )
+        .bind(activityId, tenantId, user.userId, user.userId)
+        .run()
+    : await c.env.DB.prepare(
+        `DELETE FROM activities WHERE id = ? AND tenant_id = ? AND type != 'system_event'`
+      )
+        .bind(activityId, tenantId)
+        .run();
 
   if ((res.meta.changes ?? 0) === 0) {
     return c.json(

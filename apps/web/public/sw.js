@@ -80,7 +80,11 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/inbox';
+  const rawUrl = (event.notification.data && event.notification.data.url) || '/inbox';
+  const targetUrl =
+    typeof rawUrl === 'string' && rawUrl.startsWith('/') && !rawUrl.startsWith('//')
+      ? rawUrl
+      : '/inbox';
 
   event.waitUntil(
     self.clients

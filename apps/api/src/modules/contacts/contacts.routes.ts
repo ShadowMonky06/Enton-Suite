@@ -668,7 +668,11 @@ contactsRoutes.patch('/:id', async (c) => {
       d.external_lead_id !== undefined
         ? d.external_lead_id?.trim() || null
         : existing.external_lead_id,
-      d.owner_id !== undefined ? d.owner_id : existing.owner_id,
+      repRestricted
+        ? existing.owner_id
+        : d.owner_id !== undefined
+          ? d.owner_id
+          : existing.owner_id,
       d.custom_fields !== undefined
         ? JSON.stringify(d.custom_fields)
         : existing.custom_fields_json,

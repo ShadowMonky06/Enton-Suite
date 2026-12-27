@@ -21,6 +21,7 @@ import {
 import { computeWhatsAppWindow } from '../../lib/whatsapp-meta';
 import {
   requireAuth,
+  requireOwnerOrAgency,
   requireTenantContext,
 } from '../../middleware/auth.middleware';
 import { AppEnv } from '../../types/env';
@@ -31,7 +32,7 @@ const createConfirmationSchema = z.object({
   deal_id: z.string().min(1).nullable().optional(),
   deal_offer_sale_id: z.string().min(1).nullable().optional(),
   order_summary_text: z.string().max(600).optional(),
-  expected_amount_cents: z.number().int().nonnegative().optional(),
+  expected_amount_cents: z.number().int().min(0).max(100_000_000).optional(),
   expires_in_days: z.number().int().min(1).max(30).optional().default(7),
   send_to_conversation: z.boolean().optional().default(false),
   custom_message: z.string().max(1000).optional(),
@@ -40,7 +41,7 @@ const createConfirmationSchema = z.object({
 
 const applyPaymentSchema = z.object({
   deal_id: z.string().min(1).optional(),
-  amount_cents: z.number().int().positive().optional(),
+  amount_cents: z.number().int().positive().max(100_000_000).optional(),
   payment_method: z
     .enum(['YAPE_PLIN', 'TRANSFER', 'CARD', 'CASH', 'LINK', 'OTHER'])
     .optional(),
@@ -81,6 +82,8 @@ confirmationsRoutes.use('*', requireAuth, requireTenantContext);
 // 1. Listar confirmaciones de pedido del tenant (con filtro por conversación, deal, venta o estado)
 confirmationsRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const conversationId = c.req.query('conversation_id')?.trim();
   const dealId = c.req.query('deal_id')?.trim();
   const saleId = c.req.query('deal_offer_sale_id')?.trim();
@@ -92,6 +95,15 @@ confirmationsRoutes.get('/', async (c) => {
 
   const whereParts = ['oc.tenant_id = ?'];
   const params: unknown[] = [tenantId];
+
+  if (repRestricted) {
+    whereParts.push(
+      `(oc.created_by_user_id = ?
+        OR oc.deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND owner_id = ?)
+        OR oc.conversation_id IN (SELECT id FROM conversations WHERE tenant_id = ? AND assigned_to_user_id = ?))`
+    );
+    params.push(user.userId, tenantId, user.userId, tenantId, user.userId);
+  }
 
   if (conversationId) {
     whereParts.push('oc.conversation_id = ?');
@@ -521,7 +533,7 @@ confirmationsRoutes.post('/', async (c) => {
 });
 
 // 3. Validar voucher confirmado por cliente y registrar abono real en Caja (deal_payments) en 1 clic
-confirmationsRoutes.post('/:id/apply-payment', async (c) => {
+confirmationsRoutes.post('/:id/apply-payment', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const user = c.get('user');
   const id = c.req.param('id').trim();

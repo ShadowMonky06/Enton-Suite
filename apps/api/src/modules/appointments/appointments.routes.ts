@@ -240,9 +240,11 @@ appointmentsRoutes.patch('/:id', async (c) => {
       d.title?.trim() ?? existing.title,
       d.contact_id !== undefined ? d.contact_id : existing.contact_id,
       d.deal_id !== undefined ? d.deal_id : existing.deal_id,
-      d.assigned_to_user_id !== undefined
-        ? d.assigned_to_user_id
-        : existing.assigned_to_user_id,
+      repRestricted
+        ? existing.assigned_to_user_id
+        : d.assigned_to_user_id !== undefined
+          ? d.assigned_to_user_id
+          : existing.assigned_to_user_id,
       d.starts_at ? d.starts_at.replace('T', ' ').slice(0, 19) : existing.starts_at,
       d.ends_at ? d.ends_at.replace('T', ' ').slice(0, 19) : existing.ends_at,
       d.status ?? existing.status,

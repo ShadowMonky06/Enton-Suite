@@ -1672,7 +1672,7 @@ addonsRoutes.patch(
         `UPDATE growth_goals
          SET revenue_target = ?, net_profit_target = ?, roas_target = ?,
              max_cpa_target = ?, min_emq_target = ?, updated_at = datetime('now')
-         WHERE id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
         .bind(
           d.revenue_target,
@@ -1680,7 +1680,8 @@ addonsRoutes.patch(
           d.roas_target,
           d.max_cpa_target,
           d.min_emq_target,
-          existing.id
+          existing.id,
+          tenantId
         )
         .run();
     } else {

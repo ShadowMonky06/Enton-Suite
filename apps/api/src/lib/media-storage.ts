@@ -94,15 +94,102 @@ export interface HydratedMediaSummary {
   created_at: string;
 }
 
+/**
+ * Verifica que los bytes reales del archivo (magic bytes) coincidan con el MIME
+ * declarado, evitando archivos disfrazados (ej. HTML, SVG o PHP enviados como PNG/PDF).
+ */
+export function matchesMagicBytes(bytes: Uint8Array, contentType: string): boolean {
+  const normalized = contentType.split(';')[0].trim().toLowerCase();
+  if (bytes.byteLength < 4) return false;
+  const b = bytes;
+
+  switch (normalized) {
+    case 'image/png':
+      return b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+    case 'image/jpeg':
+      return b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+    case 'image/gif':
+      return b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38;
+    case 'image/webp':
+      return (
+        bytes.byteLength >= 12 &&
+        b[0] === 0x52 &&
+        b[1] === 0x49 &&
+        b[2] === 0x46 &&
+        b[3] === 0x46 &&
+        b[8] === 0x57 &&
+        b[9] === 0x45 &&
+        b[10] === 0x42 &&
+        b[11] === 0x50
+      );
+    case 'application/pdf':
+      return b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46; // %PDF
+    case 'audio/ogg':
+      return b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53; // OggS
+    case 'audio/mpeg':
+      return (
+        (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) || // ID3
+        (b[0] === 0xff && (b[1] & 0xe0) === 0xe0) // MPEG frame sync
+      );
+    case 'audio/webm':
+      return b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3; // EBML
+    case 'audio/aac':
+      return (
+        (b[0] === 0xff && (b[1] & 0xf0) === 0xf0) || // ADTS
+        (b[0] === 0x41 && b[1] === 0x44 && b[2] === 0x49 && b[3] === 0x46) // ADIF
+      );
+    case 'audio/amr':
+      return (
+        bytes.byteLength >= 6 &&
+        b[0] === 0x23 &&
+        b[1] === 0x21 &&
+        b[2] === 0x41 &&
+        b[3] === 0x4d &&
+        b[4] === 0x52
+      ); // #!AMR
+    case 'video/mp4':
+    case 'video/3gpp':
+    case 'audio/mp4':
+      return (
+        bytes.byteLength >= 8 &&
+        b[4] === 0x66 &&
+        b[5] === 0x74 &&
+        b[6] === 0x79 &&
+        b[7] === 0x70
+      ); // ....ftyp
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+      return b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04; // PK.. (ZIP/OOXML)
+    case 'text/plain':
+    case 'text/csv': {
+      // Rechazar archivos con bytes nulos o etiquetas HTML/SVG/PHP ejecutables
+      const sample = bytes.subarray(0, Math.min(bytes.byteLength, 1024));
+      for (let i = 0; i < sample.length; i++) {
+        if (sample[i] === 0x00) return false;
+      }
+      const headText = new TextDecoder().decode(sample);
+      return !/(<\s*(script|svg|html|iframe|object|embed|meta|body|!\s*doctype)|\<\?php)/i.test(
+        headText
+      );
+    }
+    default:
+      return false;
+  }
+}
+
 export function sanitizeFilename(raw: string, contentType: string): string {
-  const base = raw
+  const normalized = contentType.split(';')[0].trim().toLowerCase();
+  const ext = MIME_TO_EXT[normalized] ?? 'bin';
+  // Quitar rutas, eliminar la última extensión y sustituir cualquier punto restante
+  // para impedir dobles extensiones peligrosas como `foto.jpg.php` o `doc.pdf.html`.
+  const stem = raw
     .replace(/[/\\]/g, '_')
-    .replace(/[^\w.\-\s()]/g, '')
-    .trim()
-    .slice(0, 120);
-  if (base && base.includes('.')) return base;
-  const ext = MIME_TO_EXT[contentType] ?? 'bin';
-  return `${base || 'archivo'}.${ext}`;
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 80);
+  return `${stem || 'archivo'}.${ext}`;
 }
 
 export function extensionForMime(contentType: string): string {
@@ -263,6 +350,9 @@ export async function storeInboundMediaBytes(params: {
   }
   const sizeBytes = params.bytes.byteLength;
   if (sizeBytes <= 0) return null;
+  if (!matchesMagicBytes(params.bytes, normalizedType)) {
+    return null;
+  }
 
   const hasR2 = Boolean(params.mediaBucket);
   const maxAllowed = hasR2 ? MAX_BYTES_R2 : MAX_BYTES_D1_FALLBACK;

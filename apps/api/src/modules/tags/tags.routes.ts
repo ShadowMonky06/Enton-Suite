@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createId } from '../../lib/ids';
 import {
   requireAuth,
+  requireOwnerOrAgency,
   requireTenantContext,
 } from '../../middleware/auth.middleware';
 import { AppEnv } from '../../types/env';
@@ -69,7 +70,32 @@ tagsRoutes.post('/', async (c) => {
   return c.json({ tag: { id, name, color: parsed.data.color } }, 201);
 });
 
-tagsRoutes.delete('/:id', async (c) => {
+async function verifyEntityTagAccess(params: {
+  db: D1Database;
+  tenantId: string;
+  entityType: 'company' | 'contact' | 'deal';
+  entityId: string;
+  repRestricted: boolean;
+  userId: string;
+}): Promise<'ok' | 'not_found' | 'forbidden'> {
+  const table =
+    params.entityType === 'company'
+      ? 'companies'
+      : params.entityType === 'contact'
+        ? 'contacts'
+        : 'deals';
+  const row = await params.db
+    .prepare(
+      `SELECT id, owner_id FROM ${table} WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`
+    )
+    .bind(params.entityId, params.tenantId)
+    .first<{ id: string; owner_id: string | null }>();
+  if (!row) return 'not_found';
+  if (params.repRestricted && row.owner_id !== params.userId) return 'forbidden';
+  return 'ok';
+}
+
+tagsRoutes.delete('/:id', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');
   const tagId = c.req.param('id');
 
@@ -88,6 +114,8 @@ tagsRoutes.delete('/:id', async (c) => {
 
 tagsRoutes.post('/assign', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const body = await c.req.json().catch(() => null);
   const parsed = assignTagSchema.safeParse(body);
   if (!parsed.success) {
@@ -101,6 +129,21 @@ tagsRoutes.post('/assign', async (c) => {
     .first();
   if (!tag) {
     return c.json({ error: 'Etiqueta no encontrada.' }, 404);
+  }
+
+  const access = await verifyEntityTagAccess({
+    db: c.env.DB,
+    tenantId,
+    entityType: parsed.data.entity_type,
+    entityId: parsed.data.entity_id,
+    repRestricted,
+    userId: user.userId,
+  });
+  if (access === 'not_found') {
+    return c.json({ error: 'Registro destino no encontrado.' }, 404);
+  }
+  if (access === 'forbidden') {
+    return c.json({ error: 'Solo puedes etiquetar tus propios registros.' }, 403);
   }
 
   await c.env.DB.prepare(
@@ -120,10 +163,24 @@ tagsRoutes.post('/assign', async (c) => {
 
 tagsRoutes.delete('/assign', async (c) => {
   const tenantId = c.get('tenantId');
+  const user = c.get('user');
+  const repRestricted = c.get('repRestricted');
   const body = await c.req.json().catch(() => null);
   const parsed = assignTagSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Datos inválidos.' }, 400);
+  }
+
+  const access = await verifyEntityTagAccess({
+    db: c.env.DB,
+    tenantId,
+    entityType: parsed.data.entity_type,
+    entityId: parsed.data.entity_id,
+    repRestricted,
+    userId: user.userId,
+  });
+  if (access === 'forbidden') {
+    return c.json({ error: 'Solo puedes modificar tus propios registros.' }, 403);
   }
 
   await c.env.DB.prepare(

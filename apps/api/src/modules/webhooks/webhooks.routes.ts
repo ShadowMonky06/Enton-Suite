@@ -62,7 +62,7 @@ const leadWebhookSchema = z.object({
   utm_campaign: z.string().nullable().optional(),
   external_lead_id: z.string().nullable().optional(),
   deal_title: z.string().nullable().optional(),
-  amount_cents: z.number().int().nonnegative().default(0),
+  amount_cents: z.number().int().min(0).max(100_000_000).default(0),
   channel: z.enum(['WHATSAPP', 'EMAIL', 'INSTAGRAM', 'WEBCHAT']).default('WHATSAPP'),
   initial_message: z.string().nullable().optional(),
 });
@@ -316,19 +316,35 @@ webhooksRoutes.post('/leads/:tenant_slug', async (c) => {
     return c.json({ error: 'Tenant o webhook no encontrado.' }, 404);
   }
 
-  const providedSecret =
-    c.req.header('X-Webhook-Secret')?.trim() || c.req.query('secret')?.trim() || '';
-  if (
-    !providedSecret ||
-    !(await timingSafeEqualStrings(providedSecret, tenant.lead_webhook_secret))
-  ) {
+  const sigHeader = c.req.header('X-Enton-Signature-256')?.trim() || '';
+  const providedSecret = c.req.header('X-Webhook-Secret')?.trim() || '';
+  const rawBody = await c.req.text();
+  const validHmac =
+    sigHeader
+      ? await verifyMetaWebhookSignature(
+          rawBody,
+          sigHeader,
+          tenant.lead_webhook_secret
+        )
+      : false;
+  const validHeaderSecret =
+    providedSecret
+      ? await timingSafeEqualStrings(providedSecret, tenant.lead_webhook_secret)
+      : false;
+
+  if (!validHmac && !validHeaderSecret) {
     apiLogger.warn('WEBHOOKS', 'INVALID_LEAD_WEBHOOK_SECRET', {
       tenant_id: tenant.id,
     });
-    return c.json({ error: 'Secreto de webhook inválido.' }, 401);
+    return c.json({ error: 'Firma o secreto de webhook inválido.' }, 401);
   }
 
-  const body = await c.req.json().catch(() => null);
+  let body: unknown = null;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    body = null;
+  }
   const parsed = leadWebhookSchema.safeParse(body);
   if (!parsed.success) {
     return c.json(
@@ -557,6 +573,17 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     ? await decryptSecret(waCfg.access_token, keyMaterial).catch(() => null)
     : null;
 
+  const isProd = (c.env.APP_ENV ?? 'development') === 'production';
+  // En producción la firma X-Hub-Signature-256 es obligatoria (fail-closed)
+  if (isProd && !waCfg.app_secret) {
+    apiLogger.warn('WEBHOOKS', 'WHATSAPP_APP_SECRET_MISSING_IN_PROD', {
+      tenant_id: tenant.id,
+    });
+    return c.json(
+      { error: 'App Secret de WhatsApp requerido en producción para validar firma.' },
+      401
+    );
+  }
   // Si el tenant configuró App Secret de Meta, exigir firma X-Hub-Signature-256 válida
   if (waCfg.app_secret) {
     let decryptedAppSecret: string | null = null;
@@ -1198,8 +1225,8 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
       };
       postStmts.push(
         c.env.DB.prepare(
-          `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ?`
-        ).bind(JSON.stringify(nextCfg), waChannel.id)
+          `UPDATE tenant_channels SET config_json = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`
+        ).bind(JSON.stringify(nextCfg), waChannel.id, tenant.id)
       );
     }
   }
@@ -1430,7 +1457,7 @@ const growthOrderWebhookSchema = z.object({
     .max(30)
     .default('WEB')
     .transform((v) => v.trim().toUpperCase()),
-  total_amount: z.number().nonnegative(),
+  total_amount: z.number().min(0).max(1_000_000),
   currency: z.string().min(3).max(5).optional(),
   event_time: z.string().optional(),
   customer_email: z.string().email().nullable().optional(),
@@ -1441,11 +1468,11 @@ const growthOrderWebhookSchema = z.object({
       z.object({
         sku: z.string().min(1).max(60),
         product_name: z.string().min(1).max(140),
-        quantity: z.number().int().positive().default(1),
-        unit_price: z.number().nonnegative(),
-        unit_cost: z.number().nonnegative().optional().default(0),
-        shipping_cost: z.number().nonnegative().optional().default(0),
-        commission_cost: z.number().nonnegative().optional().default(0),
+        quantity: z.number().int().min(1).max(10_000).default(1),
+        unit_price: z.number().min(0).max(1_000_000),
+        unit_cost: z.number().min(0).max(1_000_000).optional().default(0),
+        shipping_cost: z.number().min(0).max(100_000).optional().default(0),
+        commission_cost: z.number().min(0).max(100_000).optional().default(0),
       })
     )
     .max(50)
@@ -1465,19 +1492,35 @@ webhooksRoutes.post('/growth-orders/:tenant_slug', async (c) => {
     return c.json({ error: 'Empresa o webhook no encontrado.' }, 404);
   }
 
-  const providedSecret =
-    c.req.header('X-Webhook-Secret')?.trim() || c.req.query('secret')?.trim() || '';
-  if (
-    !providedSecret ||
-    !(await timingSafeEqualStrings(providedSecret, tenant.lead_webhook_secret))
-  ) {
+  const rawBody = await c.req.text();
+  const sigHeader = c.req.header('X-Enton-Signature-256')?.trim() || '';
+  const providedSecret = c.req.header('X-Webhook-Secret')?.trim() || '';
+  const validHmac =
+    sigHeader
+      ? await verifyMetaWebhookSignature(
+          rawBody,
+          sigHeader,
+          tenant.lead_webhook_secret
+        )
+      : false;
+  const validHeaderSecret =
+    providedSecret
+      ? await timingSafeEqualStrings(providedSecret, tenant.lead_webhook_secret)
+      : false;
+
+  if (!validHmac && !validHeaderSecret) {
     apiLogger.warn('WEBHOOKS', 'INVALID_GROWTH_ORDER_WEBHOOK_SECRET', {
       tenant_id: tenant.id,
     });
-    return c.json({ error: 'Secreto de webhook inválido.' }, 401);
+    return c.json({ error: 'Firma o secreto de webhook inválido.' }, 401);
   }
 
-  const body = await c.req.json().catch(() => null);
+  let body: unknown = null;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    body = null;
+  }
   const parsed = growthOrderWebhookSchema.safeParse(body);
   if (!parsed.success) {
     return c.json(
@@ -1770,23 +1813,34 @@ webhooksRoutes.post('/instagram/:tenant_slug', async (c) => {
   }
 
   const keyMaterial = resolveSecretKeyMaterial(c.env);
+  const isProd = (c.env.APP_ENV ?? 'development') === 'production';
+  if (isProd && !igCfg.app_secret) {
+    apiLogger.warn('WEBHOOKS', 'INSTAGRAM_APP_SECRET_MISSING_IN_PROD', {
+      tenant_id: tenant.id,
+    });
+    return c.json(
+      { error: 'App Secret de Instagram requerido en producción para validar firma.' },
+      401
+    );
+  }
   if (igCfg.app_secret) {
     const appSecret = await decryptSecret(igCfg.app_secret, keyMaterial).catch(
       () => null
     );
+    if (!appSecret) {
+      return c.json({ error: 'App Secret de Instagram no descifrable.' }, 500);
+    }
     const sigHeader = c.req.header('X-Hub-Signature-256');
-    if (appSecret) {
-      const okSig = await verifyMetaWebhookSignature(
-        rawBody,
-        sigHeader,
-        appSecret
-      );
-      if (!okSig) {
-        apiLogger.warn('WEBHOOKS', 'INVALID_INSTAGRAM_SIGNATURE', {
-          tenant_id: tenant.id,
-        });
-        return c.json({ error: 'Firma de Meta Instagram inválida.' }, 401);
-      }
+    const okSig = await verifyMetaWebhookSignature(
+      rawBody,
+      sigHeader,
+      appSecret
+    );
+    if (!okSig) {
+      apiLogger.warn('WEBHOOKS', 'INVALID_INSTAGRAM_SIGNATURE', {
+        tenant_id: tenant.id,
+      });
+      return c.json({ error: 'Firma de Meta Instagram inválida.' }, 401);
     }
   }
 

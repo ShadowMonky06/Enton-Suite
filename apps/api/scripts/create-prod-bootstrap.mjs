@@ -17,8 +17,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_PATH = resolve(__dirname, '../seeds/.prod_bootstrap.local.sql');
 
-const ADMIN_EMAIL = 'entonmonni2026@gmail.com';
-const ADMIN_NAME = 'Moisés Echevarría';
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@tu-dominio.com';
+const ADMIN_NAME = process.env.ADMIN_NAME || 'Administrador de Agencia';
 const ITERATIONS = 100_000;
 
 function toHex(bytes) {
