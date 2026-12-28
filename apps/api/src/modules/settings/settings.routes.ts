@@ -24,11 +24,14 @@ import {
 } from '../../lib/sla-business-hours';
 import {
   checkMetaWabaSubscription,
+  createMetaWhatsAppTemplate,
+  deleteMetaWhatsAppTemplate,
   fetchMetaWhatsAppTemplates,
   META_GRAPH_VERSION,
   registerMetaPhoneNumber,
   sendMetaWhatsAppMessage,
   subscribeMetaWabaApp,
+  updateMetaWhatsAppTemplate,
   verifyMetaWhatsAppConnection,
 } from '../../lib/whatsapp-meta';
 import {
@@ -1142,12 +1145,51 @@ settingsRoutes.post(
   }
 );
 
-// Sincroniza y lista plantillas aprobadas del WABA desde Meta Graph API
-settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
-  const tenantId = c.get('tenantId');
-  const waChannel = await c.env.DB.prepare(
-    `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
-  )
+const whatsappTemplateButtonSchema = z.object({
+  type: z.enum(['QUICK_REPLY', 'URL', 'PHONE_NUMBER']),
+  text: z.string().trim().min(1).max(25),
+  url: z.string().trim().url().max(2000).optional(),
+  phone_number: z.string().trim().min(6).max(24).optional(),
+});
+
+const createWhatsAppTemplateSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[a-z0-9_]{2,512}$/,
+      'El nombre debe usar solo minúsculas, números y guion bajo (ej. bienvenida_lead).'
+    ),
+  language: z.string().trim().min(2).max(16).default('es'),
+  category: z.enum(['UTILITY', 'MARKETING', 'AUTHENTICATION']),
+  header_text: z.string().trim().max(60).optional().nullable(),
+  header_example: z.string().trim().max(60).optional().nullable(),
+  body_text: z.string().trim().min(1).max(1024),
+  body_examples: z.array(z.string().trim().max(200)).max(20).optional(),
+  footer_text: z.string().trim().max(60).optional().nullable(),
+  buttons: z.array(whatsappTemplateButtonSchema).max(3).optional(),
+});
+
+const updateWhatsAppTemplateSchema = z.object({
+  category: z.enum(['UTILITY', 'MARKETING', 'AUTHENTICATION']).optional(),
+  header_text: z.string().trim().max(60).optional().nullable(),
+  header_example: z.string().trim().max(60).optional().nullable(),
+  body_text: z.string().trim().min(1).max(1024),
+  body_examples: z.array(z.string().trim().max(200)).max(20).optional(),
+  footer_text: z.string().trim().max(60).optional().nullable(),
+  buttons: z.array(whatsappTemplateButtonSchema).max(3).optional(),
+});
+
+async function loadTenantWhatsAppWabaCredentials(
+  db: D1Database,
+  env: AppEnv['Bindings'],
+  tenantId: string
+): Promise<{ wabaId: string | null; accessToken: string | null }> {
+  const waChannel = await db
+    .prepare(
+      `SELECT config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
     .bind(tenantId)
     .first<{ config_json: string }>();
 
@@ -1160,25 +1202,45 @@ settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
     }
   }
 
-  const keyMaterial = resolveSecretKeyMaterial(c.env);
+  const keyMaterial = resolveSecretKeyMaterial(env);
   const accessToken = await decryptSecret(cfg.access_token, keyMaterial).catch(
     () => null
   );
-  if (!cfg.waba_id || !accessToken) {
+  return {
+    wabaId: cfg.waba_id?.trim() || null,
+    accessToken: accessToken?.trim() || null,
+  };
+}
+
+// Sincroniza y lista plantillas del WABA desde Meta Graph API
+// Por defecto devuelve solo APPROVED (para Inbox/Workflows); con ?include_all=1 devuelve todos los estados
+settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
+  const tenantId = c.get('tenantId');
+  const includeAll =
+    c.req.query('include_all') === '1' ||
+    c.req.query('include_all') === 'true';
+  const { wabaId, accessToken } = await loadTenantWhatsAppWabaCredentials(
+    c.env.DB,
+    c.env,
+    tenantId
+  );
+
+  if (!wabaId || !accessToken) {
     return c.json(
       {
         ok: false,
         templates: [],
         error:
-          'Configura tu WABA ID y Access Token para consultar las plantillas aprobadas de Meta.',
+          'Configura tu WABA ID y Access Token para consultar las plantillas de Meta.',
       },
       400
     );
   }
 
   const res = await fetchMetaWhatsAppTemplates({
-    wabaId: cfg.waba_id,
+    wabaId,
     accessToken,
+    includeAllStatuses: includeAll,
   });
 
   if (!res.ok) {
@@ -1187,6 +1249,234 @@ settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
 
   return c.json({ ok: true, templates: res.templates });
 });
+
+// Crea una nueva plantilla en Meta WhatsApp Cloud API
+settingsRoutes.post(
+  '/channels/whatsapp/templates',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const authUser = c.get('user');
+    const parsed = createWhatsAppTemplateSchema.safeParse(
+      await c.req.json().catch(() => ({}))
+    );
+    if (!parsed.success) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            parsed.error.issues[0]?.message ||
+            'Datos inválidos para crear la plantilla de WhatsApp.',
+          details: parsed.error.flatten(),
+        },
+        400
+      );
+    }
+
+    const { wabaId, accessToken } = await loadTenantWhatsAppWabaCredentials(
+      c.env.DB,
+      c.env,
+      tenantId
+    );
+    if (!wabaId || !accessToken) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            'Configura tu WABA ID y Access Token antes de crear plantillas en Meta.',
+        },
+        400
+      );
+    }
+
+    const res = await createMetaWhatsAppTemplate({
+      wabaId,
+      accessToken,
+      name: parsed.data.name,
+      language: parsed.data.language,
+      category: parsed.data.category,
+      headerText: parsed.data.header_text,
+      headerExample: parsed.data.header_example,
+      bodyText: parsed.data.body_text,
+      bodyExamples: parsed.data.body_examples,
+      footerText: parsed.data.footer_text,
+      buttons: parsed.data.buttons,
+    });
+
+    if (!res.ok) {
+      return c.json(
+        { ok: false, error: res.error, error_code: res.error_code },
+        400
+      );
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: authUser.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_TEMPLATE_CREATED',
+      message: `Plantilla WhatsApp "${parsed.data.name}" (${parsed.data.language}) creada y enviada a revisión.`,
+      payload: {
+        id: res.id ?? parsed.data.name,
+        name: parsed.data.name,
+        language: parsed.data.language,
+        category: res.category ?? parsed.data.category,
+        status: res.status ?? 'PENDING',
+      },
+    });
+
+    return c.json(
+      {
+        ok: true,
+        id: res.id,
+        name: parsed.data.name,
+        language: parsed.data.language,
+        status: res.status ?? 'PENDING',
+        category: res.category ?? parsed.data.category,
+      },
+      201
+    );
+  }
+);
+
+// Edita los componentes de una plantilla existente en Meta por template_id
+settingsRoutes.patch(
+  '/channels/whatsapp/templates/:templateId',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const authUser = c.get('user');
+    const templateId = c.req.param('templateId')?.trim();
+    if (!templateId) {
+      return c.json({ ok: false, error: 'ID de plantilla requerido.' }, 400);
+    }
+
+    const parsed = updateWhatsAppTemplateSchema.safeParse(
+      await c.req.json().catch(() => ({}))
+    );
+    if (!parsed.success) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            parsed.error.issues[0]?.message ||
+            'Datos inválidos para editar la plantilla.',
+          details: parsed.error.flatten(),
+        },
+        400
+      );
+    }
+
+    const { accessToken } = await loadTenantWhatsAppWabaCredentials(
+      c.env.DB,
+      c.env,
+      tenantId
+    );
+    if (!accessToken) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            'Configura tu Access Token de WhatsApp Cloud API antes de editar plantillas.',
+        },
+        400
+      );
+    }
+
+    const res = await updateMetaWhatsAppTemplate({
+      templateId,
+      accessToken,
+      category: parsed.data.category,
+      headerText: parsed.data.header_text,
+      headerExample: parsed.data.header_example,
+      bodyText: parsed.data.body_text,
+      bodyExamples: parsed.data.body_examples,
+      footerText: parsed.data.footer_text,
+      buttons: parsed.data.buttons,
+    });
+
+    if (!res.ok) {
+      return c.json(
+        { ok: false, error: res.error, error_code: res.error_code },
+        400
+      );
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: authUser.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_TEMPLATE_UPDATED',
+      message: `Plantilla WhatsApp (${templateId}) actualizada en Meta Cloud API.`,
+      payload: {
+        template_id: templateId,
+        category: parsed.data.category ?? null,
+      },
+    });
+
+    return c.json({ ok: true, id: templateId });
+  }
+);
+
+// Elimina una plantilla del WABA en Meta
+settingsRoutes.delete(
+  '/channels/whatsapp/templates/:name',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const authUser = c.get('user');
+    const name = c.req.param('name')?.trim();
+    const hsmId = c.req.query('hsm_id')?.trim() || null;
+
+    if (!name) {
+      return c.json(
+        { ok: false, error: 'Nombre de plantilla requerido.' },
+        400
+      );
+    }
+
+    const { wabaId, accessToken } = await loadTenantWhatsAppWabaCredentials(
+      c.env.DB,
+      c.env,
+      tenantId
+    );
+    if (!wabaId || !accessToken) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            'Configura tu WABA ID y Access Token antes de eliminar plantillas.',
+        },
+        400
+      );
+    }
+
+    const res = await deleteMetaWhatsAppTemplate({
+      wabaId,
+      accessToken,
+      name,
+      hsmId,
+    });
+
+    if (!res.ok) {
+      return c.json(
+        { ok: false, error: res.error, error_code: res.error_code },
+        400
+      );
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: authUser.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_TEMPLATE_DELETED',
+      message: `Plantilla WhatsApp "${name}" eliminada del WABA en Meta.`,
+      payload: { name, hsm_id: hsmId },
+    });
+
+    return c.json({ ok: true, deleted: true, name });
+  }
+);
 
 settingsRoutes.get('/automation', requireOwnerOrAgency, async (c) => {
   const tenantId = c.get('tenantId');

@@ -22,6 +22,7 @@ import {
   LayoutGrid,
   LogOut,
   Menu,
+  MessageCircle,
   MessageSquare,
   Moon,
   Package,
@@ -273,11 +274,19 @@ export const SETTINGS_MENU_ITEMS = [
     icon: SlidersHorizontal,
   },
   {
+    id: 'whatsapp',
+    to: '/settings/whatsapp',
+    label: 'WhatsApp Business',
+    mobileLabel: 'WhatsApp',
+    subtitle: 'Cloud API, plantillas y Tech Provider',
+    icon: MessageCircle,
+  },
+  {
     id: 'channels',
     to: '/settings/channels',
-    label: 'Canales y Meta WhatsApp',
+    label: 'Otros Canales y Atajos',
     mobileLabel: 'Canales',
-    subtitle: 'Inbox, Meta y atajos /',
+    subtitle: 'Instagram, Email, / y multimedia',
     icon: MessageSquare,
   },
   {
@@ -373,7 +382,8 @@ export const WorkspaceLayout: React.FC = () => {
     }
     if (
       !canExploreCatalog &&
-      (item.id === 'channels' ||
+      (item.id === 'whatsapp' ||
+        item.id === 'channels' ||
         item.id === 'growth' ||
         item.id === 'workflows' ||
         item.id === 'webhooks')

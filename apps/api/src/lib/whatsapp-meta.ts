@@ -136,6 +136,13 @@ export interface MetaPhoneVerificationResult {
   error_code?: number;
 }
 
+export interface MetaWhatsAppTemplateButton {
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+  text: string;
+  url?: string;
+  phone_number?: string;
+}
+
 export interface MetaWhatsAppTemplate {
   id: string;
   name: string;
@@ -146,6 +153,10 @@ export interface MetaWhatsAppTemplate {
   variable_count: number;
   header_text?: string | null;
   footer_text?: string | null;
+  buttons?: MetaWhatsAppTemplateButton[];
+  rejected_reason?: string | null;
+  body_examples?: string[];
+  header_example?: string | null;
 }
 
 export interface MetaTemplateSendPayload {
@@ -455,11 +466,15 @@ export async function registerMetaPhoneNumber(params: {
 }
 
 /**
- * Obtiene las plantillas aprobadas (status=APPROVED) del WABA desde Meta Graph API.
+ * Obtiene las plantillas del WABA desde Meta Graph API.
+ * Por defecto devuelve solo plantillas aprobadas (status=APPROVED) para envío
+ * inmediato en Inbox/Workflows; con `includeAllStatuses: true` devuelve todos
+ * los estados (APPROVED, PENDING, REJECTED, PAUSED, etc.) para gestión y edición.
  */
 export async function fetchMetaWhatsAppTemplates(params: {
   wabaId: string;
   accessToken: string;
+  includeAllStatuses?: boolean;
 }): Promise<{ ok: boolean; templates: MetaWhatsAppTemplate[]; error?: string }> {
   const wabaId = params.wabaId.trim();
   const token = params.accessToken.trim();
@@ -475,7 +490,7 @@ export async function fetchMetaWhatsAppTemplates(params: {
   try {
     const url = `${META_GRAPH_BASE}/${encodeURIComponent(
       wabaId
-    )}/message_templates?fields=id,name,status,language,category,components&limit=100`;
+    )}/message_templates?fields=id,name,status,language,category,components,rejected_reason&limit=100`;
     const res = await fetch(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
@@ -487,12 +502,24 @@ export async function fetchMetaWhatsAppTemplates(params: {
         status?: string;
         language?: string;
         category?: string;
+        rejected_reason?: string;
         components?: Array<{
           type?: string;
+          format?: string;
           text?: string;
+          example?: {
+            body_text?: string[][];
+            header_text?: string[];
+          };
+          buttons?: Array<{
+            type?: string;
+            text?: string;
+            url?: string;
+            phone_number?: string;
+          }>;
         }>;
       }>;
-      error?: { message?: string };
+      error?: { message?: string; error_user_msg?: string };
     };
 
     if (!res.ok) {
@@ -500,13 +527,19 @@ export async function fetchMetaWhatsAppTemplates(params: {
         ok: false,
         templates: [],
         error:
+          json.error?.error_user_msg ||
           json.error?.message ||
           `Error consultando plantillas en Meta (HTTP ${res.status}).`,
       };
     }
 
+    const includeAll = Boolean(params.includeAllStatuses);
     const templates: MetaWhatsAppTemplate[] = (json.data ?? [])
-      .filter((t) => t.name && (t.status ?? '').toUpperCase() === 'APPROVED')
+      .filter(
+        (t) =>
+          t.name &&
+          (includeAll || (t.status ?? '').toUpperCase() === 'APPROVED')
+      )
       .map((t) => {
         const bodyComp = (t.components ?? []).find(
           (c) => (c.type ?? '').toUpperCase() === 'BODY'
@@ -517,9 +550,29 @@ export async function fetchMetaWhatsAppTemplates(params: {
         const footerComp = (t.components ?? []).find(
           (c) => (c.type ?? '').toUpperCase() === 'FOOTER'
         );
+        const buttonsComp = (t.components ?? []).find(
+          (c) => (c.type ?? '').toUpperCase() === 'BUTTONS'
+        );
         const bodyText = bodyComp?.text ?? '';
         const matches = bodyText.match(/\{\{\d+\}\}/g) ?? [];
         const uniqueVars = new Set(matches);
+
+        const buttons: MetaWhatsAppTemplateButton[] = (
+          buttonsComp?.buttons ?? []
+        )
+          .filter(
+            (b) =>
+              b.text &&
+              (b.type === 'QUICK_REPLY' ||
+                b.type === 'URL' ||
+                b.type === 'PHONE_NUMBER')
+          )
+          .map((b) => ({
+            type: b.type as MetaWhatsAppTemplateButton['type'],
+            text: String(b.text),
+            ...(b.url ? { url: b.url } : {}),
+            ...(b.phone_number ? { phone_number: b.phone_number } : {}),
+          }));
 
         return {
           id: t.id ?? `${t.name}_${t.language ?? 'es'}`,
@@ -531,6 +584,13 @@ export async function fetchMetaWhatsAppTemplates(params: {
           variable_count: uniqueVars.size,
           header_text: headerComp?.text ?? null,
           footer_text: footerComp?.text ?? null,
+          buttons,
+          rejected_reason:
+            t.rejected_reason && t.rejected_reason !== 'NONE'
+              ? t.rejected_reason
+              : null,
+          body_examples: bodyComp?.example?.body_text?.[0] ?? [],
+          header_example: headerComp?.example?.header_text?.[0] ?? null,
         };
       });
 
@@ -540,6 +600,339 @@ export async function fetchMetaWhatsAppTemplates(params: {
       ok: false,
       templates: [],
       error: 'Error de red consultando plantillas en Meta Graph API.',
+    };
+  }
+}
+
+export interface MetaTemplateComponentInput {
+  headerText?: string | null;
+  headerExample?: string | null;
+  bodyText: string;
+  bodyExamples?: string[];
+  footerText?: string | null;
+  buttons?: MetaWhatsAppTemplateButton[];
+}
+
+function buildMetaTemplateComponents(
+  input: MetaTemplateComponentInput
+): Array<Record<string, unknown>> {
+  const components: Array<Record<string, unknown>> = [];
+
+  const headerTrimmed = (input.headerText ?? '').trim();
+  if (headerTrimmed) {
+    const headerComp: Record<string, unknown> = {
+      type: 'HEADER',
+      format: 'TEXT',
+      text: headerTrimmed,
+    };
+    if (/\{\{\d+\}\}/.test(headerTrimmed)) {
+      headerComp.example = {
+        header_text: [(input.headerExample ?? '').trim() || 'Ejemplo'],
+      };
+    }
+    components.push(headerComp);
+  }
+
+  const bodyTrimmed = input.bodyText.trim();
+  const bodyComp: Record<string, unknown> = {
+    type: 'BODY',
+    text: bodyTrimmed,
+  };
+  const bodyMatches = bodyTrimmed.match(/\{\{(\d+)\}\}/g) ?? [];
+  const varIndices = Array.from(
+    new Set(
+      bodyMatches
+        .map((m) => Number(m.replace(/[^\d]/g, '')))
+        .filter((n) => Number.isFinite(n) && n >= 1)
+    )
+  ).sort((a, b) => a - b);
+
+  if (varIndices.length > 0) {
+    const provided = input.bodyExamples ?? [];
+    const sampleRow = varIndices.map((idx, pos) => {
+      const candidate = (provided[pos] ?? provided[idx - 1] ?? '').trim();
+      return candidate || `Ejemplo ${idx}`;
+    });
+    bodyComp.example = {
+      body_text: [sampleRow],
+    };
+  }
+  components.push(bodyComp);
+
+  const footerTrimmed = (input.footerText ?? '').trim();
+  if (footerTrimmed) {
+    components.push({
+      type: 'FOOTER',
+      text: footerTrimmed,
+    });
+  }
+
+  const cleanButtons = (input.buttons ?? [])
+    .filter((b) => b.text.trim().length > 0)
+    .slice(0, 3)
+    .map((b) => {
+      if (b.type === 'URL') {
+        return {
+          type: 'URL',
+          text: b.text.trim(),
+          url: (b.url ?? '').trim(),
+        };
+      }
+      if (b.type === 'PHONE_NUMBER') {
+        return {
+          type: 'PHONE_NUMBER',
+          text: b.text.trim(),
+          phone_number: (b.phone_number ?? '').trim(),
+        };
+      }
+      return {
+        type: 'QUICK_REPLY',
+        text: b.text.trim(),
+      };
+    });
+
+  if (cleanButtons.length > 0) {
+    components.push({
+      type: 'BUTTONS',
+      buttons: cleanButtons,
+    });
+  }
+
+  return components;
+}
+
+/**
+ * Crea una plantilla de WhatsApp en el WABA (`POST /{waba_id}/message_templates`).
+ * Meta la somete a revisión automática (estado inicial suele ser PENDING o APPROVED).
+ */
+export async function createMetaWhatsAppTemplate(params: {
+  wabaId: string;
+  accessToken: string;
+  name: string;
+  language: string;
+  category: 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
+  headerText?: string | null;
+  headerExample?: string | null;
+  bodyText: string;
+  bodyExamples?: string[];
+  footerText?: string | null;
+  buttons?: MetaWhatsAppTemplateButton[];
+}): Promise<{
+  ok: boolean;
+  id?: string;
+  status?: string;
+  category?: string;
+  error?: string;
+  error_code?: number;
+}> {
+  const wabaId = params.wabaId.trim();
+  const token = params.accessToken.trim();
+  if (!wabaId || !token) {
+    return {
+      ok: false,
+      error:
+        'Configura tu WABA ID y Access Token antes de crear plantillas en Meta.',
+    };
+  }
+
+  const components = buildMetaTemplateComponents({
+    headerText: params.headerText,
+    headerExample: params.headerExample,
+    bodyText: params.bodyText,
+    bodyExamples: params.bodyExamples,
+    footerText: params.footerText,
+    buttons: params.buttons,
+  });
+
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(wabaId)}/message_templates`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: params.name.trim().toLowerCase(),
+          language: params.language.trim(),
+          category: params.category,
+          components,
+        }),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      status?: string;
+      category?: string;
+      error?: { message?: string; error_user_msg?: string; code?: number };
+    };
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          json.error?.error_user_msg ||
+          json.error?.message ||
+          `Meta rechazó la creación de la plantilla (HTTP ${res.status}).`,
+        error_code: json.error?.code,
+      };
+    }
+
+    return {
+      ok: true,
+      id: json.id,
+      status: (json.status ?? 'PENDING').toUpperCase(),
+      category: (json.category ?? params.category).toUpperCase(),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Error de red creando la plantilla en Meta Graph API.',
+    };
+  }
+}
+
+/**
+ * Edita los componentes (y opcionalmente categoría) de una plantilla existente en Meta
+ * (`POST /{template_id}`). En Meta el nombre y el idioma son inmutables.
+ */
+export async function updateMetaWhatsAppTemplate(params: {
+  templateId: string;
+  accessToken: string;
+  category?: 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
+  headerText?: string | null;
+  headerExample?: string | null;
+  bodyText: string;
+  bodyExamples?: string[];
+  footerText?: string | null;
+  buttons?: MetaWhatsAppTemplateButton[];
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  error_code?: number;
+}> {
+  const templateId = params.templateId.trim();
+  const token = params.accessToken.trim();
+  if (!templateId || !token) {
+    return {
+      ok: false,
+      error: 'Falta el ID de la plantilla o el Access Token de Meta.',
+    };
+  }
+
+  const components = buildMetaTemplateComponents({
+    headerText: params.headerText,
+    headerExample: params.headerExample,
+    bodyText: params.bodyText,
+    bodyExamples: params.bodyExamples,
+    footerText: params.footerText,
+    buttons: params.buttons,
+  });
+
+  const payload: Record<string, unknown> = { components };
+  if (params.category) {
+    payload.category = params.category;
+  }
+
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(templateId)}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string; error_user_msg?: string; code?: number };
+    };
+
+    if (!res.ok || json.success === false) {
+      return {
+        ok: false,
+        error:
+          json.error?.error_user_msg ||
+          json.error?.message ||
+          `Meta rechazó la edición de la plantilla (HTTP ${res.status}).`,
+        error_code: json.error?.code,
+      };
+    }
+
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: 'Error de red editando la plantilla en Meta Graph API.',
+    };
+  }
+}
+
+/**
+ * Elimina una plantilla del WABA en Meta (`DELETE /{waba_id}/message_templates`).
+ */
+export async function deleteMetaWhatsAppTemplate(params: {
+  wabaId: string;
+  accessToken: string;
+  name: string;
+  hsmId?: string | null;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  error_code?: number;
+}> {
+  const wabaId = params.wabaId.trim();
+  const token = params.accessToken.trim();
+  const name = params.name.trim();
+  if (!wabaId || !token || !name) {
+    return {
+      ok: false,
+      error: 'Faltan credenciales de WABA o el nombre de la plantilla a eliminar.',
+    };
+  }
+
+  const qs = new URLSearchParams({ name });
+  if (params.hsmId?.trim()) {
+    qs.set('hsm_id', params.hsmId.trim());
+  }
+
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(
+        wabaId
+      )}/message_templates?${qs.toString()}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string; error_user_msg?: string; code?: number };
+    };
+
+    if (!res.ok || json.success === false) {
+      return {
+        ok: false,
+        error:
+          json.error?.error_user_msg ||
+          json.error?.message ||
+          `Meta rechazó eliminar la plantilla (HTTP ${res.status}).`,
+        error_code: json.error?.code,
+      };
+    }
+
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: 'Error de red eliminando la plantilla en Meta Graph API.',
     };
   }
 }

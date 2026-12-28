@@ -3,12 +3,16 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Bell,
   Copy,
+  FileText,
   GitBranch,
   HardDrive,
   KeyRound,
+  Layers,
+  MessageCircle,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -16,6 +20,7 @@ import {
   ShieldCheck,
   Sliders,
   SlidersHorizontal,
+  Sparkles,
   Tag as TagIcon,
   Trash2,
   TrendingUp,
@@ -31,6 +36,7 @@ import { WorkflowsPanel } from '../workflows/WorkflowsPanel';
 import { InstagramMetaPanel } from './InstagramMetaPanel';
 import { NotificationPreferencesPanel } from './NotificationPreferencesPanel';
 import { WhatsAppMetaPanel } from './WhatsAppMetaPanel';
+import { WhatsAppTemplatesPanel } from './WhatsAppTemplatesPanel';
 import { SlaBusinessHoursCard } from './SlaBusinessHoursCard';
 import { AiPresellerCard } from './AiPresellerCard';
 import { useAuth } from '../../context/AuthContext';
@@ -50,6 +56,7 @@ type SettingsTab =
   | 'pipeline'
   | 'team'
   | 'fields'
+  | 'whatsapp'
   | 'channels'
   | 'growth'
   | 'workflows'
@@ -89,6 +96,7 @@ export const SettingsPage: React.FC = () => {
             : 'notifications'
     : rawSection === 'team' ||
         rawSection === 'fields' ||
+        rawSection === 'whatsapp' ||
         rawSection === 'channels' ||
         (rawSection === 'growth' && growthEnabled) ||
         rawSection === 'workflows' ||
@@ -100,7 +108,8 @@ export const SettingsPage: React.FC = () => {
 
   const tab: SettingsTab =
     !canManage &&
-    (rawTab === 'channels' ||
+    (rawTab === 'whatsapp' ||
+      rawTab === 'channels' ||
       rawTab === 'growth' ||
       rawTab === 'workflows' ||
       rawTab === 'webhooks')
@@ -111,6 +120,9 @@ export const SettingsPage: React.FC = () => {
     navigate(`/settings/${next}`);
   };
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [waSubTab, setWaSubTab] = useState<'connection' | 'templates'>(
+    'connection'
+  );
 
   // --- Queries ---
   const { data: pipelinesData } = useQuery({
@@ -131,7 +143,7 @@ export const SettingsPage: React.FC = () => {
   const { data: channelsData } = useQuery({
     queryKey: ['settings-channels'],
     queryFn: apiClient.getSettingsChannels,
-    enabled: canManage && tab === 'channels',
+    enabled: canManage && (tab === 'channels' || tab === 'whatsapp'),
   });
   const { data: quickRepliesData } = useQuery({
     queryKey: ['quick-replies'],
@@ -434,10 +446,15 @@ export const SettingsPage: React.FC = () => {
       subtitle:
         'Agrega atributos propios para tus contactos y oportunidades según tu industria.',
     },
-    channels: {
-      title: 'Configuración · Canales de Bandeja y Meta WhatsApp',
+    whatsapp: {
+      title: 'Configuración · WhatsApp Business',
       subtitle:
-        'Conecta Meta WhatsApp Cloud API oficial con credenciales cifradas, configura correo y respuestas rápidas (/).',
+        'Gestiona la conexión oficial de Meta Cloud API, crea y edita plantillas WABA, y prepara la transición a Meta Tech Provider.',
+    },
+    channels: {
+      title: 'Configuración · Otros Canales y Respuestas Rápidas',
+      subtitle:
+        'Configura Instagram DM, correo electrónico, almacenamiento multimedia y atajos de respuesta rápida (/).',
     },
     growth: {
       title: 'Configuración · EntonGrowth (Meta CAPI y Meta Ads)',
@@ -509,8 +526,13 @@ export const SettingsPage: React.FC = () => {
               ...(canManage
                 ? [
                     {
+                      id: 'whatsapp' as const,
+                      label: 'WhatsApp',
+                      icon: MessageCircle,
+                    },
+                    {
                       id: 'channels' as const,
-                      label: 'Canales y Meta',
+                      label: 'Otros Canales',
                       icon: MessageSquare,
                     },
                   ]
@@ -1206,20 +1228,144 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: CANALES DE BANDEJA & RESPUESTAS RÁPIDAS */}
+      {/* TAB DEDICADO: WHATSAPP BUSINESS (CLOUD API, PLANTILLAS Y TECH PROVIDER) */}
+      {tab === 'whatsapp' && (() => {
+        const waChannel =
+          (channelsData?.channels ?? []).find(
+            (c) => c.channel === 'WHATSAPP'
+          ) ?? null;
+        const waConnected =
+          waChannel?.provider === 'WHATSAPP_CLOUD' &&
+          waChannel?.status === 'connected';
+
+        return (
+          <div className="space-y-5">
+            {/* Sub-navegación del módulo WhatsApp Business */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-2 rounded-2xl border border-slate-800 bg-slate-900/70">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setWaSubTab('connection')}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                    waSubTab === 'connection'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800/80'
+                  }`}
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  Conexión Cloud API y Tech Provider
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWaSubTab('templates')}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                    waSubTab === 'templates'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800/80'
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Plantillas (Crear y Editar)
+                </button>
+              </div>
+
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border self-start sm:self-center ${
+                  waConnected
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    waConnected ? 'bg-emerald-400' : 'bg-slate-500'
+                  }`}
+                />
+                {waConnected
+                  ? waChannel?.display_phone_number || 'Cloud API Conectado'
+                  : 'Modo Sandbox / Pendiente'}
+              </span>
+            </div>
+
+            {waSubTab === 'connection' && (
+              <div className="space-y-5">
+                {/* Tarjeta de arquitectura preparada para Meta Tech Provider / Embedded Signup */}
+                <div className="rounded-2xl border border-indigo-500/25 bg-gradient-to-br from-indigo-950/40 via-slate-900/80 to-emerald-950/25 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                        <Layers className="h-3 w-3" />
+                        Arquitectura Meta Tech Provider
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        Modo actual: Credenciales Directas (BYO WABA)
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      Listo para migrar a Embedded Signup (Tech Provider)
+                    </h3>
+                    <p className="text-xs text-slate-400 max-w-2xl leading-relaxed">
+                      Este espacio centraliza el WABA, número oficial, webhooks con firma HMAC-SHA256 y gestión de plantillas por empresa. Cuando actives tu app como Meta Tech Provider, el alta de nuevos clientes pasará a ser con un solo clic vía Embedded Signup sin perder plantillas ni historial.
+                    </p>
+                  </div>
+                  <div className="shrink-0 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setWaSubTab('templates')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 transition-colors"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                      Gestionar plantillas
+                    </button>
+                  </div>
+                </div>
+
+                <WhatsAppMetaPanel
+                  channel={waChannel}
+                  tenantSlug={tenantSlug}
+                  apiBase={apiBase}
+                  canManage={canManage}
+                />
+              </div>
+            )}
+
+            {waSubTab === 'templates' && (
+              <WhatsAppTemplatesPanel
+                channel={waChannel}
+                canManage={canManage}
+              />
+            )}
+          </div>
+        );
+      })()}
+
+      {/* TAB 3: OTROS CANALES DE BANDEJA & RESPUESTAS RÁPIDAS */}
       {tab === 'channels' && (
         <div className="space-y-6">
-          {/* Conexión Oficial Real Meta WhatsApp Cloud API */}
-          <WhatsAppMetaPanel
-            channel={
-              (channelsData?.channels ?? []).find(
-                (c) => c.channel === 'WHATSAPP'
-              ) ?? null
-            }
-            tenantSlug={tenantSlug}
-            apiBase={apiBase}
-            canManage={canManage}
-          />
+          {/* Acceso rápido al módulo dedicado de WhatsApp Business */}
+          <div className="p-4 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="h-9 w-9 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                <MessageCircle className="h-4 w-4 text-emerald-400" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100">
+                  WhatsApp Business ahora tiene su propio apartado
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Administra Meta Cloud API, crea y edita plantillas oficiales y prepara Embedded Signup en el módulo dedicado de WhatsApp Business.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('whatsapp')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white shrink-0 transition-colors"
+            >
+              Ir a WhatsApp Business
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
           {/* Conexión Oficial Real Instagram DM (Meta Messaging API) */}
           <InstagramMetaPanel

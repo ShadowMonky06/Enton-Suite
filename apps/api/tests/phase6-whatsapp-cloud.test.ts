@@ -735,4 +735,227 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     expect(sentImg?.type).toBe('image');
     expect(sentImg?.image.caption).toBeUndefined();
   });
+
+  it('permite listar todos los estados, crear, editar y eliminar plantillas WhatsApp vía Meta Graph API y protege con RBAC', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+    const ownerToken = await loginAs(db, 'daniela@lumiaskincare.com');
+    const memberToken = await loginAs(db, 'sofia@lumiaskincare.com');
+
+    // Configurar credenciales WABA cifradas
+    const patchRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/WHATSAPP', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${ownerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          provider: 'WHATSAPP_CLOUD',
+          external_id: '384910293847102',
+          config: {
+            waba_id: '109482710055210',
+            access_token: 'EAA_TEMPLATE_STUDIO_TOKEN',
+          },
+        }),
+      }),
+      env
+    );
+    expect(patchRes.status).toBe(200);
+
+    const metaRequests: Array<{ url: string; method: string; body?: unknown }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const parsedBody =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      metaRequests.push({ url, method, body: parsedBody });
+
+      if (method === 'GET' && url.includes('/109482710055210/message_templates')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'tpl_101',
+                name: 'bienvenida_lead',
+                status: 'APPROVED',
+                language: 'es',
+                category: 'UTILITY',
+                components: [
+                  { type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}', example: { header_text: ['Camila'] } },
+                  { type: 'BODY', text: 'Gracias {{1}}, tu cita es el {{2}}.', example: { body_text: [['Camila', 'viernes 4pm']] } },
+                  { type: 'FOOTER', text: 'Lumia Skincare' },
+                  { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Confirmar' }] },
+                ],
+              },
+              {
+                id: 'tpl_102',
+                name: 'promo_verano',
+                status: 'REJECTED',
+                language: 'es',
+                category: 'MARKETING',
+                rejected_reason: 'PROMOTIONAL_CONTENT',
+                components: [{ type: 'BODY', text: 'Aprovecha 20% hoy.' }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (method === 'POST' && url.includes('/109482710055210/message_templates')) {
+        return new Response(
+          JSON.stringify({
+            id: 'tpl_new_999',
+            status: 'PENDING',
+            category: 'UTILITY',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (method === 'POST' && url.endsWith('/tpl_101')) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (method === 'DELETE' && url.includes('/109482710055210/message_templates')) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: { message: 'Unexpected URL' } }), {
+        status: 404,
+      });
+    });
+
+    // 1. Por defecto solo devuelve APPROVED
+    const approvedOnlyRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/templates', {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+      env
+    );
+    expect(approvedOnlyRes.status).toBe(200);
+    const approvedJson = (await approvedOnlyRes.json()) as {
+      templates: Array<{ id: string; status: string }>;
+    };
+    expect(approvedJson.templates).toHaveLength(1);
+    expect(approvedJson.templates[0].id).toBe('tpl_101');
+
+    // 2. Con ?include_all=1 devuelve todos los estados, botones y motivo de rechazo
+    const allRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/settings/channels/whatsapp/templates?include_all=1',
+        { headers: { Authorization: `Bearer ${ownerToken}` } }
+      ),
+      env
+    );
+    expect(allRes.status).toBe(200);
+    const allJson = (await allRes.json()) as {
+      templates: Array<{
+        id: string;
+        status: string;
+        rejected_reason?: string | null;
+        buttons?: Array<{ type: string; text: string }>;
+      }>;
+    };
+    expect(allJson.templates).toHaveLength(2);
+    expect(allJson.templates[0].buttons?.[0]?.text).toBe('Confirmar');
+    expect(allJson.templates[1].status).toBe('REJECTED');
+    expect(allJson.templates[1].rejected_reason).toBe('PROMOTIONAL_CONTENT');
+
+    // 3. Crear plantilla con variables y ejemplos
+    const createRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/templates', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ownerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: 'recordatorio_cita_v2',
+          language: 'es',
+          category: 'UTILITY',
+          header_text: 'Recordatorio',
+          body_text: 'Hola {{1}}, te esperamos el {{2}}.',
+          body_examples: ['Sofía', 'lunes 10am'],
+          footer_text: 'Enton Suite',
+          buttons: [{ type: 'QUICK_REPLY', text: 'Sí, asistiré' }],
+        }),
+      }),
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const createJson = (await createRes.json()) as { id: string; status: string };
+    expect(createJson.id).toBe('tpl_new_999');
+    expect(createJson.status).toBe('PENDING');
+
+    const createMetaCall = metaRequests.find(
+      (r) => r.method === 'POST' && r.url.includes('/message_templates')
+    );
+    expect(createMetaCall).toBeDefined();
+    expect(
+      (createMetaCall?.body as { components: Array<{ type: string; example?: { body_text?: string[][] } }> })
+        .components.find((c) => c.type === 'BODY')?.example?.body_text
+    ).toEqual([['Sofía', 'lunes 10am']]);
+
+    // 4. Editar plantilla existente por ID
+    const editRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/settings/channels/whatsapp/templates/tpl_101',
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${ownerToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            category: 'UTILITY',
+            body_text: 'Hola {{1}}, confirmamos tu reserva.',
+            body_examples: ['Camila'],
+          }),
+        }
+      ),
+      env
+    );
+    expect(editRes.status).toBe(200);
+
+    // 5. Eliminar plantilla
+    const deleteRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/settings/channels/whatsapp/templates/promo_verano?hsm_id=tpl_102',
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        }
+      ),
+      env
+    );
+    expect(deleteRes.status).toBe(200);
+
+    // 6. RBAC: un asesor (CLIENT_MEMBER) no puede crear plantillas
+    const forbiddenRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/channels/whatsapp/templates', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${memberToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: 'no_autorizada',
+          language: 'es',
+          category: 'UTILITY',
+          body_text: 'Intento sin permiso',
+        }),
+      }),
+      env
+    );
+    expect(forbiddenRes.status).toBe(403);
+  });
 });

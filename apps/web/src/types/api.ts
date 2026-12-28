@@ -668,6 +668,13 @@ export interface WhatsAppWindowState {
   last_inbound_at: string | null;
 }
 
+export interface MetaWhatsAppTemplateButton {
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+  text: string;
+  url?: string;
+  phone_number?: string;
+}
+
 export interface MetaWhatsAppTemplate {
   id: string;
   name: string;
@@ -678,6 +685,10 @@ export interface MetaWhatsAppTemplate {
   variable_count: number;
   header_text?: string | null;
   footer_text?: string | null;
+  buttons?: MetaWhatsAppTemplateButton[];
+  rejected_reason?: string | null;
+  body_examples?: string[];
+  header_example?: string | null;
 }
 
 export interface ConversationDetail {

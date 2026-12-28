@@ -1752,7 +1752,7 @@ export const InboxPage: React.FC = () => {
           </button>
 
           <Link
-            to="/settings/channels"
+            to="/settings/whatsapp"
             className={`hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-medium transition-colors ${
               whatsappLiveConnected
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'

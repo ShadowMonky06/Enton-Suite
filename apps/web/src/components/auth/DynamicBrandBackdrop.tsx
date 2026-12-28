@@ -1,6 +1,7 @@
 import React from 'react';
 import { getInitials } from '../../lib/formatters';
 import { LoginMotionStyle, TenantBrand } from '../../types/api';
+import { EntonBrandMark } from '../common/EntonLogo';
 
 export interface ActiveLoginBrand {
   isDefaultEnton: boolean;
@@ -335,37 +336,7 @@ export const CompanyBrandEmblem: React.FC<{
             }
           />
         ) : brand.isDefaultEnton ? (
-          <svg
-            viewBox="0 0 128 128"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-            className="h-full w-full"
-          >
-            <rect width="128" height="128" fill="#101018" />
-            <path
-              d="M36 53 H52 C56 53 58 51 60 47 L63 42 C65 39 67 38 71 38 H86"
-              stroke="#9A96FF"
-              strokeWidth="8.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <circle cx="88" cy="38" r="9.5" fill="#8B86FF" />
-            <path
-              d="M58 64 H79"
-              stroke="#8B86FF"
-              strokeWidth="8.5"
-              strokeLinecap="round"
-            />
-            <circle cx="81" cy="64" r="9.5" fill="#7B74FF" />
-            <path
-              d="M40 75 H54 C58 75 60 77 62 81 L65 86 C67 89 69 90 73 90 H86"
-              stroke="#7B74FF"
-              strokeWidth="8.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <circle cx="88" cy="90" r="9.5" fill="#6366F1" />
-          </svg>
+          <EntonBrandMark className="h-full w-full" />
         ) : (
           <span
             className={`font-bold text-white tracking-tight ${

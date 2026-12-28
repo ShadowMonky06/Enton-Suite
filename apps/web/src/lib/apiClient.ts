@@ -1179,6 +1179,77 @@ export const apiClient = {
       error?: string;
     }>('/api/v1/settings/channels/whatsapp/templates'),
 
+  getAllWhatsAppMetaTemplates: () =>
+    request<{
+      ok: boolean;
+      templates: MetaWhatsAppTemplate[];
+      error?: string;
+    }>('/api/v1/settings/channels/whatsapp/templates?include_all=1'),
+
+  createWhatsAppMetaTemplate: (payload: {
+    name: string;
+    language: string;
+    category: 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
+    header_text?: string | null;
+    header_example?: string | null;
+    body_text: string;
+    body_examples?: string[];
+    footer_text?: string | null;
+    buttons?: Array<{
+      type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+      text: string;
+      url?: string;
+      phone_number?: string;
+    }>;
+  }) =>
+    request<{
+      ok: boolean;
+      id?: string;
+      name: string;
+      language: string;
+      status: string;
+      category: string;
+      error?: string;
+    }>('/api/v1/settings/channels/whatsapp/templates', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  updateWhatsAppMetaTemplate: (
+    templateId: string,
+    payload: {
+      category?: 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
+      header_text?: string | null;
+      header_example?: string | null;
+      body_text: string;
+      body_examples?: string[];
+      footer_text?: string | null;
+      buttons?: Array<{
+        type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+        text: string;
+        url?: string;
+        phone_number?: string;
+      }>;
+    }
+  ) =>
+    request<{ ok: boolean; id: string; error?: string }>(
+      `/api/v1/settings/channels/whatsapp/templates/${encodeURIComponent(templateId)}`,
+      {
+        method: 'PATCH',
+        body: payload,
+      }
+    ),
+
+  deleteWhatsAppMetaTemplate: (name: string, hsmId?: string | null) =>
+    request<{ ok: boolean; deleted: boolean; name: string; error?: string }>(
+      `/api/v1/settings/channels/whatsapp/templates/${encodeURIComponent(name)}${
+        hsmId ? `?hsm_id=${encodeURIComponent(hsmId)}` : ''
+      }`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
   getSettingsAutomation: () =>
     request<{
       tenant_slug: string;
