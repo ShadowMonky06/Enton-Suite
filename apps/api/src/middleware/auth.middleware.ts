@@ -26,34 +26,16 @@ function parseTenantModules(raw: string | null | undefined): CrmModuleId[] {
   return ['dashboard', 'inbox', 'contacts', 'pipeline', 'tasks', 'settings'];
 }
 
-async function loadActiveAddons(
-  db: D1Database,
-  tenantId: string
-): Promise<AddonId[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT addon_id FROM tenant_addons WHERE tenant_id = ? AND status IN ('active', 'trial')`
-    )
-    .bind(tenantId)
-    .all<{ addon_id: string }>();
-
-  return results
+function filterAddonIds(rows: Array<{ addon_id: string }>): AddonId[] {
+  return rows
     .map((r) => r.addon_id)
     .filter((id): id is AddonId => ALL_ADDON_IDS.includes(id as AddonId));
 }
 
-async function loadActiveExtensions(
-  db: D1Database,
-  tenantId: string
-): Promise<ExtensionId[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT extension_id FROM tenant_extensions WHERE tenant_id = ? AND status IN ('active', 'trial')`
-    )
-    .bind(tenantId)
-    .all<{ extension_id: string }>();
-
-  return results
+function filterExtensionIds(
+  rows: Array<{ extension_id: string }>
+): ExtensionId[] {
+  return rows
     .map((r) => r.extension_id)
     .filter((id): id is ExtensionId =>
       ALL_EXTENSION_IDS.includes(id as ExtensionId)
@@ -194,7 +176,7 @@ export const requireTenantContext = createMiddleware<AppEnv>(async (c, next) => 
       );
     }
 
-    const [tenantRow, activeAddons, activeExtensions] = await Promise.all([
+    const batchRes = await c.env.DB.batch([
       c.env.DB.prepare(
         `SELECT t.id, t.enabled_modules,
                 COALESCE(ts.restrict_reps_to_own_records, 0) AS restrict_reps,
@@ -204,19 +186,28 @@ export const requireTenantContext = createMiddleware<AppEnv>(async (c, next) => 
          FROM tenants t
          LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
          WHERE t.id = ?`
-      )
-        .bind(requestedHeaderTenant)
-        .first<{
-          id: string;
-          enabled_modules: string;
-          restrict_reps: number;
-          allow_csv: number;
-          workspace_mode: WorkspaceMode;
-          standalone_addon_id: AddonId | null;
-        }>(),
-      loadActiveAddons(c.env.DB, requestedHeaderTenant),
-      loadActiveExtensions(c.env.DB, requestedHeaderTenant),
+      ).bind(requestedHeaderTenant),
+      c.env.DB.prepare(
+        `SELECT addon_id FROM tenant_addons WHERE tenant_id = ? AND status IN ('active', 'trial')`
+      ).bind(requestedHeaderTenant),
+      c.env.DB.prepare(
+        `SELECT extension_id FROM tenant_extensions WHERE tenant_id = ? AND status IN ('active', 'trial')`
+      ).bind(requestedHeaderTenant),
     ]);
+    const tenantRow = (batchRes[0]?.results?.[0] ?? null) as {
+      id: string;
+      enabled_modules: string;
+      restrict_reps: number;
+      allow_csv: number;
+      workspace_mode: WorkspaceMode;
+      standalone_addon_id: AddonId | null;
+    } | null;
+    const activeAddons = filterAddonIds(
+      (batchRes[1]?.results ?? []) as Array<{ addon_id: string }>
+    );
+    const activeExtensions = filterExtensionIds(
+      (batchRes[2]?.results ?? []) as Array<{ extension_id: string }>
+    );
 
     if (!tenantRow) {
       return c.json({ error: 'Empresa cliente no encontrada.' }, 404);
@@ -247,7 +238,7 @@ export const requireTenantContext = createMiddleware<AppEnv>(async (c, next) => 
     return c.json({ error: 'Acceso denegado a datos de otra empresa.' }, 403);
   }
 
-  const [tenantRow, activeAddons, activeExtensions] = await Promise.all([
+  const batchRes = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT t.id, t.status, t.enabled_modules,
               COALESCE(ts.restrict_reps_to_own_records, 0) AS restrict_reps,
@@ -257,20 +248,29 @@ export const requireTenantContext = createMiddleware<AppEnv>(async (c, next) => 
        FROM tenants t
        LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
        WHERE t.id = ?`
-    )
-      .bind(user.tenantId)
-      .first<{
-        id: string;
-        status: string;
-        enabled_modules: string;
-        restrict_reps: number;
-        allow_csv: number;
-        workspace_mode: WorkspaceMode;
-        standalone_addon_id: AddonId | null;
-      }>(),
-    loadActiveAddons(c.env.DB, user.tenantId),
-    loadActiveExtensions(c.env.DB, user.tenantId),
+    ).bind(user.tenantId),
+    c.env.DB.prepare(
+      `SELECT addon_id FROM tenant_addons WHERE tenant_id = ? AND status IN ('active', 'trial')`
+    ).bind(user.tenantId),
+    c.env.DB.prepare(
+      `SELECT extension_id FROM tenant_extensions WHERE tenant_id = ? AND status IN ('active', 'trial')`
+    ).bind(user.tenantId),
   ]);
+  const tenantRow = (batchRes[0]?.results?.[0] ?? null) as {
+    id: string;
+    status: string;
+    enabled_modules: string;
+    restrict_reps: number;
+    allow_csv: number;
+    workspace_mode: WorkspaceMode;
+    standalone_addon_id: AddonId | null;
+  } | null;
+  const activeAddons = filterAddonIds(
+    (batchRes[1]?.results ?? []) as Array<{ addon_id: string }>
+  );
+  const activeExtensions = filterExtensionIds(
+    (batchRes[2]?.results ?? []) as Array<{ extension_id: string }>
+  );
 
   if (!tenantRow) {
     return c.json({ error: 'Empresa asignada no existe.' }, 403);

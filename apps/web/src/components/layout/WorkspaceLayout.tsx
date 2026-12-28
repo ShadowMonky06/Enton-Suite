@@ -53,8 +53,10 @@ import {
   isGrowthStandaloneTenant,
 } from '../../lib/modules';
 import {
+  cancelRoutePreload,
   preloadCoreWorkspaceRoutes,
   preloadRoute,
+  scheduleRoutePreload,
 } from '../../lib/routePreload';
 import { CrmModuleId, Tenant } from '../../types/api';
 import { TenantModulesModal } from '../../features/agency/TenantModulesModal';
@@ -371,6 +373,7 @@ export const WorkspaceLayout: React.FC = () => {
   const [sidebarHovered, setSidebarHovered] = useState<boolean>(false);
   const gChordRef = useRef<number>(0);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const collapseTimerRef = useRef<number | null>(null);
   const isFetching = useIsFetching() > 0;
 
   useEffect(() => {
@@ -383,6 +386,10 @@ export const WorkspaceLayout: React.FC = () => {
       if (hoverCloseTimerRef.current !== null) {
         window.clearTimeout(hoverCloseTimerRef.current);
       }
+      if (collapseTimerRef.current !== null) {
+        window.clearTimeout(collapseTimerRef.current);
+      }
+      cancelRoutePreload();
     };
   }, []);
 
@@ -413,6 +420,10 @@ export const WorkspaceLayout: React.FC = () => {
       window.clearTimeout(hoverCloseTimerRef.current);
       hoverCloseTimerRef.current = null;
     }
+    if (collapseTimerRef.current !== null) {
+      window.clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
+    }
     if (isRailDocked) {
       setSidebarHovered(true);
     }
@@ -432,6 +443,10 @@ export const WorkspaceLayout: React.FC = () => {
     if (hoverCloseTimerRef.current !== null) {
       window.clearTimeout(hoverCloseTimerRef.current);
       hoverCloseTimerRef.current = null;
+    }
+    if (collapseTimerRef.current !== null) {
+      window.clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
     }
     setSidebarPinned((prev) => {
       const next = !prev;
@@ -455,11 +470,19 @@ export const WorkspaceLayout: React.FC = () => {
       window.clearTimeout(hoverCloseTimerRef.current);
       hoverCloseTimerRef.current = null;
     }
+    if (collapseTimerRef.current !== null) {
+      window.clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
+    }
     setMobileMenuOpen(false);
     if (!sidebarPinned) {
-      setSidebarCollapsed(true);
-      setSidebarHovered(false);
       setTenantMenuOpen(false);
+      // Desacopla el inicio de la transición de ancho para que React pinte primero el nuevo módulo
+      collapseTimerRef.current = window.setTimeout(() => {
+        collapseTimerRef.current = null;
+        setSidebarCollapsed(true);
+        setSidebarHovered(false);
+      }, 70);
     }
   };
 
@@ -686,7 +709,8 @@ export const WorkspaceLayout: React.FC = () => {
         to={item.to}
         end={item.to === '/'}
         title={!showFullSidebar ? item.label : undefined}
-        onMouseEnter={() => preloadRoute(item.to)}
+        onMouseEnter={() => scheduleRoutePreload(item.to)}
+        onMouseLeave={cancelRoutePreload}
         onFocus={() => preloadRoute(item.to)}
         onClick={handleSidebarSelect}
         className={({ isActive }) =>
@@ -953,7 +977,8 @@ export const WorkspaceLayout: React.FC = () => {
                     key={sub.id}
                     to={sub.to}
                     title={!showFullSidebar ? sub.label : undefined}
-                    onMouseEnter={() => preloadRoute(sub.to)}
+                    onMouseEnter={() => scheduleRoutePreload(sub.to)}
+                    onMouseLeave={cancelRoutePreload}
                     onFocus={() => preloadRoute(sub.to)}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
@@ -1015,7 +1040,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <button
                     type="button"
                     title="Configuración"
-                    onMouseEnter={() => preloadRoute('/settings/growth')}
+                    onMouseEnter={() => scheduleRoutePreload('/settings/growth')}
+                    onMouseLeave={cancelRoutePreload}
                     onFocus={() => preloadRoute('/settings/growth')}
                     onClick={() => {
                       handleSidebarSelect();
@@ -1119,7 +1145,8 @@ export const WorkspaceLayout: React.FC = () => {
                     key={item.id}
                     to={item.to}
                     title={!showFullSidebar ? item.label : undefined}
-                    onMouseEnter={() => preloadRoute(item.to)}
+                    onMouseEnter={() => scheduleRoutePreload(item.to)}
+                    onMouseLeave={cancelRoutePreload}
                     onFocus={() => preloadRoute(item.to)}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
@@ -1415,7 +1442,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <button
                     type="button"
                     title="EntonGrowth"
-                    onMouseEnter={() => preloadRoute('/growth/overview')}
+                    onMouseEnter={() => scheduleRoutePreload('/growth/overview')}
+                    onMouseLeave={cancelRoutePreload}
                     onFocus={() => preloadRoute('/growth/overview')}
                     onClick={() => {
                       handleSidebarSelect();
@@ -1478,7 +1506,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <NavLink
                     to="/extensions"
                     title={!showFullSidebar ? 'Catálogo de Extensiones' : undefined}
-                    onMouseEnter={() => preloadRoute('/extensions')}
+                    onMouseEnter={() => scheduleRoutePreload('/extensions')}
+                    onMouseLeave={cancelRoutePreload}
                     onFocus={() => preloadRoute('/extensions')}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
@@ -1513,7 +1542,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <button
                     type="button"
                     title="Configuración"
-                    onMouseEnter={() => preloadRoute('/settings/pipeline')}
+                    onMouseEnter={() => scheduleRoutePreload('/settings/pipeline')}
+                    onMouseLeave={cancelRoutePreload}
                     onFocus={() => preloadRoute('/settings/pipeline')}
                     onClick={() => {
                       handleSidebarSelect();
@@ -1785,6 +1815,7 @@ export const WorkspaceLayout: React.FC = () => {
         <main
           id="main-content"
           tabIndex={-1}
+          style={{ contain: 'layout style' }}
           className="flex-1 p-3.5 sm:p-5 lg:p-6 max-w-[1920px] w-full mx-auto bottom-nav-spacer focus:outline-none"
         >
           <Suspense

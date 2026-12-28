@@ -1,3 +1,6 @@
+import { apiClient } from './apiClient';
+import { queryClient } from './queryClient';
+
 type RouteLoader = () => Promise<unknown>;
 
 const ROUTE_LOADERS: Array<[prefix: string, load: RouteLoader]> = [
@@ -31,9 +34,14 @@ const ROUTE_LOADERS: Array<[prefix: string, load: RouteLoader]> = [
 
 const preloadedPrefixes = new Set<string>();
 let corePreloadScheduled = false;
+let hoverPrefetchTimer: number | null = null;
+
+function cleanRoutePath(path: string): string {
+  return (path || '/').split('?')[0].split('#')[0];
+}
 
 export function preloadRoute(path: string): void {
-  const cleanPath = (path || '/').split('?')[0].split('#')[0];
+  const cleanPath = cleanRoutePath(path);
   const match = ROUTE_LOADERS.find(([prefix]) =>
     prefix === '/' ? cleanPath === '/' : cleanPath.startsWith(prefix)
   );
@@ -45,6 +53,69 @@ export function preloadRoute(path: string): void {
     // Permitir reintentar si falla por red momentánea
     preloadedPrefixes.delete(prefix);
   });
+}
+
+export function prefetchRouteData(path: string): void {
+  const cleanPath = cleanRoutePath(path);
+  const staleTime = 60_000;
+
+  if (cleanPath === '/') {
+    void queryClient.prefetchQuery({
+      queryKey: ['dashboard-summary'],
+      queryFn: apiClient.getDashboardSummary,
+      staleTime,
+    });
+    return;
+  }
+
+  if (cleanPath.startsWith('/reports')) {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    void queryClient.prefetchQuery({
+      queryKey: ['report-daily', todayIso],
+      queryFn: () => apiClient.getDailyReport(todayIso),
+      staleTime,
+    });
+    return;
+  }
+
+  if (cleanPath.startsWith('/pipeline')) {
+    void queryClient.prefetchQuery({
+      queryKey: ['pipelines'],
+      queryFn: apiClient.getPipelines,
+      staleTime,
+    });
+    return;
+  }
+
+  if (cleanPath.startsWith('/tasks')) {
+    void queryClient.prefetchQuery({
+      queryKey: ['tasks', 'pending', 'all'],
+      queryFn: () =>
+        apiClient.getActivities({
+          view: 'tasks',
+          bucket: 'pending',
+        }),
+      staleTime,
+    });
+  }
+}
+
+export function scheduleRoutePreload(path: string): void {
+  // 1) Código JS inmediato (cached por el navegador)
+  preloadRoute(path);
+  // 2) Datos tras hover intent de 120 ms (evita barridos accidentales)
+  cancelRoutePreload();
+  hoverPrefetchTimer = globalThis.setTimeout(() => {
+    hoverPrefetchTimer = null;
+    prefetchRouteData(path);
+  }, 120) as unknown as number;
+}
+
+export function cancelRoutePreload(): void {
+  if (hoverPrefetchTimer !== null) {
+    globalThis.clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = null;
+  }
 }
 
 export function preloadCoreWorkspaceRoutes(): void {

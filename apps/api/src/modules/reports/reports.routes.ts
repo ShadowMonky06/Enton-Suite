@@ -176,50 +176,17 @@ reportsRoutes.get('/daily', async (c) => {
   const canSeeProfit =
     user.role === 'AGENCY_ADMIN' || user.role === 'CLIENT_OWNER';
 
-  const [
-    tenantRow,
-    leadsBySourceRes,
-    messagesRow,
-    unansweredRow,
-    tasksRow,
-    apptsRow,
-    dealsCreatedRow,
-    dealsClosedRow,
-    lostReasonsTodayRes,
-    paymentsRow,
-    usersRes,
-    repLeadsRes,
-    repMsgsRes,
-    repTasksRes,
-    repApptsRes,
-    repDealsWonRes,
-    repPaymentsRes,
-    wonDealsListRes,
-    profitDeliveredRow,
-    profitReturnedRow,
-    lowStockVariantsRes,
-  ] = await Promise.all([
+  const dailyBatch: D1PreparedStatement[] = [
     c.env.DB.prepare(
       'SELECT id, name, currency, logo_url, brand_primary, brand_secondary FROM tenants WHERE id = ?'
-    )
-      .bind(tenantId)
-      .first<{
-        id: string;
-        name: string;
-        currency: string;
-        logo_url: string | null;
-        brand_primary: string;
-        brand_secondary: string;
-      }>(),
+    ).bind(tenantId),
     c.env.DB.prepare(
       `SELECT source, COUNT(*) AS count
        FROM contacts
        WHERE tenant_id = ? AND deleted_at IS NULL AND substr(created_at, 1, 10) = ?${repFilterContacts}
        GROUP BY source
        ORDER BY count DESC`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .all<{ source: string; count: number }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       `SELECT
          COUNT(CASE WHEN m.direction = 'inbound' THEN 1 END) AS inbound_count,
@@ -228,20 +195,12 @@ reportsRoutes.get('/daily', async (c) => {
        FROM messages m
        JOIN conversations cv ON cv.id = m.conversation_id AND cv.tenant_id = m.tenant_id
        WHERE m.tenant_id = ? AND substr(m.created_at, 1, 10) = ?${repRestricted ? ' AND cv.assigned_to_user_id = ?' : ''}`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .first<{
-        inbound_count: number;
-        outbound_count: number;
-        conversations_touched: number;
-      }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS open_unanswered_count
        FROM conversations
        WHERE tenant_id = ? AND status = 'open' AND unread_count > 0${repFilterConv}`
-    )
-      .bind(tenantId, ...repParam)
-      .first<{ open_unanswered_count: number }>(),
+    ).bind(tenantId, ...repParam),
     c.env.DB.prepare(
       `SELECT
          COUNT(CASE WHEN type = 'task' AND substr(COALESCE(completed_at, ''), 1, 10) = ? THEN 1 END) AS tasks_completed_today,
@@ -250,14 +209,7 @@ reportsRoutes.get('/daily', async (c) => {
          COUNT(CASE WHEN type IN ('call','meeting','whatsapp','email','note') AND substr(created_at, 1, 10) = ? THEN 1 END) AS logged_activities_today
        FROM activities
        WHERE tenant_id = ?${repFilterActivities}`
-    )
-      .bind(targetDate, targetDate, targetDate, targetDate, tenantId, ...repParam)
-      .first<{
-        tasks_completed_today: number;
-        tasks_due_today_pending: number;
-        tasks_overdue_count: number;
-        logged_activities_today: number;
-      }>(),
+    ).bind(targetDate, targetDate, targetDate, targetDate, tenantId, ...repParam),
     c.env.DB.prepare(
       `SELECT
          COUNT(*) AS total,
@@ -268,23 +220,12 @@ reportsRoutes.get('/daily', async (c) => {
          COUNT(CASE WHEN status = 'cancelled' THEN 1 END) AS cancelled
        FROM appointments
        WHERE tenant_id = ? AND substr(starts_at, 1, 10) = ?${repFilterAppts}`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .first<{
-        total: number;
-        completed: number;
-        no_show: number;
-        confirmed: number;
-        scheduled: number;
-        cancelled: number;
-      }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount_cents
        FROM deals
        WHERE tenant_id = ? AND deleted_at IS NULL AND substr(created_at, 1, 10) = ?${repFilterDeals}`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .first<{ count: number; amount_cents: number }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       `SELECT
          COUNT(CASE WHEN status = 'won' THEN 1 END) AS won_count,
@@ -295,14 +236,7 @@ reportsRoutes.get('/daily', async (c) => {
        WHERE tenant_id = ? AND deleted_at IS NULL
          AND status IN ('won', 'lost')
          AND substr(COALESCE(closed_at, updated_at), 1, 10) = ?${repFilterDeals}`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .first<{
-        won_count: number;
-        won_cents: number;
-        lost_count: number;
-        lost_cents: number;
-      }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       `SELECT COALESCE(NULLIF(TRIM(lost_reason), ''), 'Sin especificar') AS reason,
               COUNT(*) AS count,
@@ -312,40 +246,30 @@ reportsRoutes.get('/daily', async (c) => {
          AND substr(COALESCE(closed_at, updated_at), 1, 10) = ?${repFilterDeals}
        GROUP BY reason
        ORDER BY count DESC`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .all<{ reason: string; count: number; lost_cents: number }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS count, COALESCE(SUM(dp.amount_cents), 0) AS amount_cents
        FROM deal_payments dp
        JOIN deals d ON d.id = dp.deal_id AND d.tenant_id = dp.tenant_id
        WHERE dp.tenant_id = ? AND substr(dp.paid_at, 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .first<{ count: number; amount_cents: number }>(),
+    ).bind(tenantId, targetDate, ...repParam),
     c.env.DB.prepare(
       repRestricted
         ? `SELECT id, name, role_label FROM users WHERE tenant_id = ? AND id = ?`
         : `SELECT id, name, role_label FROM users WHERE tenant_id = ? AND active = 1 ORDER BY name ASC`
-    )
-      .bind(...(repRestricted ? [tenantId, user.userId] : [tenantId]))
-      .all<{ id: string; name: string; role_label: string }>(),
+    ).bind(...(repRestricted ? [tenantId, user.userId] : [tenantId])),
     c.env.DB.prepare(
       `SELECT owner_id AS user_id, COUNT(*) AS count
        FROM contacts
        WHERE tenant_id = ? AND deleted_at IS NULL AND substr(created_at, 1, 10) = ? AND owner_id IS NOT NULL
        GROUP BY owner_id`
-    )
-      .bind(tenantId, targetDate)
-      .all<{ user_id: string; count: number }>(),
+    ).bind(tenantId, targetDate),
     c.env.DB.prepare(
       `SELECT sender_user_id AS user_id, COUNT(*) AS count
        FROM messages
        WHERE tenant_id = ? AND direction = 'outbound' AND substr(created_at, 1, 10) = ? AND sender_user_id IS NOT NULL
        GROUP BY sender_user_id`
-    )
-      .bind(tenantId, targetDate)
-      .all<{ user_id: string; count: number }>(),
+    ).bind(tenantId, targetDate),
     c.env.DB.prepare(
       `SELECT COALESCE(assigned_to_user_id, actor_user_id) AS user_id,
               COUNT(CASE WHEN type = 'task' AND substr(COALESCE(completed_at, ''), 1, 10) = ? THEN 1 END) AS tasks_done,
@@ -353,35 +277,27 @@ reportsRoutes.get('/daily', async (c) => {
        FROM activities
        WHERE tenant_id = ?
        GROUP BY COALESCE(assigned_to_user_id, actor_user_id)`
-    )
-      .bind(targetDate, targetDate, tenantId)
-      .all<{ user_id: string | null; tasks_done: number; activities_logged: number }>(),
+    ).bind(targetDate, targetDate, tenantId),
     c.env.DB.prepare(
       `SELECT assigned_to_user_id AS user_id, COUNT(*) AS count
        FROM appointments
        WHERE tenant_id = ? AND substr(starts_at, 1, 10) = ? AND assigned_to_user_id IS NOT NULL
        GROUP BY assigned_to_user_id`
-    )
-      .bind(tenantId, targetDate)
-      .all<{ user_id: string; count: number }>(),
+    ).bind(tenantId, targetDate),
     c.env.DB.prepare(
       `SELECT owner_id AS user_id, COUNT(*) AS won_count, COALESCE(SUM(amount_cents), 0) AS won_cents
        FROM deals
        WHERE tenant_id = ? AND deleted_at IS NULL AND status = 'won'
          AND substr(COALESCE(closed_at, updated_at), 1, 10) = ? AND owner_id IS NOT NULL
        GROUP BY owner_id`
-    )
-      .bind(tenantId, targetDate)
-      .all<{ user_id: string; won_count: number; won_cents: number }>(),
+    ).bind(tenantId, targetDate),
     c.env.DB.prepare(
       `SELECT d.owner_id AS user_id, COALESCE(SUM(dp.amount_cents), 0) AS collected_cents
        FROM deal_payments dp
        JOIN deals d ON d.id = dp.deal_id AND d.tenant_id = dp.tenant_id
        WHERE dp.tenant_id = ? AND substr(dp.paid_at, 1, 10) = ? AND d.owner_id IS NOT NULL
        GROUP BY d.owner_id`
-    )
-      .bind(tenantId, targetDate)
-      .all<{ user_id: string; collected_cents: number }>(),
+    ).bind(tenantId, targetDate),
     c.env.DB.prepare(
       `SELECT d.id, d.title, d.amount_cents, d.currency, d.source,
               TRIM(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')) AS contact_name,
@@ -393,81 +309,190 @@ reportsRoutes.get('/daily', async (c) => {
          AND substr(COALESCE(d.closed_at, d.updated_at), 1, 10) = ?${repFilterDeals}
        ORDER BY d.amount_cents DESC
        LIMIT 20`
-    )
-      .bind(tenantId, targetDate, ...repParam)
-      .all(),
-    profitabilityEnabled
-      ? c.env.DB.prepare(
-          `SELECT COUNT(*) AS delivered_count,
-                  COALESCE(SUM(dos.gross_revenue_cents), 0) AS gross_revenue_cents,
-                  COALESCE(SUM(dos.net_revenue_cents), 0) AS net_revenue_cents,
-                  COALESCE(SUM(dos.igv_net_payable_cents), 0) AS igv_net_payable_cents,
-                  COALESCE(SUM(dos.cogs_net_cents), 0) AS cogs_net_cents,
-                  COALESCE(SUM(dos.shipping_cents), 0) AS shipping_cents,
-                  COALESCE(SUM(dos.commission_cents), 0) AS commission_cents,
-                  COALESCE(SUM(dos.contribution_margin_cents), 0) AS contribution_margin_cents
-           FROM deal_offer_sales dos
-           JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
-           WHERE dos.tenant_id = ?
-             AND d.deleted_at IS NULL
-             AND d.status = 'won'
-             AND dos.fulfillment_status = 'delivered'
-             AND substr(COALESCE(dos.delivered_at, dos.sold_at), 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
-        )
-          .bind(tenantId, targetDate, ...repParam)
-          .first<{
-            delivered_count: number;
-            gross_revenue_cents: number;
-            net_revenue_cents: number;
-            igv_net_payable_cents: number;
-            cogs_net_cents: number;
-            shipping_cents: number;
-            commission_cents: number;
-            contribution_margin_cents: number;
-          }>()
-      : Promise.resolve(null),
-    profitabilityEnabled
-      ? c.env.DB.prepare(
-          `SELECT COUNT(*) AS returned_count,
-                  COALESCE(SUM(dos.return_shipping_loss_cents), 0) AS return_shipping_loss_cents
-           FROM deal_offer_sales dos
-           JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
-           WHERE dos.tenant_id = ?
-             AND d.deleted_at IS NULL
-             AND dos.fulfillment_status = 'returned'
-             AND substr(COALESCE(dos.returned_at, dos.sold_at), 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
-        )
-          .bind(tenantId, targetDate, ...repParam)
-          .first<{
-            returned_count: number;
-            return_shipping_loss_cents: number;
-          }>()
-      : Promise.resolve(null),
-    profitabilityEnabled
-      ? c.env.DB.prepare(
-          `SELECT pv.id, pv.sku, pv.variant_label, pv.stock_qty, pv.low_stock_threshold,
-                  p.name AS product_name
-           FROM product_variants pv
-           JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
-           WHERE pv.tenant_id = ?
-             AND p.active = 1
-             AND pv.active = 1
-             AND p.track_inventory = 1
-             AND pv.stock_qty <= pv.low_stock_threshold
-           ORDER BY pv.stock_qty ASC, pv.sku ASC
-           LIMIT 5`
-        )
-          .bind(tenantId)
-          .all<{
-            id: string;
-            sku: string;
-            variant_label: string;
-            stock_qty: number;
-            low_stock_threshold: number;
-            product_name: string;
-          }>()
-      : Promise.resolve({ results: [] }),
-  ]);
+    ).bind(tenantId, targetDate, ...repParam),
+  ];
+
+  if (profitabilityEnabled) {
+    dailyBatch.push(
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS delivered_count,
+                COALESCE(SUM(dos.gross_revenue_cents), 0) AS gross_revenue_cents,
+                COALESCE(SUM(dos.net_revenue_cents), 0) AS net_revenue_cents,
+                COALESCE(SUM(dos.igv_net_payable_cents), 0) AS igv_net_payable_cents,
+                COALESCE(SUM(dos.cogs_net_cents), 0) AS cogs_net_cents,
+                COALESCE(SUM(dos.shipping_cents), 0) AS shipping_cents,
+                COALESCE(SUM(dos.commission_cents), 0) AS commission_cents,
+                COALESCE(SUM(dos.contribution_margin_cents), 0) AS contribution_margin_cents
+         FROM deal_offer_sales dos
+         JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+         WHERE dos.tenant_id = ?
+           AND d.deleted_at IS NULL
+           AND d.status = 'won'
+           AND dos.fulfillment_status = 'delivered'
+           AND substr(COALESCE(dos.delivered_at, dos.sold_at), 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
+      ).bind(tenantId, targetDate, ...repParam),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS returned_count,
+                COALESCE(SUM(dos.return_shipping_loss_cents), 0) AS return_shipping_loss_cents
+         FROM deal_offer_sales dos
+         JOIN deals d ON d.id = dos.deal_id AND d.tenant_id = dos.tenant_id
+         WHERE dos.tenant_id = ?
+           AND d.deleted_at IS NULL
+           AND dos.fulfillment_status = 'returned'
+           AND substr(COALESCE(dos.returned_at, dos.sold_at), 1, 10) = ?${repRestricted ? ' AND d.owner_id = ?' : ''}`
+      ).bind(tenantId, targetDate, ...repParam),
+      c.env.DB.prepare(
+        `SELECT pv.id, pv.sku, pv.variant_label, pv.stock_qty, pv.low_stock_threshold,
+                p.name AS product_name
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id
+         WHERE pv.tenant_id = ?
+           AND p.active = 1
+           AND pv.active = 1
+           AND p.track_inventory = 1
+           AND pv.stock_qty <= pv.low_stock_threshold
+         ORDER BY pv.stock_qty ASC, pv.sku ASC
+         LIMIT 5`
+      ).bind(tenantId)
+    );
+  }
+
+  const dailyBatchRes = await c.env.DB.batch(dailyBatch);
+  const tenantRow = (dailyBatchRes[0]?.results?.[0] ?? null) as {
+    id: string;
+    name: string;
+    currency: string;
+    logo_url: string | null;
+    brand_primary: string;
+    brand_secondary: string;
+  } | null;
+  const leadsBySourceRes = {
+    results: (dailyBatchRes[1]?.results ?? []) as Array<{
+      source: string;
+      count: number;
+    }>,
+  };
+  const messagesRow = (dailyBatchRes[2]?.results?.[0] ?? null) as {
+    inbound_count: number;
+    outbound_count: number;
+    conversations_touched: number;
+  } | null;
+  const unansweredRow = (dailyBatchRes[3]?.results?.[0] ?? null) as {
+    open_unanswered_count: number;
+  } | null;
+  const tasksRow = (dailyBatchRes[4]?.results?.[0] ?? null) as {
+    tasks_completed_today: number;
+    tasks_due_today_pending: number;
+    tasks_overdue_count: number;
+    logged_activities_today: number;
+  } | null;
+  const apptsRow = (dailyBatchRes[5]?.results?.[0] ?? null) as {
+    total: number;
+    completed: number;
+    no_show: number;
+    confirmed: number;
+    scheduled: number;
+    cancelled: number;
+  } | null;
+  const dealsCreatedRow = (dailyBatchRes[6]?.results?.[0] ?? null) as {
+    count: number;
+    amount_cents: number;
+  } | null;
+  const dealsClosedRow = (dailyBatchRes[7]?.results?.[0] ?? null) as {
+    won_count: number;
+    won_cents: number;
+    lost_count: number;
+    lost_cents: number;
+  } | null;
+  const lostReasonsTodayRes = {
+    results: (dailyBatchRes[8]?.results ?? []) as Array<{
+      reason: string;
+      count: number;
+      lost_cents: number;
+    }>,
+  };
+  const paymentsRow = (dailyBatchRes[9]?.results?.[0] ?? null) as {
+    count: number;
+    amount_cents: number;
+  } | null;
+  const usersRes = {
+    results: (dailyBatchRes[10]?.results ?? []) as Array<{
+      id: string;
+      name: string;
+      role_label: string;
+    }>,
+  };
+  const repLeadsRes = {
+    results: (dailyBatchRes[11]?.results ?? []) as Array<{
+      user_id: string;
+      count: number;
+    }>,
+  };
+  const repMsgsRes = {
+    results: (dailyBatchRes[12]?.results ?? []) as Array<{
+      user_id: string;
+      count: number;
+    }>,
+  };
+  const repTasksRes = {
+    results: (dailyBatchRes[13]?.results ?? []) as Array<{
+      user_id: string | null;
+      tasks_done: number;
+      activities_logged: number;
+    }>,
+  };
+  const repApptsRes = {
+    results: (dailyBatchRes[14]?.results ?? []) as Array<{
+      user_id: string;
+      count: number;
+    }>,
+  };
+  const repDealsWonRes = {
+    results: (dailyBatchRes[15]?.results ?? []) as Array<{
+      user_id: string;
+      won_count: number;
+      won_cents: number;
+    }>,
+  };
+  const repPaymentsRes = {
+    results: (dailyBatchRes[16]?.results ?? []) as Array<{
+      user_id: string;
+      collected_cents: number;
+    }>,
+  };
+  const wonDealsListRes = {
+    results: (dailyBatchRes[17]?.results ?? []) as Array<Record<string, unknown>>,
+  };
+  const profitDeliveredRow = profitabilityEnabled
+    ? ((dailyBatchRes[18]?.results?.[0] ?? null) as {
+        delivered_count: number;
+        gross_revenue_cents: number;
+        net_revenue_cents: number;
+        igv_net_payable_cents: number;
+        cogs_net_cents: number;
+        shipping_cents: number;
+        commission_cents: number;
+        contribution_margin_cents: number;
+      } | null)
+    : null;
+  const profitReturnedRow = profitabilityEnabled
+    ? ((dailyBatchRes[19]?.results?.[0] ?? null) as {
+        returned_count: number;
+        return_shipping_loss_cents: number;
+      } | null)
+    : null;
+  const lowStockVariantsRes = {
+    results: profitabilityEnabled
+      ? ((dailyBatchRes[20]?.results ?? []) as Array<{
+          id: string;
+          sku: string;
+          variant_label: string;
+          stock_qty: number;
+          low_stock_threshold: number;
+          product_name: string;
+        }>)
+      : [],
+  };
 
   const leadsMap = new Map(repLeadsRes.results.map((r) => [r.user_id, Number(r.count)]));
   const msgsMap = new Map(repMsgsRes.results.map((r) => [r.user_id, Number(r.count)]));

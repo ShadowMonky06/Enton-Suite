@@ -6,12 +6,15 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const API_ROOT = resolve(__dirname, '../..');
 
+const SQL_TEXT = Symbol('SQL_TEXT');
+
 function createPreparedStatement(
   sqlite: DatabaseSync,
   sql: string,
   boundParams: SQLInputValue[] = []
 ): D1PreparedStatement {
   const stmt: D1PreparedStatement = {
+    [SQL_TEXT]: sql,
     bind(...values: unknown[]) {
       const normalized = values.map((v) =>
         v === undefined ? null : (v as SQLInputValue)
@@ -263,7 +266,16 @@ export function createTestD1(withSeed = true): {
       try {
         const results: D1Result<T>[] = [];
         for (const st of statements) {
-          results.push(await st.run<T>());
+          const rawSql = String(
+            (st as unknown as Record<symbol, unknown>)[SQL_TEXT] ?? ''
+          )
+            .trimStart()
+            .toUpperCase();
+          if (rawSql.startsWith('SELECT') || rawSql.startsWith('WITH')) {
+            results.push(await st.all<T>());
+          } else {
+            results.push(await st.run<T>());
+          }
         }
         sqlite.exec('COMMIT');
         return results;
