@@ -215,8 +215,8 @@ export const ReportsPage: React.FC = () => {
     <div className="space-y-5">
       {/* Cabecera */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-100">
+        <div className="min-w-0">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-100">
             Suite de Reportes Comerciales y Operacionales
           </h1>
           <p className="text-xs text-slate-400 mt-1">
@@ -224,7 +224,7 @@ export const ReportsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 print:hidden">
+        <div className="flex items-center gap-2 flex-wrap shrink-0 print:hidden">
           <button
             type="button"
             onClick={() => window.print()}

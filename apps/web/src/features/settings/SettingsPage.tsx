@@ -486,7 +486,7 @@ export const SettingsPage: React.FC = () => {
   return (
     <div
       className={`space-y-6 ${
-        tab === 'workflows' ? 'max-w-none' : 'max-w-6xl mx-auto'
+        tab === 'workflows' ? 'max-w-none' : 'max-w-[1440px] mx-auto'
       }`}
     >
       <div>
