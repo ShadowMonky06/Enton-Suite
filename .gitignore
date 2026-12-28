@@ -18,6 +18,9 @@ build/
 # Scripts SQL locales de producción con hashes de contraseñas reales
 *.local.sql
 
+# Documentos y reportes locales (no subir al repositorio)
+docs/
+
 # Logs y archivos de sistema
 *.log
 npm-debug.log*
