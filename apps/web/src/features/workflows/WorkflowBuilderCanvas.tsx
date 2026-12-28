@@ -887,6 +887,10 @@ interface StepInspectorFormProps {
     language: string;
     status: string;
     category: string;
+    variable_map?: {
+      header: string | null;
+      body: string[];
+    } | null;
   }>;
   whatsappMetaConnected: boolean;
   onChange: (patch: Partial<WorkflowStepNode>) => void;
@@ -1029,6 +1033,13 @@ const StepInspectorForm: React.FC<StepInspectorFormProps> = ({
                       onChange({
                         meta_template_name: e.target.value || null,
                         meta_template_language: picked?.language || 'es',
+                        ...(picked?.variable_map?.body?.length
+                          ? {
+                              meta_template_params: picked.variable_map.body.map(
+                                (t) => `{{${t}}}`
+                              ),
+                            }
+                          : {}),
                       });
                     }}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
@@ -1092,6 +1103,14 @@ const StepInspectorForm: React.FC<StepInspectorFormProps> = ({
                   placeholder="{{nombre}}, {{oferta}}, {{link_seguimiento}}"
                   className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
                 />
+                {Boolean(
+                  metaTemplates.find((t) => t.name === step.meta_template_name)
+                    ?.variable_map?.body?.length
+                ) && (
+                  <p className="text-[10px] text-emerald-400/90 mt-1">
+                    Parámetros completados desde el mapeo de la plantilla
+                  </p>
+                )}
               </div>
             </div>
           ) : (

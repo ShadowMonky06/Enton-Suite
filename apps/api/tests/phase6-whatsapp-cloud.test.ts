@@ -6,6 +6,7 @@ import {
   isEncryptedSecret,
 } from '../src/lib/crypto';
 import { signHmacSha256Hex } from '../src/lib/ids';
+import { renderWorkflowTemplate } from '../src/lib/workflows-engine';
 import { createTestD1, TEST_JWT_SECRET } from './helpers/d1-memory';
 
 async function loginAs(db: D1Database, email: string): Promise<string> {
@@ -764,6 +765,31 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     );
     expect(patchRes.status).toBe(200);
 
+    const mockTemplates: Array<Record<string, unknown>> = [
+      {
+        id: 'tpl_101',
+        name: 'bienvenida_lead',
+        status: 'APPROVED',
+        language: 'es',
+        category: 'UTILITY',
+        components: [
+          { type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}', example: { header_text: ['Camila'] } },
+          { type: 'BODY', text: 'Gracias {{1}}, tu cita es el {{2}}.', example: { body_text: [['Camila', 'viernes 4pm']] } },
+          { type: 'FOOTER', text: 'Lumia Skincare' },
+          { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Confirmar' }] },
+        ],
+      },
+      {
+        id: 'tpl_102',
+        name: 'promo_verano',
+        status: 'REJECTED',
+        language: 'es',
+        category: 'MARKETING',
+        rejected_reason: 'PROMOTIONAL_CONTENT',
+        components: [{ type: 'BODY', text: 'Aprovecha 20% hoy.' }],
+      },
+    ];
+
     const metaRequests: Array<{ url: string; method: string; body?: unknown }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -774,37 +800,26 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
 
       if (method === 'GET' && url.includes('/109482710055210/message_templates')) {
         return new Response(
-          JSON.stringify({
-            data: [
-              {
-                id: 'tpl_101',
-                name: 'bienvenida_lead',
-                status: 'APPROVED',
-                language: 'es',
-                category: 'UTILITY',
-                components: [
-                  { type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}', example: { header_text: ['Camila'] } },
-                  { type: 'BODY', text: 'Gracias {{1}}, tu cita es el {{2}}.', example: { body_text: [['Camila', 'viernes 4pm']] } },
-                  { type: 'FOOTER', text: 'Lumia Skincare' },
-                  { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Confirmar' }] },
-                ],
-              },
-              {
-                id: 'tpl_102',
-                name: 'promo_verano',
-                status: 'REJECTED',
-                language: 'es',
-                category: 'MARKETING',
-                rejected_reason: 'PROMOTIONAL_CONTENT',
-                components: [{ type: 'BODY', text: 'Aprovecha 20% hoy.' }],
-              },
-            ],
-          }),
+          JSON.stringify({ data: mockTemplates }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (method === 'POST' && url.includes('/109482710055210/message_templates')) {
+        const body = parsedBody as {
+          name?: string;
+          language?: string;
+          category?: string;
+          components?: unknown[];
+        };
+        mockTemplates.push({
+          id: 'tpl_new_999',
+          name: body?.name ?? 'recordatorio_cita_v2',
+          status: 'PENDING',
+          language: body?.language ?? 'es',
+          category: body?.category ?? 'UTILITY',
+          components: body?.components ?? [],
+        });
         return new Response(
           JSON.stringify({
             id: 'tpl_new_999',
@@ -870,7 +885,7 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     expect(allJson.templates[1].status).toBe('REJECTED');
     expect(allJson.templates[1].rejected_reason).toBe('PROMOTIONAL_CONTENT');
 
-    // 3. Crear plantilla con variables y ejemplos
+    // 3. Crear plantilla con variables, ejemplos y variable_map
     const createRes = await app.fetch(
       new Request('http://localhost/api/v1/settings/channels/whatsapp/templates', {
         method: 'POST',
@@ -883,10 +898,14 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
           language: 'es',
           category: 'UTILITY',
           header_text: 'Recordatorio',
-          body_text: 'Hola {{1}}, te esperamos el {{2}}.',
-          body_examples: ['Sofía', 'lunes 10am'],
+          body_text: 'Hola {{1}}, te esperamos en {{2}}.',
+          body_examples: ['Sofía', 'Miraflores'],
           footer_text: 'Enton Suite',
           buttons: [{ type: 'QUICK_REPLY', text: 'Sí, asistiré' }],
+          variable_map: {
+            header: null,
+            body: ['nombre', 'cf_contact_sede'],
+          },
         }),
       }),
       env
@@ -903,7 +922,30 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     expect(
       (createMetaCall?.body as { components: Array<{ type: string; example?: { body_text?: string[][] } }> })
         .components.find((c) => c.type === 'BODY')?.example?.body_text
-    ).toEqual([['Sofía', 'lunes 10am']]);
+    ).toEqual([['Sofía', 'Miraflores']]);
+
+    // 3b. Verificar que GET ?include_all=1 devuelve el variable_map persistido
+    const afterCreateRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/settings/channels/whatsapp/templates?include_all=1',
+        { headers: { Authorization: `Bearer ${ownerToken}` } }
+      ),
+      env
+    );
+    expect(afterCreateRes.status).toBe(200);
+    const afterCreateJson = (await afterCreateRes.json()) as {
+      templates: Array<{
+        name: string;
+        variable_map?: { header: string | null; body: string[] } | null;
+      }>;
+    };
+    const createdTpl = afterCreateJson.templates.find(
+      (t) => t.name === 'recordatorio_cita_v2'
+    );
+    expect(createdTpl?.variable_map?.body).toEqual([
+      'nombre',
+      'cf_contact_sede',
+    ]);
 
     // 4. Editar plantilla existente por ID
     const editRes = await app.fetch(
@@ -957,5 +999,16 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
       env
     );
     expect(forbiddenRes.status).toBe(403);
+  });
+
+  it('renderWorkflowTemplate resuelve variables nativas y campos personalizados (cf_contact_*)', () => {
+    const out = renderWorkflowTemplate(
+      'Hola {{nombre}} de {{cf_contact_sede}}',
+      {
+        nombre: 'Ana',
+        custom: { cf_contact_sede: 'Miraflores' },
+      }
+    );
+    expect(out).toBe('Hola Ana de Miraflores');
   });
 });

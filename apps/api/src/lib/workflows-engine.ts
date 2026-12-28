@@ -92,6 +92,8 @@ export interface WorkflowVariables {
   estado?: string;
   link_seguimiento?: string;
   ciudad?: string;
+  // Campos personalizados del negocio (cf_contact_<key> / cf_deal_<key>)
+  custom?: Record<string, string>;
   // Datos numéricos opcionales para evaluar condiciones en vivo
   gross_amount_cents?: number;
   balance_cod_cents?: number;
@@ -163,7 +165,7 @@ export function renderWorkflowTemplate(
 
   return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, key) => {
     const k = String(key).toLowerCase();
-    return dict[k] !== undefined ? dict[k] : '';
+    return dict[k] !== undefined ? dict[k] : (vars.custom?.[k] ?? '');
   });
 }
 
@@ -415,6 +417,48 @@ export async function triggerTenantWorkflows(
     return cachedWa;
   };
 
+  let vars: WorkflowVariables = params.variables;
+  if (params.variables.custom === undefined) {
+    const custom: Record<string, string> = {};
+    const normalizeKey = (raw: string) =>
+      raw
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_');
+
+    const loadEntityCustom = async (
+      table: 'contacts' | 'deals',
+      id: string | null | undefined,
+      prefix: 'cf_contact_' | 'cf_deal_'
+    ) => {
+      if (!id) return;
+      try {
+        const row = await env.DB.prepare(
+          `SELECT custom_fields_json FROM ${table} WHERE id = ? AND tenant_id = ?`
+        )
+          .bind(id, tenantId)
+          .first<{ custom_fields_json: string | null }>();
+        if (!row?.custom_fields_json) return;
+        const parsed = JSON.parse(row.custom_fields_json) as Record<
+          string,
+          unknown
+        >;
+        if (!parsed || typeof parsed !== 'object') return;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v === null || v === undefined) continue;
+          const str = typeof v === 'string' ? v : String(v);
+          custom[`${prefix}${normalizeKey(k)}`] = str;
+        }
+      } catch {
+        // Ignorar errores de parseo o tabla sin datos
+      }
+    };
+
+    await loadEntityCustom('contacts', params.contactId, 'cf_contact_');
+    await loadEntityCustom('deals', params.dealId, 'cf_deal_');
+    vars = { ...params.variables, custom };
+  }
+
   let executed = 0;
   let sent = 0;
   let readyManual = 0;
@@ -504,12 +548,12 @@ export async function triggerTenantWorkflows(
 
         let rendered = renderWorkflowTemplate(
           step.message_template || '',
-          params.variables
+          vars
         );
         let templateParams: string[] = [];
         if (isTemplate) {
           templateParams = (step.meta_template_params ?? []).map((p) =>
-            renderWorkflowTemplate(String(p), params.variables)
+            renderWorkflowTemplate(String(p), vars)
           );
           if (!rendered) {
             rendered =
@@ -577,12 +621,12 @@ export async function triggerTenantWorkflows(
         const title =
           renderWorkflowTemplate(
             step.task_title_template || step.label || wf.name,
-            params.variables
+            vars
           ).trim() || wf.name;
         const body =
           renderWorkflowTemplate(
             step.message_template || title,
-            params.variables
+            vars
           ).trim() || title;
         const totalHours =
           Math.max(1, Number(step.task_due_hours || 24)) + accumulatedWaitHours;
@@ -628,7 +672,7 @@ export async function triggerTenantWorkflows(
         const noteText =
           renderWorkflowTemplate(
             step.note_template || step.message_template || wf.name,
-            params.variables
+            vars
           ).trim() || wf.name;
 
         await env.DB.prepare(
@@ -668,7 +712,7 @@ export async function triggerTenantWorkflows(
             step.note_template ||
               step.message_template ||
               `${wf.name}: {{cliente}} · {{oferta}} ({{total}})`,
-            params.variables
+            vars
           ).trim() || wf.name;
 
         await dispatchTenantNotification({

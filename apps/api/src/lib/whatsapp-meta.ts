@@ -157,6 +157,10 @@ export interface MetaWhatsAppTemplate {
   rejected_reason?: string | null;
   body_examples?: string[];
   header_example?: string | null;
+  variable_map?: {
+    header: string | null;
+    body: string[];
+  } | null;
 }
 
 export interface MetaTemplateSendPayload {

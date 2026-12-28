@@ -1201,6 +1201,10 @@ export const apiClient = {
       url?: string;
       phone_number?: string;
     }>;
+    variable_map?: {
+      header?: string | null;
+      body?: string[];
+    };
   }) =>
     request<{
       ok: boolean;
@@ -1218,6 +1222,8 @@ export const apiClient = {
   updateWhatsAppMetaTemplate: (
     templateId: string,
     payload: {
+      name?: string;
+      language?: string;
       category?: 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
       header_text?: string | null;
       header_example?: string | null;
@@ -1230,6 +1236,10 @@ export const apiClient = {
         url?: string;
         phone_number?: string;
       }>;
+      variable_map?: {
+        header?: string | null;
+        body?: string[];
+      };
     }
   ) =>
     request<{ ok: boolean; id: string; error?: string }>(

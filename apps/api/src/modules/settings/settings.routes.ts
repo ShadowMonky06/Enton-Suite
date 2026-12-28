@@ -1152,6 +1152,24 @@ const whatsappTemplateButtonSchema = z.object({
   phone_number: z.string().trim().min(6).max(24).optional(),
 });
 
+const whatsappTemplateVariableMapSchema = z.object({
+  header: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9_]{1,80}$/)
+    .nullable()
+    .optional(),
+  body: z
+    .array(
+      z
+        .string()
+        .trim()
+        .regex(/^[a-z0-9_]{1,80}$/)
+    )
+    .max(20)
+    .optional(),
+});
+
 const createWhatsAppTemplateSchema = z.object({
   name: z
     .string()
@@ -1169,9 +1187,17 @@ const createWhatsAppTemplateSchema = z.object({
   body_examples: z.array(z.string().trim().max(200)).max(20).optional(),
   footer_text: z.string().trim().max(60).optional().nullable(),
   buttons: z.array(whatsappTemplateButtonSchema).max(3).optional(),
+  variable_map: whatsappTemplateVariableMapSchema.optional(),
 });
 
 const updateWhatsAppTemplateSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9_]{2,512}$/)
+    .optional(),
+  language: z.string().trim().min(2).max(16).optional(),
   category: z.enum(['UTILITY', 'MARKETING', 'AUTHENTICATION']).optional(),
   header_text: z.string().trim().max(60).optional().nullable(),
   header_example: z.string().trim().max(60).optional().nullable(),
@@ -1179,6 +1205,7 @@ const updateWhatsAppTemplateSchema = z.object({
   body_examples: z.array(z.string().trim().max(200)).max(20).optional(),
   footer_text: z.string().trim().max(60).optional().nullable(),
   buttons: z.array(whatsappTemplateButtonSchema).max(3).optional(),
+  variable_map: whatsappTemplateVariableMapSchema.optional(),
 });
 
 async function loadTenantWhatsAppWabaCredentials(
@@ -1247,7 +1274,45 @@ settingsRoutes.get('/channels/whatsapp/templates', async (c) => {
     return c.json({ ok: false, templates: [], error: res.error }, 400);
   }
 
-  return c.json({ ok: true, templates: res.templates });
+  let mapsByKey = new Map<string, { header: string | null; body: string[] }>();
+  try {
+    const { results } = await c.env.DB.prepare(
+      `SELECT template_name, language, header_token, body_tokens_json
+       FROM whatsapp_template_variable_maps
+       WHERE tenant_id = ?`
+    )
+      .bind(tenantId)
+      .all<{
+        template_name: string;
+        language: string;
+        header_token: string | null;
+        body_tokens_json: string;
+      }>();
+    for (const row of results) {
+      let body: string[] = [];
+      try {
+        const parsedBody = JSON.parse(row.body_tokens_json || '[]');
+        if (Array.isArray(parsedBody)) {
+          body = parsedBody.map((item) => String(item));
+        }
+      } catch {
+        body = [];
+      }
+      mapsByKey.set(`${row.template_name}::${row.language}`, {
+        header: row.header_token ?? null,
+        body,
+      });
+    }
+  } catch {
+    mapsByKey = new Map();
+  }
+
+  const enrichedTemplates = res.templates.map((tpl) => ({
+    ...tpl,
+    variable_map: mapsByKey.get(`${tpl.name}::${tpl.language}`) ?? null,
+  }));
+
+  return c.json({ ok: true, templates: enrichedTemplates });
 });
 
 // Crea una nueva plantilla en Meta WhatsApp Cloud API
@@ -1308,6 +1373,30 @@ settingsRoutes.post(
         { ok: false, error: res.error, error_code: res.error_code },
         400
       );
+    }
+
+    if (parsed.data.variable_map) {
+      try {
+        await c.env.DB.prepare(
+          `INSERT INTO whatsapp_template_variable_maps
+             (tenant_id, template_name, language, header_token, body_tokens_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(tenant_id, template_name, language) DO UPDATE SET
+             header_token = excluded.header_token,
+             body_tokens_json = excluded.body_tokens_json,
+             updated_at = excluded.updated_at`
+        )
+          .bind(
+            tenantId,
+            parsed.data.name,
+            parsed.data.language,
+            parsed.data.variable_map.header ?? null,
+            JSON.stringify(parsed.data.variable_map.body ?? [])
+          )
+          .run();
+      } catch {
+        // Si la migración 0030 aún no se aplicó, no bloquear la creación en Meta
+      }
     }
 
     await recordAuditLog(c.env.DB, {
@@ -1402,6 +1491,34 @@ settingsRoutes.patch(
       );
     }
 
+    if (
+      parsed.data.variable_map &&
+      parsed.data.name &&
+      parsed.data.language
+    ) {
+      try {
+        await c.env.DB.prepare(
+          `INSERT INTO whatsapp_template_variable_maps
+             (tenant_id, template_name, language, header_token, body_tokens_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(tenant_id, template_name, language) DO UPDATE SET
+             header_token = excluded.header_token,
+             body_tokens_json = excluded.body_tokens_json,
+             updated_at = excluded.updated_at`
+        )
+          .bind(
+            tenantId,
+            parsed.data.name,
+            parsed.data.language,
+            parsed.data.variable_map.header ?? null,
+            JSON.stringify(parsed.data.variable_map.body ?? [])
+          )
+          .run();
+      } catch {
+        // Si la migración 0030 aún no se aplicó, no bloquear la edición en Meta
+      }
+    }
+
     await recordAuditLog(c.env.DB, {
       tenantId,
       actorUserId: authUser.userId,
@@ -1463,6 +1580,17 @@ settingsRoutes.delete(
         { ok: false, error: res.error, error_code: res.error_code },
         400
       );
+    }
+
+    try {
+      await c.env.DB.prepare(
+        `DELETE FROM whatsapp_template_variable_maps
+         WHERE tenant_id = ? AND template_name = ?`
+      )
+        .bind(tenantId, name)
+        .run();
+    } catch {
+      // No bloquear la respuesta si la migración 0030 aún no se aplicó
     }
 
     await recordAuditLog(c.env.DB, {

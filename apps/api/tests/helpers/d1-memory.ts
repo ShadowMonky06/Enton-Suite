@@ -212,6 +212,10 @@ export function createTestD1(withSeed = true): {
     resolve(API_ROOT, 'migrations/0029_auth_rate_limits.sql'),
     'utf8'
   );
+  const m30 = readFileSync(
+    resolve(API_ROOT, 'migrations/0030_whatsapp_template_variable_maps.sql'),
+    'utf8'
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
@@ -241,6 +245,7 @@ export function createTestD1(withSeed = true): {
   sqlite.exec(m27);
   sqlite.exec(m28);
   sqlite.exec(m29);
+  sqlite.exec(m30);
 
   if (withSeed) {
     const seed = readFileSync(resolve(API_ROOT, 'seeds/seed_demo.sql'), 'utf8');

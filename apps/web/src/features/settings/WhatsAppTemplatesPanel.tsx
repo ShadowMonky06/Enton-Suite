@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Clock,
   ExternalLink,
   FileText,
@@ -24,6 +25,11 @@ import {
   MetaWhatsAppTemplateButton,
   TenantChannelConfig,
 } from '../../types/api';
+import {
+  customFieldToken,
+  NATIVE_TEMPLATE_VARIABLES,
+  TemplateVariableOption,
+} from './whatsappTemplateVariables';
 
 interface WhatsAppTemplatesPanelProps {
   channel: TenantChannelConfig | null;
@@ -132,9 +138,88 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
   const [headerExample, setHeaderExample] = useState('');
   const [bodyText, setBodyText] = useState('');
   const [bodyExamples, setBodyExamples] = useState<string[]>([]);
+  const [bodyVarTokens, setBodyVarTokens] = useState<string[]>([]);
+  const [headerVarToken, setHeaderVarToken] = useState<string | null>(null);
+  const [activeField, setActiveField] = useState<'header' | 'body'>('body');
+  const [varMenuOpen, setVarMenuOpen] = useState(false);
+  const [varSearch, setVarSearch] = useState('');
   const [footerText, setFooterText] = useState('');
   const [buttons, setButtons] = useState<MetaWhatsAppTemplateButton[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const headerRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const varMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!varMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        varMenuRef.current &&
+        !varMenuRef.current.contains(e.target as Node)
+      ) {
+        setVarMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [varMenuOpen]);
+
+  const { data: customFieldsData } = useQuery({
+    queryKey: ['custom-fields-admin'],
+    queryFn: () => apiClient.getCustomFields(),
+    enabled: hasWaba || modalOpen,
+  });
+
+  const variableOptions = useMemo<TemplateVariableOption[]>(() => {
+    const customOptions: TemplateVariableOption[] = (
+      customFieldsData?.custom_fields ?? []
+    )
+      .filter((cf) => cf.active)
+      .map((cf) => ({
+        token: customFieldToken(cf.entity_type, cf.field_key),
+        label: cf.label,
+        group: cf.entity_type === 'deal' ? 'deal_field' : 'contact_field',
+        sample: cf.options[0] || cf.label,
+      }));
+    return [...NATIVE_TEMPLATE_VARIABLES, ...customOptions];
+  }, [customFieldsData?.custom_fields]);
+
+  const variableLabelByToken = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of variableOptions) {
+      map.set(opt.token, opt.label);
+    }
+    return map;
+  }, [variableOptions]);
+
+  const groupedVariableOptions = useMemo(() => {
+    const q = varSearch.trim().toLowerCase();
+    const matches = q
+      ? variableOptions.filter(
+          (opt) =>
+            opt.label.toLowerCase().includes(q) ||
+            opt.token.toLowerCase().includes(q)
+        )
+      : variableOptions;
+    return [
+      {
+        id: 'native' as const,
+        title: 'Variables nativas',
+        items: matches.filter((o) => o.group === 'native'),
+      },
+      {
+        id: 'contact_field' as const,
+        title: 'Campos del contacto',
+        items: matches.filter((o) => o.group === 'contact_field'),
+      },
+      {
+        id: 'deal_field' as const,
+        title: 'Campos del negocio',
+        items: matches.filter((o) => o.group === 'deal_field'),
+      },
+    ].filter((g) => g.items.length > 0);
+  }, [variableOptions, varSearch]);
 
   const {
     data: templatesData,
@@ -207,10 +292,13 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
     setCategory('UTILITY');
     setHeaderText('');
     setHeaderExample('');
-    setBodyText(
-      'Hola {{1}}, gracias por escribirnos. Te confirmamos tu atención para el {{2}}.'
-    );
-    setBodyExamples(['Sofía', 'martes a las 4:00 pm']);
+    setHeaderVarToken(null);
+    setBodyText('');
+    setBodyExamples([]);
+    setBodyVarTokens([]);
+    setActiveField('body');
+    setVarMenuOpen(false);
+    setVarSearch('');
     setFooterText('');
     setButtons([]);
     setFormError(null);
@@ -229,8 +317,13 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
     );
     setHeaderText(tpl.header_text || '');
     setHeaderExample(tpl.header_example || '');
+    setHeaderVarToken(tpl.variable_map?.header ?? null);
     setBodyText(tpl.body_text || '');
     setBodyExamples(tpl.body_examples ?? []);
+    setBodyVarTokens(tpl.variable_map?.body ?? []);
+    setActiveField('body');
+    setVarMenuOpen(false);
+    setVarSearch('');
     setFooterText(tpl.footer_text || '');
     setButtons(tpl.buttons ?? []);
     setFormError(null);
@@ -243,6 +336,17 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
       if (!cleanBody) {
         throw new Error('El cuerpo del mensaje es obligatorio.');
       }
+
+      const missingBodyVar = detectedBodyVars.some(
+        (varNum) => !(bodyVarTokens[varNum - 1] ?? '').trim()
+      );
+      const missingHeaderVar = hasHeaderVar && !(headerVarToken ?? '').trim();
+      if (missingBodyVar || missingHeaderVar) {
+        throw new Error(
+          'Asigna una variable del CRM a cada {{n}} del cuerpo/encabezado.'
+        );
+      }
+
       const cleanButtons = buttons
         .filter((b) => b.text.trim().length > 0)
         .map((b) => ({
@@ -257,9 +361,15 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
       const alignedExamples = detectedBodyVars.map(
         (varNum) => (bodyExamples[varNum - 1] ?? '').trim() || `Ejemplo ${varNum}`
       );
+      const variableMap = {
+        header: hasHeaderVar ? headerVarToken : null,
+        body: detectedBodyVars.map((varNum) => bodyVarTokens[varNum - 1] ?? ''),
+      };
 
       if (editingTemplate) {
         return apiClient.updateWhatsAppMetaTemplate(editingTemplate.id, {
+          name: editingTemplate.name,
+          language: editingTemplate.language,
           category,
           header_text: headerText.trim() || null,
           header_example: hasHeaderVar ? headerExample.trim() || 'Ejemplo' : null,
@@ -267,6 +377,7 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
           body_examples: alignedExamples,
           footer_text: footerText.trim() || null,
           buttons: cleanButtons,
+          variable_map: variableMap,
         });
       }
 
@@ -287,6 +398,7 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
         body_examples: alignedExamples,
         footer_text: footerText.trim() || null,
         buttons: cleanButtons,
+        variable_map: variableMap,
       });
     },
     onSuccess: () => {
@@ -336,12 +448,57 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
     },
   });
 
-  const insertNextVariable = () => {
+  const insertVariableOption = (option: TemplateVariableOption) => {
+    setVarMenuOpen(false);
+    setVarSearch('');
+
+    if (activeField === 'header') {
+      const el = headerRef.current;
+      setHeaderVarToken(option.token);
+      setHeaderExample(option.sample);
+      if (/\{\{1\}\}/.test(headerText)) {
+        return;
+      }
+      const start = el?.selectionStart ?? headerText.length;
+      const end = el?.selectionEnd ?? headerText.length;
+      const tokenStr = '{{1}}';
+      const next = `${headerText.slice(0, start)}${tokenStr}${headerText.slice(end)}`;
+      setHeaderText(next.slice(0, 60));
+      const caret = Math.min(start + tokenStr.length, 60);
+      window.requestAnimationFrame(() => {
+        if (headerRef.current) {
+          headerRef.current.focus();
+          headerRef.current.setSelectionRange(caret, caret);
+        }
+      });
+      return;
+    }
+
     const nextIndex =
-      detectedBodyVars.length > 0
-        ? Math.max(...detectedBodyVars) + 1
-        : 1;
-    setBodyText((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}{{${nextIndex}}}`);
+      detectedBodyVars.length > 0 ? Math.max(...detectedBodyVars) + 1 : 1;
+    const tokenStr = `{{${nextIndex}}}`;
+    const el = bodyRef.current;
+    const start = el?.selectionStart ?? bodyText.length;
+    const end = el?.selectionEnd ?? bodyText.length;
+    const next = `${bodyText.slice(0, start)}${tokenStr}${bodyText.slice(end)}`;
+    setBodyText(next.slice(0, 1024));
+    setBodyVarTokens((prev) => {
+      const copy = [...prev];
+      copy[nextIndex - 1] = option.token;
+      return copy;
+    });
+    setBodyExamples((prev) => {
+      const copy = [...prev];
+      copy[nextIndex - 1] = option.sample;
+      return copy;
+    });
+    const caret = Math.min(start + tokenStr.length, 1024);
+    window.requestAnimationFrame(() => {
+      if (bodyRef.current) {
+        bodyRef.current.focus();
+        bodyRef.current.setSelectionRange(caret, caret);
+      }
+    });
   };
 
   const addButton = (type: MetaWhatsAppTemplateButton['type']) => {
@@ -574,6 +731,33 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                         <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
                           {tpl.body_text || '(Sin cuerpo de texto)'}
                         </p>
+                        {tpl.variable_map &&
+                          (tpl.variable_map.header ||
+                            tpl.variable_map.body.length > 0) && (
+                            <div className="pt-1.5 flex flex-wrap gap-1">
+                              {tpl.variable_map.header && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-[10px] text-indigo-300">
+                                  <span className="font-mono">Enc. {`{{1}}`}</span>
+                                  <span>
+                                    {variableLabelByToken.get(
+                                      tpl.variable_map.header
+                                    ) ?? tpl.variable_map.header}
+                                  </span>
+                                </span>
+                              )}
+                              {tpl.variable_map.body.map((token, idx) => (
+                                <span
+                                  key={`${token}_${idx}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-[10px] text-indigo-300"
+                                >
+                                  <span className="font-mono">{`{{${idx + 1}}}`}</span>
+                                  <span>
+                                    {variableLabelByToken.get(token) ?? token}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         {tpl.footer_text && (
                           <p className="text-[10px] text-slate-500 pt-1">
                             {tpl.footer_text}
@@ -727,46 +911,165 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                   Encabezado (opcional · máx. 60 caracteres)
                 </label>
                 <input
+                  ref={headerRef}
                   maxLength={60}
                   value={headerText}
+                  onFocus={() => setActiveField('header')}
                   onChange={(e) => setHeaderText(e.target.value)}
                   placeholder="Ej. Confirmación de cita"
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
                 />
                 {hasHeaderVar && (
-                  <input
-                    maxLength={60}
-                    value={headerExample}
-                    onChange={(e) => setHeaderExample(e.target.value)}
-                    placeholder="Ejemplo para variable del encabezado (ej. Camila)"
-                    className="mt-2 w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-200"
-                  />
+                  <div className="mt-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-mono text-[10px]">
+                          {`{{1}}`}
+                        </span>
+                        <span
+                          className={
+                            headerVarToken
+                              ? 'text-slate-200'
+                              : 'text-amber-300'
+                          }
+                        >
+                          {headerVarToken
+                            ? variableLabelByToken.get(headerVarToken) ??
+                              headerVarToken
+                            : 'Sin asignar'}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        value={headerVarToken ?? ''}
+                        onChange={(e) => {
+                          const token = e.target.value || null;
+                          setHeaderVarToken(token);
+                          if (token) {
+                            const found = variableOptions.find(
+                              (o) => o.token === token
+                            );
+                            if (found) setHeaderExample(found.sample);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      >
+                        <option value="">— Elegir variable —</option>
+                        {groupedVariableOptions.map((g) => (
+                          <optgroup key={g.id} label={g.title}>
+                            {g.items.map((opt) => (
+                              <option key={opt.token} value={opt.token}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                      <input
+                        maxLength={60}
+                        value={headerExample}
+                        onChange={(e) => setHeaderExample(e.target.value)}
+                        placeholder="Ejemplo para Meta (ej. Camila)"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                    </div>
+                  </div>
                 )}
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between mb-1 gap-2">
                   <label className="text-[11px] font-medium text-slate-300">
                     Cuerpo del mensaje ({bodyText.length}/1024)
                   </label>
-                  <button
-                    type="button"
-                    onClick={insertNextVariable}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-[11px] font-medium text-indigo-300 transition-colors"
-                  >
-                    <Sparkles className="h-3 w-3" />+ Variable{' '}
-                    {`{{${
-                      detectedBodyVars.length > 0
-                        ? Math.max(...detectedBodyVars) + 1
-                        : 1
-                    }}}`}
-                  </button>
+                  <div className="relative" ref={varMenuRef}>
+                    <button
+                      type="button"
+                      aria-expanded={varMenuOpen}
+                      aria-haspopup="listbox"
+                      onClick={() => setVarMenuOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-[11px] font-medium text-indigo-300 transition-colors"
+                    >
+                      <Sparkles className="h-3 w-3" />+ Insertar variable
+                      <ChevronDown className="h-3 w-3" />
+                    </button>
+
+                    {varMenuOpen && (
+                      <div
+                        role="listbox"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setVarMenuOpen(false);
+                          }
+                        }}
+                        className="absolute right-0 mt-1.5 w-72 max-h-72 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl z-30 p-1.5 space-y-1.5"
+                      >
+                        {variableOptions.length > 8 && (
+                          <div className="px-1 pt-0.5 pb-1">
+                            <input
+                              autoFocus
+                              value={varSearch}
+                              onChange={(e) => setVarSearch(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.stopPropagation();
+                                  setVarMenuOpen(false);
+                                }
+                              }}
+                              placeholder="Buscar variable o campo..."
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-100 placeholder:text-slate-500"
+                            />
+                          </div>
+                        )}
+
+                        <p className="px-2 text-[10px] text-slate-400">
+                          Se insertará en:{' '}
+                          <strong className="text-slate-200">
+                            {activeField === 'header' ? 'Encabezado' : 'Cuerpo'}
+                          </strong>
+                        </p>
+
+                        {groupedVariableOptions.length === 0 ? (
+                          <p className="px-2 py-3 text-center text-[11px] text-slate-500">
+                            No hay variables que coincidan.
+                          </p>
+                        ) : (
+                          groupedVariableOptions.map((group) => (
+                            <div key={group.id} className="space-y-0.5">
+                              <p className="px-2 pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                {group.title}
+                              </p>
+                              {group.items.map((opt) => (
+                                <button
+                                  key={opt.token}
+                                  type="button"
+                                  onClick={() => insertVariableOption(opt)}
+                                  className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-indigo-600/20 flex items-center justify-between gap-2 transition-colors"
+                                >
+                                  <span className="text-xs text-slate-100 truncate">
+                                    {opt.label}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 truncate max-w-[100px]">
+                                    {opt.sample}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <textarea
+                  ref={bodyRef}
                   required
                   rows={4}
                   maxLength={1024}
                   value={bodyText}
+                  onFocus={() => setActiveField('body')}
                   onChange={(e) => setBodyText(e.target.value)}
                   placeholder="Hola {{1}}, te escribimos para confirmar..."
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 leading-relaxed"
@@ -774,32 +1077,91 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
               </div>
 
               {detectedBodyVars.length > 0 && (
-                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
                   <p className="text-[11px] font-semibold text-slate-300">
-                    Ejemplos para revisión de Meta (requerido cuando usas{' '}
-                    {`{{n}}`})
+                    Variables asignadas y ejemplos para Meta
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {detectedBodyVars.map((varNum) => (
-                      <div key={varNum}>
-                        <label className="block text-[10px] text-slate-400 mb-0.5 font-mono">
-                          {`{{${varNum}}}`}
-                        </label>
-                        <input
-                          value={bodyExamples[varNum - 1] ?? ''}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setBodyExamples((prev) => {
-                              const next = [...prev];
-                              next[varNum - 1] = val;
-                              return next;
-                            });
-                          }}
-                          placeholder={`Valor ejemplo ${varNum}`}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
-                        />
-                      </div>
-                    ))}
+                  <div className="space-y-2">
+                    {detectedBodyVars.map((varNum) => {
+                      const mappedToken = bodyVarTokens[varNum - 1] ?? '';
+                      return (
+                        <div
+                          key={varNum}
+                          className="p-2 rounded-lg bg-slate-900/70 border border-slate-800/80 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1.5 text-[11px]">
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-mono text-[10px]">
+                                {`{{${varNum}}}`}
+                              </span>
+                              <span className="text-slate-500">→</span>
+                              <span
+                                className={
+                                  mappedToken
+                                    ? 'font-medium text-slate-200'
+                                    : 'font-medium text-amber-300'
+                                }
+                              >
+                                {mappedToken
+                                  ? variableLabelByToken.get(mappedToken) ??
+                                    mappedToken
+                                  : 'Sin asignar'}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              value={mappedToken}
+                              onChange={(e) => {
+                                const token = e.target.value;
+                                setBodyVarTokens((prev) => {
+                                  const next = [...prev];
+                                  next[varNum - 1] = token;
+                                  return next;
+                                });
+                                const found = variableOptions.find(
+                                  (o) => o.token === token
+                                );
+                                if (found) {
+                                  setBodyExamples((prev) => {
+                                    const next = [...prev];
+                                    if (!(next[varNum - 1] ?? '').trim()) {
+                                      next[varNum - 1] = found.sample;
+                                    }
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                            >
+                              <option value="">— Elegir variable —</option>
+                              {groupedVariableOptions.map((g) => (
+                                <optgroup key={g.id} label={g.title}>
+                                  {g.items.map((opt) => (
+                                    <option key={opt.token} value={opt.token}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ))}
+                            </select>
+                            <input
+                              value={bodyExamples[varNum - 1] ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setBodyExamples((prev) => {
+                                  const next = [...prev];
+                                  next[varNum - 1] = val;
+                                  return next;
+                                });
+                              }}
+                              placeholder={`Valor ejemplo ${varNum}`}
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -977,7 +1339,7 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                 </div>
 
                 <p className="text-[10px] text-slate-500 leading-relaxed">
-                  Las variables como <code className="text-slate-300">{`{{1}}`}</code> se reemplazarán automáticamente con los datos del contacto o negocio al enviar desde Inbox o Workflows.
+                  Cada <code className="text-slate-300">{`{{n}}`}</code> se llenará automáticamente con la variable asignada al enviar desde Inbox o Workflows.
                 </p>
               </div>
             </div>

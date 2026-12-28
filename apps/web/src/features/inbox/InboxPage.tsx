@@ -4292,13 +4292,75 @@ export const InboxPage: React.FC = () => {
                       setSelectedTemplateId(id);
                       const next = availableTemplates.find((t) => t.id === id);
                       if (next) {
-                        setTemplateParams(
-                          Array.from({ length: next.variable_count }, (_, idx) =>
-                            idx === 0
-                              ? detail?.crm_context.contact.first_name || ''
-                              : ''
-                          )
-                        );
+                        const contact = detail?.crm_context.contact;
+                        const firstDeal = detail?.crm_context.deals?.[0];
+                        const mappedBody = next.variable_map?.body;
+                        if (mappedBody && mappedBody.length > 0) {
+                          const normalizeCf = (raw: string) =>
+                            raw
+                              .trim()
+                              .toLowerCase()
+                              .replace(/[^a-z0-9_]/g, '_');
+                          const contactCustom: Record<string, unknown> = {};
+                          for (const [k, v] of Object.entries(
+                            contact?.custom_fields ?? {}
+                          )) {
+                            contactCustom[normalizeCf(k)] = v;
+                          }
+                          const dealCustom: Record<string, unknown> = {};
+                          for (const [k, v] of Object.entries(
+                            firstDeal?.custom_fields ?? {}
+                          )) {
+                            dealCustom[normalizeCf(k)] = v;
+                          }
+                          const resolveToken = (token: string): string => {
+                            const t = token.trim().toLowerCase();
+                            if (t === 'nombre') {
+                              return contact?.first_name || '';
+                            }
+                            if (t === 'cliente') {
+                              return `${contact?.first_name || ''} ${contact?.last_name || ''}`.trim();
+                            }
+                            if (t === 'empresa') {
+                              return activeTenant?.name || '';
+                            }
+                            if (t === 'ciudad') {
+                              return contact?.city || '';
+                            }
+                            if (t.startsWith('cf_contact_')) {
+                              const key = t.slice('cf_contact_'.length);
+                              const val = contactCustom[key];
+                              return val !== null && val !== undefined
+                                ? String(val)
+                                : '';
+                            }
+                            if (t.startsWith('cf_deal_')) {
+                              const key = t.slice('cf_deal_'.length);
+                              const val = dealCustom[key];
+                              return val !== null && val !== undefined
+                                ? String(val)
+                                : '';
+                            }
+                            return '';
+                          };
+                          setTemplateParams(
+                            Array.from(
+                              { length: next.variable_count },
+                              (_, idx) =>
+                                mappedBody[idx]
+                                  ? resolveToken(mappedBody[idx])
+                                  : ''
+                            )
+                          );
+                        } else {
+                          setTemplateParams(
+                            Array.from(
+                              { length: next.variable_count },
+                              (_, idx) =>
+                                idx === 0 ? contact?.first_name || '' : ''
+                            )
+                          );
+                        }
                       }
                     }}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
