@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useIsFetching, useQuery } from '@tanstack/react-query';
 import {
   Activity,
   Building2,
@@ -17,15 +17,18 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { apiClient } from '../../lib/apiClient';
+import { preloadRoute } from '../../lib/routePreload';
 import { EntonLogo } from '../common/EntonLogo';
 import { ChangePasswordForm } from '../security/ChangePasswordForm';
 import { Modal } from '../ui/Modal';
+import { PanelSkeleton } from '../ui/Skeleton';
 
 export const AgencyLayout: React.FC = () => {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const isFetching = useIsFetching() > 0;
 
   const { data: tenantsData } = useQuery({
     queryKey: ['agency-tenants'],
@@ -114,6 +117,14 @@ export const AgencyLayout: React.FC = () => {
 
       {/* Barra superior compacta de 1 línea (paridad exacta con EntonGrowth Super Admin) */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
+        {isFetching && (
+          <div
+            aria-hidden="true"
+            className="absolute top-0 inset-x-0 h-[2.5px] bg-indigo-500/20 overflow-hidden"
+          >
+            <div className="h-full w-1/2 bg-gradient-to-r from-indigo-500 via-sky-400 to-indigo-500 animate-pulse" />
+          </div>
+        )}
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
           <EntonLogo
             size="sm"
@@ -201,6 +212,8 @@ export const AgencyLayout: React.FC = () => {
                 <NavLink
                   key={tab.to}
                   to={tab.to}
+                  onMouseEnter={() => preloadRoute(tab.to)}
+                  onFocus={() => preloadRoute(tab.to)}
                   className={({ isActive }) =>
                     `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
                       isActive
@@ -217,7 +230,19 @@ export const AgencyLayout: React.FC = () => {
           </nav>
         </div>
 
-        <Outlet />
+        <Suspense
+          fallback={
+            <div className="space-y-4 py-2">
+              <div className="flex items-center gap-2 text-xs text-indigo-400 font-medium">
+                <span className="h-2 w-2 rounded-full bg-indigo-500 animate-ping" />
+                Cargando módulo...
+              </div>
+              <PanelSkeleton rows={5} />
+            </div>
+          }
+        >
+          <Outlet />
+        </Suspense>
       </main>
 
       <Modal

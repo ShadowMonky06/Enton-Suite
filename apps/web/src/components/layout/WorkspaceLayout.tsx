@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useIsFetching, useQuery } from '@tanstack/react-query';
 import {
   Activity,
   ArrowLeft,
@@ -52,6 +52,10 @@ import {
   getTenantEnabledModules,
   isGrowthStandaloneTenant,
 } from '../../lib/modules';
+import {
+  preloadCoreWorkspaceRoutes,
+  preloadRoute,
+} from '../../lib/routePreload';
 import { CrmModuleId, Tenant } from '../../types/api';
 import { TenantModulesModal } from '../../features/agency/TenantModulesModal';
 import {
@@ -62,6 +66,7 @@ import { EntonAssistantDrawer } from '../assistant/EntonAssistantDrawer';
 import { EntonBrandMark } from '../common/EntonLogo';
 import { ChangePasswordForm } from '../security/ChangePasswordForm';
 import { Modal } from '../ui/Modal';
+import { PanelSkeleton } from '../ui/Skeleton';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { NotificationsBell } from './NotificationsBell';
 
@@ -366,6 +371,12 @@ export const WorkspaceLayout: React.FC = () => {
   const [sidebarHovered, setSidebarHovered] = useState<boolean>(false);
   const gChordRef = useRef<number>(0);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const isFetching = useIsFetching() > 0;
+
+  useEffect(() => {
+    if (!activeTenant?.id) return;
+    preloadCoreWorkspaceRoutes();
+  }, [activeTenant?.id]);
 
   useEffect(() => {
     return () => {
@@ -675,6 +686,8 @@ export const WorkspaceLayout: React.FC = () => {
         to={item.to}
         end={item.to === '/'}
         title={!showFullSidebar ? item.label : undefined}
+        onMouseEnter={() => preloadRoute(item.to)}
+        onFocus={() => preloadRoute(item.to)}
         onClick={handleSidebarSelect}
         className={({ isActive }) =>
           `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
@@ -940,6 +953,8 @@ export const WorkspaceLayout: React.FC = () => {
                     key={sub.id}
                     to={sub.to}
                     title={!showFullSidebar ? sub.label : undefined}
+                    onMouseEnter={() => preloadRoute(sub.to)}
+                    onFocus={() => preloadRoute(sub.to)}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
                       `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
@@ -1000,6 +1015,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <button
                     type="button"
                     title="Configuración"
+                    onMouseEnter={() => preloadRoute('/settings/growth')}
+                    onFocus={() => preloadRoute('/settings/growth')}
                     onClick={() => {
                       handleSidebarSelect();
                       navigate(
@@ -1102,6 +1119,8 @@ export const WorkspaceLayout: React.FC = () => {
                     key={item.id}
                     to={item.to}
                     title={!showFullSidebar ? item.label : undefined}
+                    onMouseEnter={() => preloadRoute(item.to)}
+                    onFocus={() => preloadRoute(item.to)}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
                       `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
@@ -1396,6 +1415,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <button
                     type="button"
                     title="EntonGrowth"
+                    onMouseEnter={() => preloadRoute('/growth/overview')}
+                    onFocus={() => preloadRoute('/growth/overview')}
                     onClick={() => {
                       handleSidebarSelect();
                       navigate('/growth/overview');
@@ -1457,6 +1478,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <NavLink
                     to="/extensions"
                     title={!showFullSidebar ? 'Catálogo de Extensiones' : undefined}
+                    onMouseEnter={() => preloadRoute('/extensions')}
+                    onFocus={() => preloadRoute('/extensions')}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
                       `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
@@ -1490,6 +1513,8 @@ export const WorkspaceLayout: React.FC = () => {
                   <button
                     type="button"
                     title="Configuración"
+                    onMouseEnter={() => preloadRoute('/settings/pipeline')}
+                    onFocus={() => preloadRoute('/settings/pipeline')}
                     onClick={() => {
                       handleSidebarSelect();
                       navigate('/settings/pipeline');
@@ -1580,6 +1605,14 @@ export const WorkspaceLayout: React.FC = () => {
       {/* Área Principal */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 h-14 px-3 sm:px-5 lg:px-6 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md flex items-center">
+          {isFetching && (
+            <div
+              aria-hidden="true"
+              className="absolute top-0 inset-x-0 h-[2.5px] bg-indigo-500/20 overflow-hidden"
+            >
+              <div className="h-full w-1/2 bg-gradient-to-r from-indigo-500 via-sky-400 to-indigo-500 animate-pulse" />
+            </div>
+          )}
           <div className="max-w-[1920px] mx-auto w-full flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
@@ -1754,7 +1787,19 @@ export const WorkspaceLayout: React.FC = () => {
           tabIndex={-1}
           className="flex-1 p-3.5 sm:p-5 lg:p-6 max-w-[1920px] w-full mx-auto bottom-nav-spacer focus:outline-none"
         >
-          <Outlet />
+          <Suspense
+            fallback={
+              <div className="space-y-4 py-2">
+                <div className="flex items-center gap-2 text-xs text-indigo-400 font-medium">
+                  <span className="h-2 w-2 rounded-full bg-indigo-500 animate-ping" />
+                  Cargando módulo...
+                </div>
+                <PanelSkeleton rows={5} />
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
         </main>
       </div>
 
