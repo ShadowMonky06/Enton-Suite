@@ -59,7 +59,7 @@ import {
   tenantToActiveBrand,
 } from '../auth/DynamicBrandBackdrop';
 import { EntonAssistantDrawer } from '../assistant/EntonAssistantDrawer';
-import { EntonBrandMark, EntonLogo } from '../common/EntonLogo';
+import { EntonBrandMark } from '../common/EntonLogo';
 import { ChangePasswordForm } from '../security/ChangePasswordForm';
 import { Modal } from '../ui/Modal';
 import { GlobalSearchModal } from './GlobalSearchModal';
@@ -365,12 +365,63 @@ export const WorkspaceLayout: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [sidebarHovered, setSidebarHovered] = useState<boolean>(false);
   const gChordRef = useRef<number>(0);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current);
+      }
+    };
+  }, []);
 
   const isRailDocked = !sidebarPinned && sidebarCollapsed;
   const isDesktopCompact = isRailDocked && !sidebarHovered && !tenantMenuOpen;
   const showFullSidebar = mobileMenuOpen || !isDesktopCompact;
 
+  const EASE_SIDEBAR = 'duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]';
+  const labelTransitionClass = `min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+    showFullSidebar
+      ? 'opacity-100 max-w-[185px] ml-3 flex-1'
+      : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+  }`;
+  const btnLabelClass = `overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+    showFullSidebar
+      ? 'opacity-100 max-w-[185px] ml-2'
+      : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+  }`;
+  const sectionHeadingClass = `px-3 overflow-hidden whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider text-slate-500 transition-[opacity,height,margin,padding] ${EASE_SIDEBAR} ${
+    showFullSidebar ? 'h-5 pt-1 pb-0.5 opacity-100' : 'h-0 pt-0 pb-0 opacity-0'
+  }`;
+  const sectionDividerClass = `border-t border-slate-800/70 mx-2 transition-[opacity,height,margin] ${EASE_SIDEBAR} ${
+    showFullSidebar ? 'opacity-0 h-0 my-0' : 'opacity-100 h-px my-1'
+  }`;
+
+  const handleSidebarMouseEnter = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (isRailDocked) {
+      setSidebarHovered(true);
+    }
+  };
+
+  const handleSidebarMouseLeave = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setSidebarHovered(false);
+    }, 200);
+  };
+
   const toggleSidebarPin = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
     setSidebarPinned((prev) => {
       const next = !prev;
       try {
@@ -389,6 +440,10 @@ export const WorkspaceLayout: React.FC = () => {
   };
 
   const handleSidebarSelect = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
     setMobileMenuOpen(false);
     if (!sidebarPinned) {
       setSidebarCollapsed(true);
@@ -622,9 +677,7 @@ export const WorkspaceLayout: React.FC = () => {
         title={!showFullSidebar ? item.label : undefined}
         onClick={handleSidebarSelect}
         className={({ isActive }) =>
-          `relative w-full flex items-center ${
-            showFullSidebar ? 'gap-3 px-3' : 'justify-center px-0'
-          } py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+          `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
             isActive
               ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
               : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
@@ -646,33 +699,33 @@ export const WorkspaceLayout: React.FC = () => {
                   isActive ? 'text-indigo-400' : 'text-slate-500'
                 }`}
               />
-              {!showFullSidebar && item.id === 'inbox' && unreadTotal > 0 && (
+              {item.id === 'inbox' && unreadTotal > 0 && (
                 <span
-                  aria-label={`${unreadTotal} mensajes sin leer`}
-                  className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-slate-950"
+                  aria-hidden="true"
+                  className={`absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-slate-950 transition-opacity ${EASE_SIDEBAR} ${
+                    showFullSidebar ? 'opacity-0' : 'opacity-100'
+                  }`}
                 />
               )}
             </span>
-            {showFullSidebar && (
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium truncate">
-                    {item.label}
+            <div className={labelTransitionClass}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium truncate">
+                  {item.label}
+                </span>
+                {item.id === 'inbox' && unreadTotal > 0 && (
+                  <span
+                    aria-label={`${unreadTotal} mensajes sin leer`}
+                    className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none shrink-0"
+                  >
+                    {unreadTotal > 99 ? '99+' : unreadTotal}
                   </span>
-                  {item.id === 'inbox' && unreadTotal > 0 && (
-                    <span
-                      aria-label={`${unreadTotal} mensajes sin leer`}
-                      className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none"
-                    >
-                      {unreadTotal > 99 ? '99+' : unreadTotal}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {item.subtitle}
-                </p>
+                )}
               </div>
-            )}
+              <p className="text-[11px] text-slate-500 truncate">
+                {item.subtitle}
+              </p>
+            </div>
           </>
         )}
       </NavLink>
@@ -704,47 +757,38 @@ export const WorkspaceLayout: React.FC = () => {
         }`}
       />
 
-      {/* Reserva de ancho estable en escritorio para evitar saltos de layout al desplegar por hover */}
-      <div
-        aria-hidden="true"
-        className={`hidden lg:block shrink-0 transition-[width] duration-200 ease-out ${
-          isRailDocked ? 'w-[70px]' : 'w-64'
-        }`}
-      />
-
-      {/* Sidebar Contextual Drill-Down (Enton Suite <-> EntonGrowth <-> Configuración <-> Futuras Extensiones) */}
+      {/* Sidebar Contextual Drill-Down en flujo (empuja suavemente el contenido sin superponerse) */}
       <aside
         aria-label="Navegación principal"
-        onMouseEnter={() => {
-          if (isRailDocked) setSidebarHovered(true);
-        }}
-        onMouseLeave={() => {
-          setSidebarHovered(false);
-        }}
-        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-slate-800/80 bg-slate-950/95 backdrop-blur-xl flex flex-col overflow-x-hidden transform transition-[transform,width,box-shadow] duration-200 ease-out lg:z-40 lg:max-w-none lg:translate-x-0 ${
-          showFullSidebar ? 'lg:w-64' : 'lg:w-[70px]'
+        onMouseEnter={handleSidebarMouseEnter}
+        onMouseLeave={handleSidebarMouseLeave}
+        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-slate-800/80 bg-slate-950/95 backdrop-blur-xl flex flex-col overflow-x-hidden transform transition-[transform,width] ${EASE_SIDEBAR} lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:z-auto lg:max-w-none lg:translate-x-0 ${
+          showFullSidebar ? 'lg:w-64' : 'lg:w-[68px]'
         } ${
-          mobileMenuOpen
-            ? 'translate-x-0 shadow-2xl'
-            : `-translate-x-full ${
-                isRailDocked && showFullSidebar
-                  ? 'lg:shadow-2xl lg:shadow-black/30'
-                  : ''
-              }`
+          mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
-        {/* Cabecera de marca */}
-        <div
-          className={`h-14 sm:h-16 flex items-center border-b border-slate-800/80 shrink-0 ${
-            showFullSidebar
-              ? 'px-4 sm:px-5 justify-between gap-2'
-              : 'px-2 justify-center'
-          }`}
-        >
-          {showFullSidebar ? (
-            <EntonLogo
-              subtitle={
-                isGrowthStandalone
+        {/* Cabecera de marca con isotipo fijo y texto con fade suave */}
+        <div className="h-14 sm:h-16 pl-[15px] pr-3 flex items-center justify-between border-b border-slate-800/80 shrink-0 overflow-hidden">
+          <div className="flex items-center min-w-0 flex-1">
+            <div
+              className="h-9 w-9 rounded-[24%] shadow-md shadow-indigo-500/20 overflow-hidden shrink-0"
+              title="EntonSuite"
+            >
+              <EntonBrandMark />
+            </div>
+            <div
+              className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                showFullSidebar
+                  ? 'opacity-100 max-w-[155px] ml-2.5'
+                  : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+              }`}
+            >
+              <p className="text-sm font-bold tracking-tight text-slate-100 leading-none truncate">
+                Enton<span className="text-indigo-400">Suite</span>
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1 truncate">
+                {isGrowthStandalone
                   ? sidebarContext === 'settings'
                     ? 'EntonGrowth · Ajustes'
                     : 'EntonGrowth · Pauta y Rentabilidad'
@@ -754,46 +798,39 @@ export const WorkspaceLayout: React.FC = () => {
                       ? 'Configuración del Espacio'
                       : activeTenant?.workspace_mode === 'standalone'
                         ? 'Modo Standalone'
-                        : 'Gestión Comercial'
-              }
-            />
-          ) : (
-            <div
-              className="h-9 w-9 mx-auto rounded-[24%] shadow-md shadow-indigo-500/20 overflow-hidden shrink-0"
-              title="EntonSuite"
-            >
-              <EntonBrandMark />
+                        : 'Gestión Comercial'}
+              </p>
             </div>
-          )}
+          </div>
 
-          {showFullSidebar && (
-            <button
-              type="button"
-              onClick={toggleSidebarPin}
-              title={
-                sidebarPinned
-                  ? 'Desfijar barra lateral (contraer automáticamente al elegir módulo)'
-                  : 'Fijar barra lateral abierta'
-              }
-              aria-label={
-                sidebarPinned
-                  ? 'Desfijar barra lateral'
-                  : 'Fijar barra lateral'
-              }
-              aria-pressed={sidebarPinned}
-              className={`hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 ${
-                sidebarPinned
-                  ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300 hover:bg-indigo-500/25'
-                  : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-100 hover:border-slate-700'
-              }`}
-            >
-              {sidebarPinned ? (
-                <Pin className="h-3.5 w-3.5" />
-              ) : (
-                <PinOff className="h-3.5 w-3.5" />
-              )}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={toggleSidebarPin}
+            title={
+              sidebarPinned
+                ? 'Desfijar barra lateral (contraer automáticamente al elegir módulo)'
+                : 'Fijar barra lateral abierta'
+            }
+            aria-label={
+              sidebarPinned ? 'Desfijar barra lateral' : 'Fijar barra lateral'
+            }
+            aria-pressed={sidebarPinned}
+            className={`hidden lg:inline-flex items-center justify-center rounded-lg border shrink-0 overflow-hidden transition-[opacity,width,border-color,background-color] ${EASE_SIDEBAR} ${
+              showFullSidebar
+                ? 'opacity-100 w-8 h-8'
+                : 'opacity-0 w-0 h-8 border-transparent pointer-events-none'
+            } ${
+              sidebarPinned
+                ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300 hover:bg-indigo-500/25'
+                : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-100 hover:border-slate-700'
+            }`}
+          >
+            {sidebarPinned ? (
+              <Pin className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <PinOff className="h-3.5 w-3.5 shrink-0" />
+            )}
+          </button>
 
           <button
             type="button"
@@ -811,11 +848,7 @@ export const WorkspaceLayout: React.FC = () => {
             key="ctx-growth"
             className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
           >
-            <div
-              className={`${
-                showFullSidebar ? 'p-3 space-y-2.5' : 'p-2 space-y-2'
-              } border-b border-slate-800/80 shrink-0`}
-            >
+            <div className="px-2.5 py-3 border-b border-slate-800/80 space-y-2.5 shrink-0 overflow-hidden">
               {isGrowthStandalone ? (
                 isAgency && (
                   <div className="space-y-1.5">
@@ -826,12 +859,12 @@ export const WorkspaceLayout: React.FC = () => {
                         handleSidebarSelect();
                         handleBackToAgency();
                       }}
-                      className={`w-full flex items-center justify-center ${
-                        showFullSidebar ? 'gap-1.5 px-3 py-2' : 'h-9 px-0'
-                      } rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors`}
+                      className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors overflow-hidden"
                     >
                       <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      {showFullSidebar && <span>Volver a Vista de Agencia</span>}
+                      <span className={btnLabelClass}>
+                        Volver a Vista de Agencia
+                      </span>
                     </button>
                     {activeTenant && (
                       <button
@@ -841,17 +874,15 @@ export const WorkspaceLayout: React.FC = () => {
                           setMobileMenuOpen(false);
                           setModulesModalOpen(true);
                         }}
-                        className={`w-full flex items-center justify-center ${
-                          showFullSidebar ? 'gap-1.5 px-3 py-1.5' : 'h-9 px-0'
-                        } rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors`}
+                        className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors overflow-hidden"
                       >
                         <LayoutGrid
                           className="h-3.5 w-3.5 text-emerald-400 shrink-0"
                           aria-hidden="true"
                         />
-                        {showFullSidebar && (
-                          <span>Modo de Producto / Módulos</span>
-                        )}
+                        <span className={btnLabelClass}>
+                          Modo de Producto / Módulos
+                        </span>
                       </button>
                     )}
                   </div>
@@ -864,52 +895,44 @@ export const WorkspaceLayout: React.FC = () => {
                     handleSidebarSelect();
                     handleReturnToSuite();
                   }}
-                  className={`w-full flex items-center ${
-                    showFullSidebar
-                      ? 'gap-2 px-3 py-2'
-                      : 'justify-center h-9 px-0'
-                  } rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors`}
+                  className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors overflow-hidden"
                 >
                   <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {showFullSidebar && <span>Volver a Enton Suite</span>}
+                  <span className={btnLabelClass}>Volver a Enton Suite</span>
                 </button>
               )}
 
-              {showFullSidebar ? (
-                <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25">
-                  <div className="h-8 w-8 rounded-lg bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center shrink-0">
-                    <TrendingUp className="h-4 w-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-slate-100 truncate">
-                      Enton<span className="text-indigo-400">Growth</span>
-                    </p>
-                    <p className="text-[10px] text-slate-400 truncate">
-                      {brand.name} · Pauta y rentabilidad
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  title={`EntonGrowth · ${brand.name}`}
-                  className="h-9 w-9 mx-auto rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 flex items-center justify-center"
-                >
+              <div
+                title={`EntonGrowth · ${brand.name}`}
+                className="flex items-center p-[6px] rounded-xl bg-indigo-500/10 border border-indigo-500/25 overflow-hidden"
+              >
+                <div className="h-8 w-8 rounded-lg bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center shrink-0">
                   <TrendingUp className="h-4 w-4" aria-hidden="true" />
                 </div>
-              )}
+                <div
+                  className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                    showFullSidebar
+                      ? 'opacity-100 max-w-[175px] ml-2.5 flex-1'
+                      : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+                  }`}
+                >
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    Enton<span className="text-indigo-400">Growth</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {brand.name} · Pauta y rentabilidad
+                  </p>
+                </div>
+              </div>
             </div>
 
             <nav
               aria-label="Secciones de EntonGrowth"
-              className={`flex-1 ${
-                showFullSidebar ? 'p-3' : 'p-2'
-              } space-y-1 overflow-y-auto overflow-x-hidden`}
+              className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto overflow-x-hidden"
             >
-              {showFullSidebar && (
-                <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Secciones ({ENTON_GROWTH_MENU_ITEMS.length})
-                </p>
-              )}
+              <p className={sectionHeadingClass}>
+                Secciones ({ENTON_GROWTH_MENU_ITEMS.length})
+              </p>
               {ENTON_GROWTH_MENU_ITEMS.map((sub, idx) => {
                 const SubIcon = sub.icon;
                 return (
@@ -919,9 +942,7 @@ export const WorkspaceLayout: React.FC = () => {
                     title={!showFullSidebar ? sub.label : undefined}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
-                      `relative w-full flex items-center ${
-                        showFullSidebar ? 'gap-3 px-3' : 'justify-center px-0'
-                      } py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+                      `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
                         isActive
                           ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
                           : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
@@ -942,30 +963,32 @@ export const WorkspaceLayout: React.FC = () => {
                               isActive ? 'text-indigo-400' : 'text-slate-500'
                             }`}
                           />
-                          {!showFullSidebar &&
-                            sub.id === 'recommendations' &&
+                          {sub.id === 'recommendations' &&
                             pendingGrowthRecs > 0 && (
-                              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-slate-950" />
+                              <span
+                                aria-hidden="true"
+                                className={`absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-slate-950 transition-opacity ${EASE_SIDEBAR} ${
+                                  showFullSidebar ? 'opacity-0' : 'opacity-100'
+                                }`}
+                              />
                             )}
                         </span>
-                        {showFullSidebar && (
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium truncate">
-                                {sub.label}
-                              </span>
-                              {sub.id === 'recommendations' &&
-                                pendingGrowthRecs > 0 && (
-                                  <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none">
-                                    {pendingGrowthRecs}
-                                  </span>
-                                )}
-                            </div>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              Paso {idx + 1} · {sub.subtitle}
-                            </p>
+                        <div className={labelTransitionClass}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium truncate">
+                              {sub.label}
+                            </span>
+                            {sub.id === 'recommendations' &&
+                              pendingGrowthRecs > 0 && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none shrink-0">
+                                  {pendingGrowthRecs}
+                                </span>
+                              )}
                           </div>
-                        )}
+                          <p className="text-[11px] text-slate-500 truncate">
+                            Paso {idx + 1} · {sub.subtitle}
+                          </p>
+                        </div>
                       </>
                     )}
                   </NavLink>
@@ -985,30 +1008,26 @@ export const WorkspaceLayout: React.FC = () => {
                           : '/settings/security'
                       );
                     }}
-                    className={`group w-full flex items-center ${
-                      showFullSidebar ? 'gap-3 px-3' : 'justify-center px-0'
-                    } py-2.5 lg:py-2 rounded-lg text-left text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition-colors`}
+                    className="group w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition-colors overflow-hidden"
                   >
                     <Settings
                       className="h-4 w-4 text-slate-500 group-hover:text-indigo-400 shrink-0"
                       aria-hidden="true"
                     />
-                    {showFullSidebar && (
-                      <>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-xs font-medium truncate block">
-                            Configuración
-                          </span>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            Meta CAPI, Ads, tienda y equipo
-                          </p>
-                        </div>
-                        <ChevronRight
-                          className="h-4 w-4 text-slate-600 group-hover:text-indigo-400 shrink-0"
-                          aria-hidden="true"
-                        />
-                      </>
-                    )}
+                    <div className={labelTransitionClass}>
+                      <span className="text-xs font-medium truncate block">
+                        Configuración
+                      </span>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Meta CAPI, Ads, tienda y equipo
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className={`h-4 w-4 text-slate-600 group-hover:text-indigo-400 shrink-0 transition-opacity ${EASE_SIDEBAR} ${
+                        showFullSidebar ? 'opacity-100 ml-1' : 'opacity-0 w-0'
+                      }`}
+                      aria-hidden="true"
+                    />
                   </button>
                 </div>
               )}
@@ -1020,11 +1039,7 @@ export const WorkspaceLayout: React.FC = () => {
             key="ctx-settings"
             className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
           >
-            <div
-              className={`${
-                showFullSidebar ? 'p-3 space-y-2.5' : 'p-2 space-y-2'
-              } border-b border-slate-800/80 shrink-0`}
-            >
+            <div className="px-2.5 py-3 border-b border-slate-800/80 space-y-2.5 shrink-0 overflow-hidden">
               <button
                 type="button"
                 title={
@@ -1036,60 +1051,50 @@ export const WorkspaceLayout: React.FC = () => {
                   handleSidebarSelect();
                   handleReturnToSuite();
                 }}
-                className={`w-full flex items-center ${
-                  showFullSidebar
-                    ? 'gap-2 px-3 py-2'
-                    : 'justify-center h-9 px-0'
-                } rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors`}
+                className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-indigo-500/40 hover:text-indigo-300 transition-colors overflow-hidden"
               >
                 <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {showFullSidebar && (
-                  <span>
-                    {isGrowthStandalone
-                      ? 'Volver a EntonGrowth'
-                      : 'Volver a Enton Suite'}
-                  </span>
-                )}
+                <span className={btnLabelClass}>
+                  {isGrowthStandalone
+                    ? 'Volver a EntonGrowth'
+                    : 'Volver a Enton Suite'}
+                </span>
               </button>
 
-              {showFullSidebar ? (
-                <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
-                  <div className="h-8 w-8 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 flex items-center justify-center shrink-0">
-                    <Settings className="h-4 w-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-slate-100 truncate">
-                      Configuración
-                    </p>
-                    <p className="text-[10px] text-slate-400 truncate">
-                      {brand.name} ·{' '}
-                      {isGrowthStandalone
-                        ? 'Ajustes de EntonGrowth'
-                        : 'Ajustes del CRM'}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  title={`Configuración · ${brand.name}`}
-                  className="h-9 w-9 mx-auto rounded-lg bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center"
-                >
+              <div
+                title={`Configuración · ${brand.name}`}
+                className="flex items-center p-[6px] rounded-xl bg-slate-900/90 border border-slate-800 overflow-hidden"
+              >
+                <div className="h-8 w-8 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 flex items-center justify-center shrink-0">
                   <Settings className="h-4 w-4" aria-hidden="true" />
                 </div>
-              )}
+                <div
+                  className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                    showFullSidebar
+                      ? 'opacity-100 max-w-[175px] ml-2.5 flex-1'
+                      : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+                  }`}
+                >
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    Configuración
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {brand.name} ·{' '}
+                    {isGrowthStandalone
+                      ? 'Ajustes de EntonGrowth'
+                      : 'Ajustes del CRM'}
+                  </p>
+                </div>
+              </div>
             </div>
 
             <nav
               aria-label="Secciones de Configuración"
-              className={`flex-1 ${
-                showFullSidebar ? 'p-3' : 'p-2'
-              } space-y-1 overflow-y-auto overflow-x-hidden`}
+              className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto overflow-x-hidden"
             >
-              {showFullSidebar && (
-                <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Ajustes ({visibleSettingsItems.length})
-                </p>
-              )}
+              <p className={sectionHeadingClass}>
+                Ajustes ({visibleSettingsItems.length})
+              </p>
               {visibleSettingsItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -1099,9 +1104,7 @@ export const WorkspaceLayout: React.FC = () => {
                     title={!showFullSidebar ? item.label : undefined}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
-                      `relative w-full flex items-center ${
-                        showFullSidebar ? 'gap-3 px-3' : 'justify-center px-0'
-                      } py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+                      `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
                         isActive
                           ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
                           : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
@@ -1122,16 +1125,14 @@ export const WorkspaceLayout: React.FC = () => {
                             isActive ? 'text-indigo-400' : 'text-slate-500'
                           }`}
                         />
-                        {showFullSidebar && (
-                          <div className="min-w-0 flex-1">
-                            <span className="text-xs font-medium truncate block">
-                              {item.label}
-                            </span>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              {item.subtitle}
-                            </p>
-                          </div>
-                        )}
+                        <div className={labelTransitionClass}>
+                          <span className="text-xs font-medium truncate block">
+                            {item.label}
+                          </span>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {item.subtitle}
+                          </p>
+                        </div>
                       </>
                     )}
                   </NavLink>
@@ -1147,18 +1148,12 @@ export const WorkspaceLayout: React.FC = () => {
                       setMobileMenuOpen(false);
                       setModulesModalOpen(true);
                     }}
-                    className={`w-full flex items-center ${
-                      showFullSidebar
-                        ? 'gap-2.5 px-3 py-2'
-                        : 'justify-center h-9 px-0'
-                    } rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors`}
+                    className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors overflow-hidden"
                   >
                     <LayoutGrid className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    {showFullSidebar && (
-                      <span className="truncate">
-                        Plan, Add-Ons y Extensiones
-                      </span>
-                    )}
+                    <span className={btnLabelClass}>
+                      Plan, Add-Ons y Extensiones
+                    </span>
                   </button>
                 </div>
               )}
@@ -1171,11 +1166,7 @@ export const WorkspaceLayout: React.FC = () => {
             className="animate-eg-sidebar-in flex-1 flex flex-col min-h-0"
           >
             {isAgency && (
-              <div
-                className={`${
-                  showFullSidebar ? 'px-3 pt-3' : 'px-2 pt-2.5'
-                } space-y-1.5 shrink-0`}
-              >
+              <div className="px-2.5 pt-3 space-y-1.5 shrink-0 overflow-hidden">
                 <button
                   type="button"
                   title="Volver a Vista de Agencia"
@@ -1183,12 +1174,12 @@ export const WorkspaceLayout: React.FC = () => {
                     handleSidebarSelect();
                     handleBackToAgency();
                   }}
-                  className={`w-full flex items-center justify-center ${
-                    showFullSidebar ? 'gap-1.5 px-3 py-2' : 'h-9 px-0'
-                  } rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors`}
+                  className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 transition-colors overflow-hidden"
                 >
                   <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {showFullSidebar && <span>Volver a Vista de Agencia</span>}
+                  <span className={btnLabelClass}>
+                    Volver a Vista de Agencia
+                  </span>
                 </button>
                 {activeTenant && (
                   <button
@@ -1198,28 +1189,22 @@ export const WorkspaceLayout: React.FC = () => {
                       setMobileMenuOpen(false);
                       setModulesModalOpen(true);
                     }}
-                    className={`w-full flex items-center justify-center ${
-                      showFullSidebar ? 'gap-1.5 px-3 py-1.5' : 'h-9 px-0'
-                    } rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors`}
+                    className="w-full h-9 flex items-center pl-[15px] pr-2.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-300 border border-slate-800 hover:border-indigo-500/40 hover:text-slate-100 transition-colors overflow-hidden"
                   >
                     <LayoutGrid
                       className="h-3.5 w-3.5 text-emerald-400 shrink-0"
                       aria-hidden="true"
                     />
-                    {showFullSidebar && (
-                      <span>Plan, Add-Ons y Extensiones</span>
-                    )}
+                    <span className={btnLabelClass}>
+                      Plan, Add-Ons y Extensiones
+                    </span>
                   </button>
                 )}
               </div>
             )}
 
             {/* Tarjeta de Empresa Activa */}
-            <div
-              className={`${
-                showFullSidebar ? 'px-3 pt-3 pb-2.5' : 'px-2 py-2.5'
-              } border-b border-slate-800/80 relative shrink-0`}
-            >
+            <div className="px-2.5 py-2.5 border-b border-slate-800/80 relative shrink-0 overflow-hidden">
               {isAgency && agencyTenants.length > 0 ? (
                 <>
                   <button
@@ -1235,11 +1220,7 @@ export const WorkspaceLayout: React.FC = () => {
                     }}
                     aria-expanded={tenantMenuOpen}
                     aria-haspopup="listbox"
-                    className={`w-full flex items-center ${
-                      showFullSidebar
-                        ? 'gap-2.5 p-2 text-left'
-                        : 'justify-center p-1'
-                    } rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 transition-colors`}
+                    className="w-full flex items-center p-[6px] rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 transition-colors text-left overflow-hidden"
                   >
                     <div
                       className="h-8 w-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0 overflow-hidden border border-slate-700"
@@ -1259,22 +1240,26 @@ export const WorkspaceLayout: React.FC = () => {
                         brand.initials
                       )}
                     </div>
-                    {showFullSidebar && (
-                      <>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-slate-100 truncate">
-                            {brand.name}
-                          </p>
-                          <p className="text-[10px] text-slate-400 uppercase tracking-wide truncate">
-                            {agencyTenants.length} negocios · Cambiar
-                          </p>
-                        </div>
-                        <ChevronsUpDown
-                          className="h-3.5 w-3.5 text-slate-400 shrink-0"
-                          aria-hidden="true"
-                        />
-                      </>
-                    )}
+                    <div
+                      className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                        showFullSidebar
+                          ? 'opacity-100 max-w-[160px] ml-2.5 flex-1'
+                          : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold text-slate-100 truncate">
+                        {brand.name}
+                      </p>
+                      <p className="text-[10px] text-slate-400 uppercase tracking-wide truncate">
+                        {agencyTenants.length} negocios · Cambiar
+                      </p>
+                    </div>
+                    <ChevronsUpDown
+                      className={`h-3.5 w-3.5 text-slate-400 shrink-0 transition-opacity ${EASE_SIDEBAR} ${
+                        showFullSidebar ? 'opacity-100 ml-1' : 'opacity-0 w-0'
+                      }`}
+                      aria-hidden="true"
+                    />
                   </button>
 
                   {tenantMenuOpen && showFullSidebar && (
@@ -1333,9 +1318,7 @@ export const WorkspaceLayout: React.FC = () => {
               ) : (
                 <div
                   title={brand.name}
-                  className={`w-full flex items-center ${
-                    showFullSidebar ? 'gap-2.5 p-2' : 'justify-center p-1'
-                  } rounded-lg bg-slate-900 border border-slate-800`}
+                  className="w-full flex items-center p-[6px] rounded-lg bg-slate-900 border border-slate-800 overflow-hidden"
                 >
                   <div
                     className="h-8 w-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0 overflow-hidden border border-slate-700"
@@ -1355,36 +1338,37 @@ export const WorkspaceLayout: React.FC = () => {
                       brand.initials
                     )}
                   </div>
-                  {showFullSidebar && (
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-slate-100 truncate">
-                        {brand.name}
-                      </p>
-                      <p className="text-[10px] text-slate-400 truncate">
-                        {businessModel === 'HYBRID' ? 'B2C / B2B' : businessModel}{' '}
-                        · {activeTenant?.currency || 'USD'}
-                      </p>
-                    </div>
-                  )}
+                  <div
+                    className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                      showFullSidebar
+                        ? 'opacity-100 max-w-[175px] ml-2.5 flex-1'
+                        : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-slate-100 truncate">
+                      {brand.name}
+                    </p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {businessModel === 'HYBRID' ? 'B2C / B2B' : businessModel}{' '}
+                      · {activeTenant?.currency || 'USD'}
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
 
             <nav
               aria-label="Módulos activos"
-              className={`flex-1 ${
-                showFullSidebar ? 'p-3 space-y-4' : 'p-2 space-y-2.5'
-              } overflow-y-auto overflow-x-hidden`}
+              className={`flex-1 px-2.5 py-3 overflow-y-auto overflow-x-hidden transition-[gap] ${EASE_SIDEBAR} space-y-3`}
             >
               {/* 1. BASE ESTÁNDAR */}
               {coreItems.length > 0 && (
                 <div className="space-y-1">
-                  {activeTenant?.workspace_mode !== 'standalone' &&
-                    showFullSidebar && (
-                      <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        Base Estándar ({coreItems.length})
-                      </p>
-                    )}
+                  {activeTenant?.workspace_mode !== 'standalone' && (
+                    <p className={sectionHeadingClass}>
+                      Base Estándar ({coreItems.length})
+                    </p>
+                  )}
                   {coreItems.map(renderMainNavLink)}
                 </div>
               )}
@@ -1392,14 +1376,14 @@ export const WorkspaceLayout: React.FC = () => {
               {/* 2. ADD-ONS INDEPENDIENTES */}
               {addonItems.length > 0 && (
                 <div className="space-y-1">
-                  {activeTenant?.workspace_mode !== 'standalone' &&
-                    (showFullSidebar ? (
-                      <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  {activeTenant?.workspace_mode !== 'standalone' && (
+                    <>
+                      <div className={sectionDividerClass} />
+                      <p className={sectionHeadingClass}>
                         Add-Ons Activos ({addonItems.length})
                       </p>
-                    ) : (
-                      <div className="border-t border-slate-800/70 mx-2 my-1" />
-                    ))}
+                    </>
+                  )}
                   {addonItems.map(renderMainNavLink)}
                 </div>
               )}
@@ -1407,13 +1391,8 @@ export const WorkspaceLayout: React.FC = () => {
               {/* 3. EXTENSIONES (al hacer clic cambia la vista de toda la barra lateral!) */}
               {growthEnabled && (
                 <div className="space-y-1">
-                  {showFullSidebar ? (
-                    <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      Extensiones
-                    </p>
-                  ) : (
-                    <div className="border-t border-slate-800/70 mx-2 my-1" />
-                  )}
+                  <div className={sectionDividerClass} />
+                  <p className={sectionHeadingClass}>Extensiones</p>
                   <button
                     type="button"
                     title="EntonGrowth"
@@ -1421,55 +1400,58 @@ export const WorkspaceLayout: React.FC = () => {
                       handleSidebarSelect();
                       navigate('/growth/overview');
                     }}
-                    className={`group w-full flex items-center ${
-                      showFullSidebar
-                        ? 'gap-2.5 px-3 py-2.5 text-left'
-                        : 'justify-center px-0 py-2'
-                    } rounded-xl bg-slate-900/75 border border-slate-800 hover:border-indigo-500/45 hover:bg-indigo-500/10 transition-colors`}
+                    className="group w-full flex items-center pl-[9px] pr-2.5 py-2 rounded-xl bg-slate-900/75 border border-slate-800 hover:border-indigo-500/45 hover:bg-indigo-500/10 text-left transition-colors overflow-hidden"
                   >
                     <div className="relative h-7 w-7 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
                       <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
-                      {!showFullSidebar && pendingGrowthRecs > 0 && (
-                        <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-slate-950" />
+                      {pendingGrowthRecs > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-slate-950 transition-opacity ${EASE_SIDEBAR} ${
+                            showFullSidebar ? 'opacity-0' : 'opacity-100'
+                          }`}
+                        />
                       )}
                     </div>
-                    {showFullSidebar && (
-                      <>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-semibold text-slate-100 truncate">
-                              Enton<span className="text-indigo-400">Growth</span>
-                            </span>
-                            {pendingGrowthRecs > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none">
-                                {pendingGrowthRecs}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[10px] text-slate-400 truncate">
-                            Abrir espacio de pauta y CAPI
-                          </p>
-                        </div>
-                        <ChevronRight
-                          className="h-4 w-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0"
-                          aria-hidden="true"
-                        />
-                      </>
-                    )}
+                    <div
+                      className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                        showFullSidebar
+                          ? 'opacity-100 max-w-[165px] ml-2.5 flex-1'
+                          : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-100 truncate">
+                          Enton<span className="text-indigo-400">Growth</span>
+                        </span>
+                        {pendingGrowthRecs > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 leading-none shrink-0">
+                            {pendingGrowthRecs}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400 truncate">
+                        Abrir espacio de pauta y CAPI
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className={`h-4 w-4 text-slate-500 group-hover:text-indigo-400 shrink-0 transition-opacity ${EASE_SIDEBAR} ${
+                        showFullSidebar ? 'opacity-100 ml-1' : 'opacity-0 w-0'
+                      }`}
+                      aria-hidden="true"
+                    />
                   </button>
                 </div>
               )}
 
               {/* 4. PLATAFORMA: Catálogo de Extensiones + Configuración (drill-down) */}
               <div className="space-y-1">
-                {activeTenant?.workspace_mode !== 'standalone' &&
-                  (showFullSidebar ? (
-                    <p className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      Plataforma
-                    </p>
-                  ) : (
-                    <div className="border-t border-slate-800/70 mx-2 my-1" />
-                  ))}
+                {activeTenant?.workspace_mode !== 'standalone' && (
+                  <>
+                    <div className={sectionDividerClass} />
+                    <p className={sectionHeadingClass}>Plataforma</p>
+                  </>
+                )}
 
                 {canExploreCatalog && (
                   <NavLink
@@ -1477,9 +1459,7 @@ export const WorkspaceLayout: React.FC = () => {
                     title={!showFullSidebar ? 'Catálogo de Extensiones' : undefined}
                     onClick={handleSidebarSelect}
                     className={({ isActive }) =>
-                      `relative w-full flex items-center ${
-                        showFullSidebar ? 'gap-3 px-3' : 'justify-center px-0'
-                      } py-2.5 lg:py-2 rounded-lg text-left transition-colors border ${
+                      `relative w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left transition-colors border overflow-hidden ${
                         isActive
                           ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
                           : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
@@ -1493,16 +1473,14 @@ export const WorkspaceLayout: React.FC = () => {
                             isActive ? 'text-indigo-400' : 'text-emerald-400'
                           }`}
                         />
-                        {showFullSidebar && (
-                          <div className="min-w-0 flex-1">
-                            <span className="text-xs font-medium truncate block">
-                              Catálogo de Extensiones
-                            </span>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              Explorar y solicitar a Agencia
-                            </p>
-                          </div>
-                        )}
+                        <div className={labelTransitionClass}>
+                          <span className="text-xs font-medium truncate block">
+                            Catálogo de Extensiones
+                          </span>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            Explorar y solicitar a Agencia
+                          </p>
+                        </div>
                       </>
                     )}
                   </NavLink>
@@ -1516,30 +1494,26 @@ export const WorkspaceLayout: React.FC = () => {
                       handleSidebarSelect();
                       navigate('/settings/pipeline');
                     }}
-                    className={`group w-full flex items-center ${
-                      showFullSidebar ? 'gap-3 px-3' : 'justify-center px-0'
-                    } py-2.5 lg:py-2 rounded-lg text-left text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition-colors`}
+                    className="group w-full flex items-center pl-[14px] pr-2.5 py-2.5 lg:py-2 rounded-lg text-left text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition-colors overflow-hidden"
                   >
                     <Settings
                       className="h-4 w-4 text-slate-500 group-hover:text-slate-300 shrink-0"
                       aria-hidden="true"
                     />
-                    {showFullSidebar && (
-                      <>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-xs font-medium truncate block">
-                            Configuración
-                          </span>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            Equipo, canales y reglas
-                          </p>
-                        </div>
-                        <ChevronRight
-                          className="h-4 w-4 text-slate-600 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0"
-                          aria-hidden="true"
-                        />
-                      </>
-                    )}
+                    <div className={labelTransitionClass}>
+                      <span className="text-xs font-medium truncate block">
+                        Configuración
+                      </span>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Equipo, canales y reglas
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className={`h-4 w-4 text-slate-600 group-hover:text-indigo-400 shrink-0 transition-opacity ${EASE_SIDEBAR} ${
+                        showFullSidebar ? 'opacity-100 ml-1' : 'opacity-0 w-0'
+                      }`}
+                      aria-hidden="true"
+                    />
                   </button>
                 )}
               </div>
@@ -1547,67 +1521,59 @@ export const WorkspaceLayout: React.FC = () => {
           </div>
         )}
 
-        {/* Pie compacto estilo EntonGrowth */}
-        <div
-          className={`${
-            showFullSidebar ? 'p-3' : 'p-2'
-          } border-t border-slate-800/80 pb-safe lg:pb-3 shrink-0`}
-        >
-          {showFullSidebar ? (
-            <div className="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5">
-              <div className="flex items-center justify-between gap-1.5">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-100 truncate">
-                    {user?.name}
-                  </p>
-                  <p className="text-[10px] text-slate-400 truncate">
-                    {user?.role_label}
-                  </p>
-                </div>
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      setSecurityModalOpen(true);
-                    }}
-                    title="Seguridad y cambiar contraseña"
-                    aria-label="Seguridad y cambiar contraseña"
-                    className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 shrink-0 transition-colors"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    title="Cerrar sesión"
-                    aria-label="Cerrar sesión"
-                    className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 shrink-0 transition-colors"
-                  >
-                    <LogOut className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
+        {/* Pie compacto con transición suave */}
+        <div className="px-2.5 py-2.5 border-t border-slate-800/80 pb-safe lg:pb-2.5 shrink-0 overflow-hidden">
+          <div className="rounded-lg bg-slate-900/90 border border-slate-800 p-1.5 flex items-center overflow-hidden">
+            <div
+              title={`${user?.name ?? ''} · ${user?.role_label ?? ''}`}
+              className="h-8 w-8 rounded-full bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 text-[11px] font-bold flex items-center justify-center shrink-0"
+            >
+              {userInitials}
             </div>
-          ) : (
-            <div className="flex flex-col items-center gap-1.5">
-              <div
-                title={`${user?.name ?? ''} · ${user?.role_label ?? ''}`}
-                className="h-8 w-8 rounded-full bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 text-[11px] font-bold flex items-center justify-center"
+            <div
+              className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] ${EASE_SIDEBAR} ${
+                showFullSidebar
+                  ? 'opacity-100 max-w-[125px] ml-2 flex-1'
+                  : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+              }`}
+            >
+              <p className="text-xs font-semibold text-slate-100 truncate">
+                {user?.name}
+              </p>
+              <p className="text-[10px] text-slate-400 truncate">
+                {user?.role_label}
+              </p>
+            </div>
+            <div
+              className={`flex items-center gap-0.5 shrink-0 overflow-hidden transition-[opacity,max-width] ${EASE_SIDEBAR} ${
+                showFullSidebar
+                  ? 'opacity-100 max-w-[70px] ml-1'
+                  : 'opacity-0 max-w-0 ml-0 pointer-events-none'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setSecurityModalOpen(true);
+                }}
+                title="Seguridad y cambiar contraseña"
+                aria-label="Seguridad y cambiar contraseña"
+                className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 shrink-0 transition-colors"
               >
-                {userInitials}
-              </div>
+                <KeyRound className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={handleLogout}
                 title="Cerrar sesión"
                 aria-label="Cerrar sesión"
-                className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 shrink-0 transition-colors"
               >
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
-          )}
+          </div>
         </div>
       </aside>
 
