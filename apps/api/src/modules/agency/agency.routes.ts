@@ -25,7 +25,10 @@ import {
   loadPlanCatalog,
   loadPlanPresetFromDb,
   normalizePlanSlug,
+  resolveDisplayPlanName,
+  resolvePlanSlug,
   SAAS_PLAN_PRESETS,
+  toLegacyDbPlan,
 } from '../../lib/saas-plans';
 import {
   requireAgencyAdmin,
@@ -475,12 +478,12 @@ agencyRoutes.post('/tenants', async (c) => {
 
   const tenantInsert = c.env.DB.prepare(
     `INSERT INTO tenants
-       (id, slug, name, industry, currency, timezone, plan, status, business_model, enabled_modules,
+       (id, slug, name, industry, currency, timezone, plan, plan_slug, status, business_model, enabled_modules,
         logo_url, brand_primary, brand_secondary, login_motion, tagline, email_domain,
         monthly_price_cents, billing_currency, billing_cycle, billing_status,
         trial_ends_at, next_billing_at, billing_contact_phone,
         max_users, max_monthly_conversations, max_storage_mb)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id,
     slug,
@@ -488,7 +491,8 @@ agencyRoutes.post('/tenants', async (c) => {
     d.industry.trim(),
     d.currency.toUpperCase(),
     d.timezone,
-    d.plan,
+    toLegacyDbPlan(d.plan),
+    resolvePlanSlug(d.plan),
     status,
     resolvedBusinessModel,
     JSON.stringify(resolvedModules),
@@ -745,7 +749,7 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE tenants
-       SET name = ?, industry = ?, currency = ?, status = ?, billing_status = ?, plan = ?, business_model = ?,
+       SET name = ?, industry = ?, currency = ?, status = ?, billing_status = ?, plan = ?, plan_slug = ?, business_model = ?,
            enabled_modules = ?, logo_url = ?, brand_primary = ?, brand_secondary = ?,
            login_motion = ?, tagline = ?, email_domain = ?, updated_at = datetime('now')
        WHERE id = ?`
@@ -755,7 +759,8 @@ agencyRoutes.patch('/tenants/:id', async (c) => {
       d.currency?.toUpperCase() ?? existing.currency,
       nextStatus,
       nextBillingStatus,
-      d.plan ?? existing.plan,
+      d.plan ? toLegacyDbPlan(d.plan) : existing.plan,
+      d.plan ? resolvePlanSlug(d.plan) : (existing.plan_slug ?? resolvePlanSlug(String(existing.plan ?? 'Pro'))),
       nextBusinessModel,
       nextModulesJson,
       nextLogoUrl,
@@ -1919,7 +1924,7 @@ agencyRoutes.get('/saas/overview', async (c) => {
 
   const [tenantsRes, paymentsMonthRes, globalUsageRow, planCatalog] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT t.id, t.slug, t.name, t.industry, t.currency, t.plan, t.status,
+      `SELECT t.id, t.slug, t.name, t.industry, t.currency, t.plan, t.plan_slug, t.status,
               t.logo_url, t.brand_primary, t.brand_secondary, t.created_at,
               t.monthly_price_cents, t.billing_currency, t.billing_cycle,
               t.billing_status, t.trial_ends_at, t.next_billing_at, t.last_paid_at,
@@ -2090,7 +2095,12 @@ agencyRoutes.get('/saas/overview', async (c) => {
       name: String(r.name),
       industry: String(r.industry ?? ''),
       currency: String(r.currency ?? 'PEN'),
-      plan: String(r.plan ?? 'Pro'),
+      plan: resolveDisplayPlanName(
+        String(r.plan ?? 'Pro'),
+        r.plan_slug ? String(r.plan_slug) : null,
+        planCatalog
+      ),
+      plan_slug: r.plan_slug ? String(r.plan_slug) : resolvePlanSlug(String(r.plan ?? 'Pro')),
       status,
       workspace_mode: String(r.workspace_mode ?? 'suite') as 'suite' | 'standalone',
       standalone_addon_id: r.standalone_addon_id ? String(r.standalone_addon_id) : null,
@@ -2121,10 +2131,14 @@ agencyRoutes.get('/saas/overview', async (c) => {
       ai_daily_limit: aiLimit,
       ai_suite_override: Number(r.ai_suite_override ?? 0) === 1,
       ai_suite_allowed:
-        aiPlanSlugs.has(normalizePlanSlug(String(r.plan ?? 'Pro'))) ||
+        aiPlanSlugs.has(
+          r.plan_slug
+            ? normalizePlanSlug(String(r.plan_slug))
+            : normalizePlanSlug(String(r.plan ?? 'Pro'))
+        ) ||
         (planCatalog.length === 0 &&
-          (normalizePlanSlug(String(r.plan ?? 'Pro')) === 'escala' ||
-            normalizePlanSlug(String(r.plan ?? 'Pro')) === 'ascension')) ||
+          (normalizePlanSlug(String(r.plan_slug ?? r.plan ?? 'Pro')) === 'escala' ||
+            normalizePlanSlug(String(r.plan_slug ?? r.plan ?? 'Pro')) === 'ascension')) ||
         Number(r.ai_suite_override ?? 0) === 1,
       ai_preseller_enabled: Number(r.ai_preseller_enabled ?? 0) === 1,
       media_retention_days: Number(r.media_retention_days ?? 180),
@@ -2337,14 +2351,17 @@ agencyRoutes.patch('/tenants/:id/subscription', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE tenants
-       SET plan = ?, status = ?, monthly_price_cents = ?, billing_currency = ?,
+       SET plan = ?, plan_slug = ?, status = ?, monthly_price_cents = ?, billing_currency = ?,
            billing_cycle = ?, billing_status = ?, trial_ends_at = ?, next_billing_at = ?,
            billing_contact_phone = ?, billing_notes = ?,
            max_users = ?, max_monthly_conversations = ?, max_storage_mb = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     ).bind(
-      nextPlan,
+      toLegacyDbPlan(nextPlan),
+      d.plan
+        ? resolvePlanSlug(d.plan)
+        : (existing.plan_slug ? String(existing.plan_slug) : resolvePlanSlug(nextPlan)),
       nextStatus,
       nextPrice,
       nextBillingCurrency,
@@ -2688,9 +2705,9 @@ agencyRoutes.patch('/plans/:slug', async (c) => {
   let updatedTenantsCount = 0;
   if (d.apply_to_existing_tenants) {
     const matchRes = await c.env.DB.prepare(
-      `SELECT id FROM tenants WHERE lower(plan) = lower(?) OR lower(plan) = lower(?)`
+      `SELECT id FROM tenants WHERE lower(COALESCE(plan_slug, '')) = ? OR lower(plan) = lower(?) OR lower(plan) = lower(?)`
     )
-      .bind(existing.name, next.name)
+      .bind(slug, existing.name, next.name)
       .all<{ id: string }>();
 
     updatedTenantsCount = matchRes.results.length;
@@ -2698,11 +2715,12 @@ agencyRoutes.patch('/plans/:slug', async (c) => {
       stmts.push(
         c.env.DB.prepare(
           `UPDATE tenants
-           SET plan = ?, monthly_price_cents = ?, billing_currency = ?,
+           SET plan = ?, plan_slug = ?, monthly_price_cents = ?, billing_currency = ?,
                max_users = ?, max_monthly_conversations = ?, max_storage_mb = ?
            WHERE id = ?`
         ).bind(
-          next.name,
+          toLegacyDbPlan(slug),
+          slug,
           next.monthly_price_cents,
           next.currency,
           next.max_users,

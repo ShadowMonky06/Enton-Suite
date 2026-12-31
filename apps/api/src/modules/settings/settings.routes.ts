@@ -17,7 +17,7 @@ import { createId, generateSecretToken, slugify } from '../../lib/ids';
 import { verifyMetaInstagramConnection } from '../../lib/instagram-meta';
 import { apiLogger } from '../../lib/logger';
 import { loadTenantTaxConfig } from '../../lib/profitability-engine';
-import { computeDaysUntilIsoDate } from '../../lib/saas-plans';
+import { computeDaysUntilIsoDate, loadPlanCatalog, resolveDisplayPlanName } from '../../lib/saas-plans';
 import {
   DEFAULT_OFF_HOURS_REPLY,
   loadTenantSlaConfig,
@@ -2043,7 +2043,7 @@ settingsRoutes.get('/usage', async (c) => {
     .slice(0, 19);
 
   const planStmt = c.env.DB.prepare(
-    `SELECT t.plan, t.status, t.monthly_price_cents, t.billing_currency,
+    `SELECT t.plan, t.plan_slug, t.status, t.monthly_price_cents, t.billing_currency,
             t.billing_cycle, t.billing_status, t.trial_ends_at, t.next_billing_at,
             t.max_users, t.max_monthly_conversations, t.max_storage_mb,
             COALESCE(ts.ai_daily_limit, 150) AS ai_daily_limit,
@@ -2080,6 +2080,12 @@ settingsRoutes.get('/usage', async (c) => {
     return c.json({ error: 'Empresa no encontrada.' }, 404);
   }
   const countsRow = (countsBatch.results[0] as Record<string, unknown> | undefined) ?? {};
+  const catalog = await loadPlanCatalog(c.env.DB);
+  const displayPlanName = resolveDisplayPlanName(
+    String(planRow.plan || 'Pro'),
+    planRow.plan_slug ? String(planRow.plan_slug) : null,
+    catalog
+  );
 
   const status = String(planRow.status || 'active');
   const trialEndsAt = planRow.trial_ends_at ? String(planRow.trial_ends_at) : null;
@@ -2175,7 +2181,7 @@ settingsRoutes.get('/usage', async (c) => {
   }
 
   return c.json({
-    plan: String(planRow.plan || 'Pro'),
+    plan: displayPlanName,
     status,
     billing_status: effectiveBillingStatus,
     billing_cycle: String(planRow.billing_cycle || 'monthly'),

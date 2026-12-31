@@ -17,7 +17,7 @@ import {
   sanitizeSuggestedReply,
 } from './enton-ai';
 import { createId } from './ids';
-import { normalizePlanSlug } from './saas-plans';
+import { normalizePlanSlug, resolveDisplayPlanName } from './saas-plans';
 import {
   buildBumpInboxVersionStmt,
   publishInboxRealtimeEvent,
@@ -102,17 +102,19 @@ export async function resolveTenantAiSuiteAccess(
 ): Promise<AiSuiteAccessStatus> {
   const row = await db
     .prepare(
-      `SELECT t.plan, COALESCE(ts.ai_suite_override, 0) AS ai_suite_override
+      `SELECT t.plan, t.plan_slug, COALESCE(ts.ai_suite_override, 0) AS ai_suite_override
        FROM tenants t
        LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
        WHERE t.id = ?`
     )
     .bind(tenantId)
-    .first<{ plan: string; ai_suite_override: number }>();
+    .first<{ plan: string; plan_slug: string | null; ai_suite_override: number }>();
 
-  const plan = String(row?.plan ?? 'Pro');
+  const rawPlan = String(row?.plan ?? 'Pro');
+  const rawSlug = row?.plan_slug ? normalizePlanSlug(row.plan_slug) : normalizePlanSlug(rawPlan);
+  const plan = resolveDisplayPlanName(rawPlan, row?.plan_slug);
   const override = Number(row?.ai_suite_override ?? 0) === 1;
-  const slug = normalizePlanSlug(plan);
+  const slug = rawSlug;
 
   let planIncludesAi = slug === 'escala' || slug === 'ascension';
   try {

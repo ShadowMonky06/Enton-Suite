@@ -84,7 +84,7 @@ describe('Fase 23 — Núcleo SaaS (Planes/Límites, MRR/Cobranza, Monitor Cloud
       };
       alerts: Array<{ key: string; level: string; message: string }>;
     };
-    expect(usageJson.plan).toBe('Pro');
+    expect(usageJson.plan).toBe('Crece');
     expect(usageJson.monthly_price_cents).toBe(24900);
     expect(usageJson.metrics.users.used).toBe(2);
     expect(usageJson.metrics.users.limit).toBe(2);

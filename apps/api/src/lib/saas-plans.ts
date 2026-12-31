@@ -116,6 +116,40 @@ export function normalizePlanSlug(input: string): string {
     .replace(/[^a-z0-9]+/g, '');
 }
 
+/**
+ * Mapea cualquier plan dinámico del catálogo al valor compatible con el CHECK histórico
+ * `tenants.plan IN ('Prueba', 'Pro', 'Escala')`.
+ */
+export function toLegacyDbPlan(planOrSlug: string): 'Prueba' | 'Pro' | 'Escala' {
+  const norm = normalizePlanSlug(planOrSlug);
+  if (norm === 'prueba') return 'Prueba';
+  if (norm === 'escala' || norm === 'ascension') return 'Escala';
+  return 'Pro';
+}
+
+export function resolvePlanSlug(planOrName: string): string {
+  const norm = normalizePlanSlug(planOrName);
+  if (norm === 'pro' || norm === '') return 'crece';
+  return norm;
+}
+
+export function resolveDisplayPlanName(
+  plan: string,
+  planSlug?: string | null,
+  catalog?: SaasPlanCatalogItem[]
+): string {
+  const slug = planSlug ? normalizePlanSlug(planSlug) : '';
+  if (slug && catalog && catalog.length > 0) {
+    const found = catalog.find((p) => p.slug === slug);
+    if (found) return found.name;
+  }
+  if (slug === 'prueba') return 'Prueba';
+  if (slug === 'crece') return 'Crece';
+  if (slug === 'escala') return 'Escala';
+  if (slug === 'ascension') return 'Ascensión';
+  return plan;
+}
+
 export function getPlanPreset(plan: string): SaasPlanPreset {
   const norm = normalizePlanSlug(plan);
   if (norm === 'prueba') return SAAS_PLAN_PRESETS.Prueba;
