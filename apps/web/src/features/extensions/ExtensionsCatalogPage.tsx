@@ -2,13 +2,17 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
+  HardDrive,
   Layers,
+  MessageSquare,
   Puzzle,
   Send,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { PanelSkeleton } from '../../components/ui/Skeleton';
@@ -16,7 +20,34 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { formatDateShort, formatMoneyFromCents } from '../../lib/formatters';
-import { CatalogExtensionItem, ExtensionRequest } from '../../types/api';
+import {
+  CatalogExtensionItem,
+  ExtensionRequest,
+  TenantUsageMetric,
+} from '../../types/api';
+
+const BILLING_STATUS_BADGE: Record<
+  string,
+  { label: string; variant: 'emerald' | 'sky' | 'amber' | 'rose' }
+> = {
+  current: { label: 'Al día', variant: 'emerald' },
+  trial: { label: 'En prueba', variant: 'sky' },
+  past_due: { label: 'Vencido', variant: 'amber' },
+  suspended: { label: 'Suspendido', variant: 'rose' },
+};
+
+const BILLING_CYCLE_LABEL: Record<string, string> = {
+  monthly: '/mes',
+  quarterly: '/trimestre',
+  annual: '/año',
+};
+
+function getMetricBarClass(status: TenantUsageMetric['status']): string {
+  if (status === 'limit') return 'bg-rose-500';
+  if (status === 'warning') return 'bg-amber-400';
+  if (status === 'unlimited') return 'bg-indigo-400';
+  return 'bg-emerald-500';
+}
 
 const REQUEST_STATUS_BADGE: Record<
   ExtensionRequest['status'],
@@ -44,6 +75,11 @@ export const ExtensionsCatalogPage: React.FC = () => {
   const { data, isLoading } = useQuery({
     queryKey: ['extensions-catalog'],
     queryFn: apiClient.getExtensionsCatalog,
+  });
+
+  const { data: usageData } = useQuery({
+    queryKey: ['settings-usage'],
+    queryFn: apiClient.getTenantUsage,
   });
 
   const requestMutation = useMutation({
@@ -286,6 +322,189 @@ export const ExtensionsCatalogPage: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {usageData && (
+        <section
+          aria-label="Plan y consumo en vivo"
+          className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-5 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-slate-100">
+                  Tu Plan y Consumo en Vivo
+                </h2>
+                <StatusBadge
+                  label={`Plan ${usageData.plan}`}
+                  variant="indigo"
+                />
+                <StatusBadge
+                  label={
+                    BILLING_STATUS_BADGE[usageData.billing_status]?.label ??
+                    usageData.billing_status
+                  }
+                  variant={
+                    BILLING_STATUS_BADGE[usageData.billing_status]?.variant ??
+                    'sky'
+                  }
+                  dot
+                />
+              </div>
+              <p className="text-xs text-slate-400">
+                {usageData.monthly_price_cents > 0 ? (
+                  <>
+                    Tarifa actual:{' '}
+                    <strong className="text-slate-200 tabular-nums">
+                      {formatMoneyFromCents(
+                        usageData.monthly_price_cents,
+                        usageData.billing_currency
+                      )}
+                      {BILLING_CYCLE_LABEL[usageData.billing_cycle] ?? '/mes'}
+                    </strong>
+                  </>
+                ) : (
+                  'Cuenta en periodo de prueba sin costo.'
+                )}
+                {usageData.status === 'trial' && usageData.trial_ends_at ? (
+                  <>
+                    {' '}
+                    · Finaliza el{' '}
+                    <strong className="text-slate-200">
+                      {formatDateShort(usageData.trial_ends_at)}
+                    </strong>
+                  </>
+                ) : usageData.next_billing_at ? (
+                  <>
+                    {' '}
+                    · Próxima renovación:{' '}
+                    <strong className="text-slate-200">
+                      {formatDateShort(usageData.next_billing_at)}
+                    </strong>
+                    {usageData.days_until_due !== null &&
+                    usageData.days_until_due >= 0
+                      ? ` (${usageData.days_until_due} d)`
+                      : ''}
+                  </>
+                ) : null}
+              </p>
+            </div>
+          </div>
+
+          {usageData.alerts.length > 0 && (
+            <div className="space-y-2">
+              {usageData.alerts.map((alert) => (
+                <div
+                  key={alert.key}
+                  className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                    alert.level === 'limit'
+                      ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                      : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                  }`}
+                >
+                  <AlertTriangle
+                    className="h-4 w-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>{alert.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {[
+              {
+                id: 'users',
+                label: 'Usuarios activos',
+                icon: Users,
+                metric: usageData.metrics.users,
+                usedLabel: String(usageData.metrics.users.used),
+                limitLabel:
+                  usageData.metrics.users.limit > 0
+                    ? String(usageData.metrics.users.limit)
+                    : 'Ilimitado',
+                sub: 'Asesores y admins de tu espacio',
+              },
+              {
+                id: 'conversations',
+                label: 'Conversaciones (30d)',
+                icon: MessageSquare,
+                metric: usageData.metrics.conversations_30d,
+                usedLabel: String(usageData.metrics.conversations_30d.used),
+                limitLabel:
+                  usageData.metrics.conversations_30d.limit > 0
+                    ? String(usageData.metrics.conversations_30d.limit)
+                    : 'Ilimitado',
+                sub: `${usageData.messages_today} msgs hoy · ${usageData.messages_30d} en 30d`,
+              },
+              {
+                id: 'storage',
+                label: 'Almacenamiento R2',
+                icon: HardDrive,
+                metric: usageData.metrics.storage_mb,
+                usedLabel: `${usageData.metrics.storage_mb.used} MB`,
+                limitLabel:
+                  usageData.metrics.storage_mb.limit > 0
+                    ? `${usageData.metrics.storage_mb.limit} MB`
+                    : 'Ilimitado',
+                sub: `Retención multimedia: ${usageData.media_retention_days} días`,
+              },
+              {
+                id: 'ai',
+                label: 'Cuota IA hoy',
+                icon: Sparkles,
+                metric: usageData.metrics.ai_daily,
+                usedLabel: String(usageData.metrics.ai_daily.used),
+                limitLabel:
+                  usageData.metrics.ai_daily.limit > 0
+                    ? String(usageData.metrics.ai_daily.limit)
+                    : 'Ilimitado',
+                sub: 'Reinicio diario 7:00 p.m. hora Lima',
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const barWidth =
+                item.metric.status === 'unlimited'
+                  ? 18
+                  : Math.max(2, item.metric.pct);
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                      <Icon
+                        className="h-3.5 w-3.5 text-indigo-400"
+                        aria-hidden="true"
+                      />
+                      {item.label}
+                    </span>
+                    <span className="text-[11px] font-semibold tabular-nums text-slate-400">
+                      {item.metric.status === 'unlimited'
+                        ? 'Sin tope'
+                        : `${item.metric.pct}%`}
+                    </span>
+                  </div>
+                  <div className="text-sm font-semibold tabular-nums text-slate-100">
+                    {item.usedLabel}{' '}
+                    <span className="text-xs font-normal text-slate-400">
+                      / {item.limitLabel}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${getMetricBarClass(item.metric.status)}`}
+                      style={{ width: `${barWidth}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400">{item.sub}</p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {isLoading ? (
         <PanelSkeleton rows={5} />

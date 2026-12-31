@@ -2960,3 +2960,38 @@ export interface AiCommercialAuditOverviewResponse {
   candidate_count: number;
   audits: AiCommercialAuditRecord[];
 }
+
+export interface TenantUsageMetric {
+  used: number;
+  limit: number;
+  pct: number;
+  status: 'ok' | 'warning' | 'limit' | 'unlimited';
+}
+
+export interface TenantUsageAlert {
+  key: 'users' | 'conversations_30d' | 'storage_mb' | 'ai_daily' | string;
+  level: 'warning' | 'limit';
+  message: string;
+}
+
+export interface TenantUsageResponse {
+  plan: string;
+  status: string;
+  billing_status: string;
+  billing_cycle: string;
+  monthly_price_cents: number;
+  billing_currency: string;
+  trial_ends_at: string | null;
+  next_billing_at: string | null;
+  days_until_due: number | null;
+  media_retention_days: number;
+  messages_30d: number;
+  messages_today: number;
+  metrics: {
+    users: TenantUsageMetric;
+    conversations_30d: TenantUsageMetric;
+    storage_mb: TenantUsageMetric;
+    ai_daily: TenantUsageMetric;
+  };
+  alerts: TenantUsageAlert[];
+}

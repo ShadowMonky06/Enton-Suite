@@ -116,6 +116,7 @@ import {
   TenantPlan,
   TenantSlaConfig,
   TenantStatus,
+  TenantUsageResponse,
   UserAccountStatus,
   UserNotificationPreferences,
   VerifyInstagramChannelResponse,
@@ -1658,6 +1659,8 @@ export const apiClient = {
       items: CatalogExtensionItem[];
       requests: ExtensionRequest[];
     }>('/api/v1/extensions/catalog'),
+
+  getTenantUsage: () => request<TenantUsageResponse>('/api/v1/settings/usage'),
 
   createExtensionRequest: (payload: {
     item_id: string;

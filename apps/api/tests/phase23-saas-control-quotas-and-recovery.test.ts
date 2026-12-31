@@ -63,6 +63,39 @@ describe('Fase 23 — Núcleo SaaS (Planes/Límites, MRR/Cobranza, Monitor Cloud
     );
     expect(subRes.status).toBe(200);
 
+    // 1b. El propio cliente puede consultar GET /api/v1/settings/usage y ver alerta de límite de usuarios
+    const usageRes = await app.fetch(
+      new Request('http://localhost/api/v1/settings/usage', {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+      env
+    );
+    expect(usageRes.status).toBe(200);
+    const usageJson = (await usageRes.json()) as {
+      plan: string;
+      monthly_price_cents: number;
+      messages_30d: number;
+      messages_today: number;
+      metrics: {
+        users: { used: number; limit: number; pct: number; status: string };
+        conversations_30d: { used: number; limit: number; pct: number; status: string };
+        storage_mb: { used: number; limit: number; pct: number; status: string };
+        ai_daily: { used: number; limit: number; pct: number; status: string };
+      };
+      alerts: Array<{ key: string; level: string; message: string }>;
+    };
+    expect(usageJson.plan).toBe('Pro');
+    expect(usageJson.monthly_price_cents).toBe(24900);
+    expect(usageJson.metrics.users.used).toBe(2);
+    expect(usageJson.metrics.users.limit).toBe(2);
+    expect(usageJson.metrics.users.status).toBe('limit');
+    expect(
+      usageJson.alerts.some((a) => a.key === 'users' && a.level === 'limit')
+    ).toBe(true);
+    expect(typeof usageJson.metrics.conversations_30d.used).toBe('number');
+    expect(typeof usageJson.metrics.storage_mb.used).toBe('number');
+    expect(typeof usageJson.metrics.ai_daily.used).toBe('number');
+
     // 2. Dueño intenta agregar un 3.er usuario -> bloqueado con 403 PLAN_SEAT_LIMIT_REACHED
     const blockedRes = await app.fetch(
       new Request('http://localhost/api/v1/team/members', {

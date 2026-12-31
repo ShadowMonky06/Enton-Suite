@@ -17,6 +17,7 @@ import { createId, generateSecretToken, slugify } from '../../lib/ids';
 import { verifyMetaInstagramConnection } from '../../lib/instagram-meta';
 import { apiLogger } from '../../lib/logger';
 import { loadTenantTaxConfig } from '../../lib/profitability-engine';
+import { computeDaysUntilIsoDate } from '../../lib/saas-plans';
 import {
   DEFAULT_OFF_HOURS_REPLY,
   loadTenantSlaConfig,
@@ -2016,5 +2017,178 @@ settingsRoutes.post('/ai-preseller/simulate', requireOwnerOrAgency, async (c) =>
   });
 
   return c.json({ ok: true, ...res });
+});
+
+function buildUsageMetric(used: number, limit: number): {
+  used: number;
+  limit: number;
+  pct: number;
+  status: 'ok' | 'warning' | 'limit' | 'unlimited';
+} {
+  if (limit <= 0) {
+    return { used, limit: 0, pct: 0, status: 'unlimited' };
+  }
+  const pct = Math.min(100, Math.round((used / limit) * 100));
+  const status = pct >= 100 ? 'limit' : pct >= 80 ? 'warning' : 'ok';
+  return { used, limit, pct, status };
+}
+
+settingsRoutes.get('/usage', async (c) => {
+  const tenantId = c.get('tenantId');
+  const now = new Date();
+  const todayUtc = now.toISOString().slice(0, 10);
+  const since30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .replace('T', ' ')
+    .slice(0, 19);
+
+  const planStmt = c.env.DB.prepare(
+    `SELECT t.plan, t.status, t.monthly_price_cents, t.billing_currency,
+            t.billing_cycle, t.billing_status, t.trial_ends_at, t.next_billing_at,
+            t.max_users, t.max_monthly_conversations, t.max_storage_mb,
+            COALESCE(ts.ai_daily_limit, 150) AS ai_daily_limit,
+            ts.ai_daily_usage_date,
+            COALESCE(ts.ai_daily_usage_count, 0) AS ai_daily_usage_count,
+            COALESCE(ts.media_retention_days, 180) AS media_retention_days
+     FROM tenants t
+     LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+     WHERE t.id = ?`
+  ).bind(tenantId);
+
+  const countsStmt = c.env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM users WHERE tenant_id = ? AND active = 1 AND role != 'AGENCY_ADMIN') AS active_users,
+       (SELECT COUNT(*) FROM conversations WHERE tenant_id = ? AND created_at >= ?) AS conversations_30d,
+       (SELECT COUNT(*) FROM messages WHERE tenant_id = ? AND created_at >= ?) AS messages_30d,
+       (SELECT COUNT(*) FROM messages WHERE tenant_id = ? AND substr(created_at, 1, 10) = ?) AS messages_today,
+       (SELECT COALESCE(SUM(size_bytes), 0) FROM media_files WHERE tenant_id = ?) AS storage_bytes`
+  ).bind(
+    tenantId,
+    tenantId,
+    since30d,
+    tenantId,
+    since30d,
+    tenantId,
+    todayUtc,
+    tenantId
+  );
+
+  // 1 solo viaje D1 (DB.batch)
+  const [planBatch, countsBatch] = await c.env.DB.batch([planStmt, countsStmt]);
+  const planRow = (planBatch.results[0] as Record<string, unknown> | undefined) ?? null;
+  if (!planRow) {
+    return c.json({ error: 'Empresa no encontrada.' }, 404);
+  }
+  const countsRow = (countsBatch.results[0] as Record<string, unknown> | undefined) ?? {};
+
+  const status = String(planRow.status || 'active');
+  const trialEndsAt = planRow.trial_ends_at ? String(planRow.trial_ends_at) : null;
+  const nextBillingAt = planRow.next_billing_at ? String(planRow.next_billing_at) : null;
+  const dueDate = status === 'trial' ? trialEndsAt : nextBillingAt;
+  const daysUntilDue = computeDaysUntilIsoDate(dueDate);
+  const rawBillingStatus = String(
+    planRow.billing_status ||
+      (status === 'trial' ? 'trial' : status === 'suspended' ? 'suspended' : 'current')
+  );
+  const effectiveBillingStatus =
+    status === 'suspended'
+      ? 'suspended'
+      : daysUntilDue !== null && daysUntilDue < 0
+        ? 'past_due'
+        : rawBillingStatus;
+
+  const activeUsers = Number(countsRow.active_users ?? 0);
+  const maxUsers = Number(planRow.max_users ?? 5);
+  const convs30d = Number(countsRow.conversations_30d ?? 0);
+  const maxConvs = Number(planRow.max_monthly_conversations ?? 1500);
+  const storageMb =
+    Math.round((Number(countsRow.storage_bytes ?? 0) / (1024 * 1024)) * 10) / 10;
+  const maxStorageMb = Number(planRow.max_storage_mb ?? 500);
+  const aiLimit = Number(planRow.ai_daily_limit ?? 150);
+  const aiUsedToday =
+    String(planRow.ai_daily_usage_date ?? '') === todayUtc
+      ? Number(planRow.ai_daily_usage_count ?? 0)
+      : 0;
+
+  const metrics = {
+    users: buildUsageMetric(activeUsers, maxUsers),
+    conversations_30d: buildUsageMetric(convs30d, maxConvs),
+    storage_mb: buildUsageMetric(storageMb, maxStorageMb),
+    ai_daily: buildUsageMetric(aiUsedToday, aiLimit),
+  };
+
+  const alerts: Array<{ key: string; level: 'warning' | 'limit'; message: string }> = [];
+  if (metrics.users.status === 'limit') {
+    alerts.push({
+      key: 'users',
+      level: 'limit',
+      message: `Alcanzaste el límite de ${metrics.users.limit} usuarios activos. Solicita asientos adicionales para sumar más asesores.`,
+    });
+  } else if (metrics.users.status === 'warning') {
+    alerts.push({
+      key: 'users',
+      level: 'warning',
+      message: `Estás usando ${metrics.users.used} de ${metrics.users.limit} usuarios (${metrics.users.pct}%).`,
+    });
+  }
+
+  if (metrics.conversations_30d.status === 'limit') {
+    alerts.push({
+      key: 'conversations_30d',
+      level: 'limit',
+      message: `Alcanzaste las ${metrics.conversations_30d.limit} conversaciones mensuales de tu plan.`,
+    });
+  } else if (metrics.conversations_30d.status === 'warning') {
+    alerts.push({
+      key: 'conversations_30d',
+      level: 'warning',
+      message: `Llevas ${metrics.conversations_30d.used} de ${metrics.conversations_30d.limit} conversaciones en los últimos 30 días (${metrics.conversations_30d.pct}%).`,
+    });
+  }
+
+  if (metrics.storage_mb.status === 'limit') {
+    alerts.push({
+      key: 'storage_mb',
+      level: 'limit',
+      message: `Almacenamiento multimedia lleno (${metrics.storage_mb.used} / ${metrics.storage_mb.limit} MB).`,
+    });
+  } else if (metrics.storage_mb.status === 'warning') {
+    alerts.push({
+      key: 'storage_mb',
+      level: 'warning',
+      message: `Almacenamiento multimedia al ${metrics.storage_mb.pct}% (${metrics.storage_mb.used} / ${metrics.storage_mb.limit} MB).`,
+    });
+  }
+
+  if (metrics.ai_daily.status === 'limit') {
+    alerts.push({
+      key: 'ai_daily',
+      level: 'limit',
+      message: `Agotaste tu cuota diaria de IA (${metrics.ai_daily.used}/${metrics.ai_daily.limit}). Se reinicia a las 7:00 p.m. hora Lima.`,
+    });
+  } else if (metrics.ai_daily.status === 'warning') {
+    alerts.push({
+      key: 'ai_daily',
+      level: 'warning',
+      message: `Cuota diaria de IA al ${metrics.ai_daily.pct}% (${metrics.ai_daily.used}/${metrics.ai_daily.limit}).`,
+    });
+  }
+
+  return c.json({
+    plan: String(planRow.plan || 'Pro'),
+    status,
+    billing_status: effectiveBillingStatus,
+    billing_cycle: String(planRow.billing_cycle || 'monthly'),
+    monthly_price_cents: Number(planRow.monthly_price_cents ?? 0),
+    billing_currency: String(planRow.billing_currency || 'PEN'),
+    trial_ends_at: trialEndsAt,
+    next_billing_at: nextBillingAt,
+    days_until_due: daysUntilDue,
+    media_retention_days: Number(planRow.media_retention_days ?? 180),
+    messages_30d: Number(countsRow.messages_30d ?? 0),
+    messages_today: Number(countsRow.messages_today ?? 0),
+    metrics,
+    alerts,
+  });
 });
 
