@@ -190,38 +190,45 @@ inboxRoutes.get('/pulse', async (c) => {
     });
   }
 
-  // Solo si hubo cambios, consultamos el índice parcial de no leídos (> 0) y 1 fila del chat activo
-  const [unreadRow, convRow] = await Promise.all([
-    repRestricted
-      ? c.env.DB.prepare(
-          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
-           FROM conversations
-           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
-        )
-          .bind(tenantId, user.userId)
-          .first<{ unread_total: number }>()
-      : c.env.DB.prepare(
-          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
-           FROM conversations
-           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
-        )
-          .bind(tenantId)
-          .first<{ unread_total: number }>(),
-    convId
-      ? c.env.DB.prepare(
-          `SELECT updated_at, last_message_at, unread_count, status
-           FROM conversations
-           WHERE id = ? AND tenant_id = ?`
-        )
-          .bind(convId, tenantId)
-          .first<{
-            updated_at: string;
-            last_message_at: string;
-            unread_count: number;
-            status: string;
-          }>()
-      : Promise.resolve(null),
-  ]);
+  // Solo si hubo cambios, agrupamos lecturas en 1 solo viaje D1 (DB.batch)
+  const unreadStmt = repRestricted
+    ? c.env.DB.prepare(
+        `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+         FROM conversations
+         WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
+      ).bind(tenantId, user.userId)
+    : c.env.DB.prepare(
+        `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+         FROM conversations
+         WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
+      ).bind(tenantId);
+
+  let unreadRow: { unread_total: number } | null = null;
+  let convRow: {
+    updated_at: string;
+    last_message_at: string;
+    unread_count: number;
+    status: string;
+  } | null = null;
+
+  if (convId) {
+    const convStmt = c.env.DB.prepare(
+      `SELECT updated_at, last_message_at, unread_count, status
+       FROM conversations
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(convId, tenantId);
+    const [unreadBatch, convBatch] = await c.env.DB.batch([unreadStmt, convStmt]);
+    unreadRow = (unreadBatch.results[0] as { unread_total: number } | undefined) ?? null;
+    convRow =
+      (convBatch.results[0] as {
+        updated_at: string;
+        last_message_at: string;
+        unread_count: number;
+        status: string;
+      } | undefined) ?? null;
+  } else {
+    unreadRow = await unreadStmt.first<{ unread_total: number }>();
+  }
 
   const convUpdatedAt = convRow?.updated_at ?? null;
   const convChanged = Boolean(
@@ -332,82 +339,88 @@ inboxRoutes.get('/conversations', async (c) => {
     params.push(like, like, like, like, like, like, like, like);
   }
 
-  const [listRes, unreadRow, versionRow, slaCountsRow] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT cv.*,
-              TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
-              ct.phone AS contact_phone,
-              ct.whatsapp_username AS contact_whatsapp_username,
-              ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
-              ct.email AS contact_email,
-              ct.source AS contact_source,
-              ct.lifecycle_stage AS contact_lifecycle,
-              cp.name AS company_name,
-              d.title AS deal_title,
-              d.amount_cents AS deal_amount_cents,
-              u.name AS assigned_to_name
-       FROM conversations cv
-       JOIN contacts ct ON ct.id = cv.contact_id AND ct.tenant_id = cv.tenant_id
-       LEFT JOIN companies cp ON cp.id = cv.company_id AND cp.tenant_id = cv.tenant_id
-       LEFT JOIN deals d ON d.id = cv.deal_id AND d.tenant_id = cv.tenant_id
-       LEFT JOIN users u ON u.id = cv.assigned_to_user_id
-       WHERE ${whereParts.join(' AND ')}
-       ORDER BY cv.last_message_at DESC
-       LIMIT ? OFFSET ?`
-    )
-      .bind(...params, limit + 1, offset)
-      .all<Record<string, unknown>>(),
-    repRestricted
-      ? c.env.DB.prepare(
-          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
-           FROM conversations
-           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
-        )
-          .bind(tenantId, user.userId)
-          .first<{ unread_total: number }>()
-      : c.env.DB.prepare(
-          `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
-           FROM conversations
-           WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
-        )
-          .bind(tenantId)
-          .first<{ unread_total: number }>(),
-    c.env.DB.prepare(
-      `SELECT inbox_version FROM tenant_settings WHERE tenant_id = ?`
-    )
-      .bind(tenantId)
-      .first<{ inbox_version: number }>(),
-    c.env.DB.prepare(
-      `SELECT
-         SUM(CASE WHEN waiting_since IS NOT NULL THEN 1 ELSE 0 END) AS waiting_count,
-         SUM(CASE WHEN waiting_since IS NOT NULL AND waiting_since <= datetime('now', '-' || ? || ' minutes') THEN 1 ELSE 0 END) AS warning_count,
-         SUM(CASE WHEN waiting_since IS NOT NULL AND waiting_since <= datetime('now', '-' || ? || ' minutes') THEN 1 ELSE 0 END) AS breach_count
-       FROM conversations
-       WHERE tenant_id = ? AND status != 'resolved'${repRestricted ? ' AND assigned_to_user_id = ?' : ''}`
-    )
-      .bind(
-        ...(repRestricted
-          ? [
-              slaBundle.config.sla_warning_minutes,
-              slaBundle.config.sla_breach_minutes,
-              tenantId,
-              user.userId,
-            ]
-          : [
-              slaBundle.config.sla_warning_minutes,
-              slaBundle.config.sla_breach_minutes,
-              tenantId,
-            ])
-      )
-      .first<{
-        waiting_count: number | null;
-        warning_count: number | null;
-        breach_count: number | null;
-      }>(),
-  ]);
+  const listStmt = c.env.DB.prepare(
+    `SELECT cv.*,
+            TRIM(ct.first_name || ' ' || ct.last_name) AS contact_name,
+            ct.phone AS contact_phone,
+            ct.whatsapp_username AS contact_whatsapp_username,
+            ct.whatsapp_bsuid AS contact_whatsapp_bsuid,
+            ct.email AS contact_email,
+            ct.source AS contact_source,
+            ct.lifecycle_stage AS contact_lifecycle,
+            cp.name AS company_name,
+            d.title AS deal_title,
+            d.amount_cents AS deal_amount_cents,
+            u.name AS assigned_to_name
+     FROM conversations cv
+     JOIN contacts ct ON ct.id = cv.contact_id AND ct.tenant_id = cv.tenant_id
+     LEFT JOIN companies cp ON cp.id = cv.company_id AND cp.tenant_id = cv.tenant_id
+     LEFT JOIN deals d ON d.id = cv.deal_id AND d.tenant_id = cv.tenant_id
+     LEFT JOIN users u ON u.id = cv.assigned_to_user_id
+     WHERE ${whereParts.join(' AND ')}
+     ORDER BY cv.last_message_at DESC
+     LIMIT ? OFFSET ?`
+  ).bind(...params, limit + 1, offset);
 
-  const hasMore = listRes.results.length > limit;
-  const pageItems = (hasMore ? listRes.results.slice(0, limit) : listRes.results).map(
+  const unreadStmt = repRestricted
+    ? c.env.DB.prepare(
+        `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+         FROM conversations
+         WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0 AND assigned_to_user_id = ?`
+      ).bind(tenantId, user.userId)
+    : c.env.DB.prepare(
+        `SELECT COALESCE(SUM(unread_count), 0) AS unread_total
+         FROM conversations
+         WHERE tenant_id = ? AND status != 'resolved' AND unread_count > 0`
+      ).bind(tenantId);
+
+  const versionStmt = c.env.DB.prepare(
+    `SELECT inbox_version FROM tenant_settings WHERE tenant_id = ?`
+  ).bind(tenantId);
+
+  const slaCountsStmt = c.env.DB.prepare(
+    `SELECT
+       SUM(CASE WHEN waiting_since IS NOT NULL THEN 1 ELSE 0 END) AS waiting_count,
+       SUM(CASE WHEN waiting_since IS NOT NULL AND waiting_since <= datetime('now', '-' || ? || ' minutes') THEN 1 ELSE 0 END) AS warning_count,
+       SUM(CASE WHEN waiting_since IS NOT NULL AND waiting_since <= datetime('now', '-' || ? || ' minutes') THEN 1 ELSE 0 END) AS breach_count
+     FROM conversations
+     WHERE tenant_id = ? AND status != 'resolved'${repRestricted ? ' AND assigned_to_user_id = ?' : ''}`
+  ).bind(
+    ...(repRestricted
+      ? [
+          slaBundle.config.sla_warning_minutes,
+          slaBundle.config.sla_breach_minutes,
+          tenantId,
+          user.userId,
+        ]
+      : [
+          slaBundle.config.sla_warning_minutes,
+          slaBundle.config.sla_breach_minutes,
+          tenantId,
+        ])
+  );
+
+  // 1 solo viaje D1 (4 consultas agrupadas con DB.batch)
+  const [listRes, unreadBatch, versionBatch, slaBatch] = await c.env.DB.batch([
+    listStmt,
+    unreadStmt,
+    versionStmt,
+    slaCountsStmt,
+  ]);
+  const unreadRow =
+    (unreadBatch.results[0] as { unread_total: number } | undefined) ?? null;
+  const versionRow =
+    (versionBatch.results[0] as { inbox_version: number } | undefined) ?? null;
+  const slaCountsRow =
+    (slaBatch.results[0] as {
+      waiting_count: number | null;
+      warning_count: number | null;
+      breach_count: number | null;
+    } | undefined) ?? null;
+
+  const listRows = listRes.results as Record<string, unknown>[];
+  const hasMore = listRows.length > limit;
+  const pageItems = (hasMore ? listRows.slice(0, limit) : listRows).map(
     (row) => {
       const sla = computeConversationSlaState(
         typeof row.waiting_since === 'string' ? row.waiting_since : null,

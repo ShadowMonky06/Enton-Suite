@@ -724,7 +724,11 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
           }>();
 
         if (!targetMsg) continue;
+        // Guardia monotónica (sent < delivered < read) para ahorrar D1 writes y RPCs DO
+        // cuando Meta entrega webhooks duplicados o fuera de orden.
         if (targetMsg.delivery_status === mapped && !metaErr) continue;
+        if (targetMsg.delivery_status === 'read' && mapped === 'delivered') continue;
+        if (targetMsg.delivery_status === 'read' && mapped === 'failed' && !metaErr) continue;
 
         const res = await c.env.DB.prepare(
           `UPDATE messages

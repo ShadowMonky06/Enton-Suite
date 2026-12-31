@@ -1011,4 +1011,64 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
     );
     expect(out).toBe('Hola Ana de Miraflores');
   });
+
+  it('ignora webhooks delivered/failed fuera de orden cuando el mensaje ya está en read (ahorro D1 writes)', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+
+    const existingConv = await db
+      .prepare(
+        `SELECT id FROM conversations WHERE tenant_id = 'ten_lumia_b2c' LIMIT 1`
+      )
+      .first<{ id: string }>();
+    expect(existingConv?.id).toBeTruthy();
+
+    await db
+      .prepare(
+        `INSERT INTO messages (
+           id, tenant_id, conversation_id, direction, sender_type, body,
+           delivery_status, external_message_id
+         ) VALUES ('msg_mono_001', 'ten_lumia_b2c', ?, 'outbound', 'agent', 'Hola', 'read', 'wamid.mono.001')`
+      )
+      .bind(existingConv!.id)
+      .run();
+
+    const res = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp/lumia-skincare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          object: 'whatsapp_business_account',
+          entry: [
+            {
+              id: '1170967582364627',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    messaging_product: 'whatsapp',
+                    statuses: [
+                      { id: 'wamid.mono.001', status: 'delivered' },
+                      { id: 'wamid.mono.001', status: 'failed' },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { updated_statuses: number };
+    expect(json.updated_statuses).toBe(0);
+
+    const after = await db
+      .prepare(`SELECT delivery_status FROM messages WHERE id = 'msg_mono_001'`)
+      .first<{ delivery_status: string }>();
+    expect(after?.delivery_status).toBe('read');
+  });
 });
