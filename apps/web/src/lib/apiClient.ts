@@ -95,10 +95,12 @@ import {
   ProfitabilityTaxConfig,
   PublicOrderConfirmResponse,
   PublicOrderTrackingResponse,
+  PublicPlansResponse,
   QuickReply,
   RepCommissionRule,
   ReplenishmentResponse,
   RepurchaseAudienceResponse,
+  SaasPlanCatalogItem,
   SalesOffer,
   SlaReportResponse,
   StockKardexResponse,
@@ -1661,6 +1663,30 @@ export const apiClient = {
     }>('/api/v1/extensions/catalog'),
 
   getTenantUsage: () => request<TenantUsageResponse>('/api/v1/settings/usage'),
+
+  getAgencyPlans: () =>
+    request<{ plans: SaasPlanCatalogItem[] }>('/api/v1/agency/plans', {
+      skipTenantHeader: true,
+    }),
+
+  updateAgencyPlan: (
+    slug: string,
+    payload: Partial<Omit<SaasPlanCatalogItem, 'slug' | 'sort_order' | 'updated_at'>> & {
+      apply_to_existing_tenants?: boolean;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      plan: SaasPlanCatalogItem;
+      plans: SaasPlanCatalogItem[];
+      updated_tenants_count: number;
+    }>(`/api/v1/agency/plans/${encodeURIComponent(slug)}`, {
+      method: 'PATCH',
+      body: payload,
+      skipTenantHeader: true,
+    }),
+
+  getPublicPlans: () => request<PublicPlansResponse>('/api/v1/public/plans', { skipTenantHeader: true }),
 
   createExtensionRequest: (payload: {
     item_id: string;

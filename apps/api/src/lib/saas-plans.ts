@@ -1,11 +1,12 @@
 /**
- * Presets y reglas de negocio SaaS de Enton Suite:
- * - Límites por plan (Prueba / Pro / Escala) aplicables en creación o upgrade
+ * Presets y catálogo dinámico de planes SaaS de Enton Suite / EntonGrowth:
+ * - Lee la fuente única editable desde D1 (`saas_plan_catalog`)
+ * - Mantiene fallbacks seguros para tests y retrocompatibilidad con `'Pro'`
  * - Validación real de asientos activos (`max_users`) al crear o reactivar usuarios
  * - Cálculo de vencimientos y fechas de renovación según ciclo de facturación
  */
 
-export type TenantPlanName = 'Prueba' | 'Pro' | 'Escala';
+export type TenantPlanName = 'Prueba' | 'Crece' | 'Pro' | 'Escala' | 'Ascensión';
 export type BillingCycle = 'monthly' | 'quarterly' | 'annual';
 export type BillingStatus = 'trial' | 'current' | 'past_due' | 'suspended';
 
@@ -20,6 +21,33 @@ export interface SaasPlanPreset {
   default_trial_days: number;
 }
 
+export interface SaasPlanCatalogItem {
+  slug: string;
+  name: string;
+  sort_order: number;
+  currency: string;
+  monthly_price_cents: number;
+  setup_fee_cents: number;
+  extra_user_price_cents: number;
+  max_users: number;
+  max_monthly_conversations: number;
+  max_storage_mb: number;
+  ai_daily_limit: number;
+  media_retention_days: number;
+  default_trial_days: number;
+  meta_ad_spend_limit_cents: number;
+  ai_suite_included: boolean;
+  is_featured: boolean;
+  show_on_web: boolean;
+  tax_note: string;
+  objective: string;
+  headline: string;
+  target_audience: string;
+  base_label: string;
+  features: string[];
+  updated_at: string;
+}
+
 export const SAAS_PLAN_PRESETS: Record<TenantPlanName, SaasPlanPreset> = {
   Prueba: {
     plan: 'Prueba',
@@ -31,32 +59,175 @@ export const SAAS_PLAN_PRESETS: Record<TenantPlanName, SaasPlanPreset> = {
     media_retention_days: 60,
     default_trial_days: 14,
   },
+  Crece: {
+    plan: 'Crece',
+    suggested_monthly_price_pen_cents: 26900,
+    max_users: 3,
+    max_monthly_conversations: 1000,
+    max_storage_mb: 1000,
+    ai_daily_limit: 60,
+    media_retention_days: 90,
+    default_trial_days: 0,
+  },
   Pro: {
     plan: 'Pro',
-    suggested_monthly_price_pen_cents: 19900,
-    max_users: 5,
-    max_monthly_conversations: 1500,
+    suggested_monthly_price_pen_cents: 26900,
+    max_users: 3,
+    max_monthly_conversations: 1000,
     max_storage_mb: 1000,
-    ai_daily_limit: 150,
+    ai_daily_limit: 60,
     media_retention_days: 90,
     default_trial_days: 0,
   },
   Escala: {
     plan: 'Escala',
-    suggested_monthly_price_pen_cents: 44900,
+    suggested_monthly_price_pen_cents: 49900,
+    max_users: 6,
+    max_monthly_conversations: 3000,
+    max_storage_mb: 2500,
+    ai_daily_limit: 150,
+    media_retention_days: 120,
+    default_trial_days: 0,
+  },
+  Ascensión: {
+    plan: 'Ascensión',
+    suggested_monthly_price_pen_cents: 99900,
     max_users: 15,
-    max_monthly_conversations: 6000,
-    max_storage_mb: 4000,
+    max_monthly_conversations: 10000,
+    max_storage_mb: 5000,
     ai_daily_limit: 500,
     media_retention_days: 180,
     default_trial_days: 0,
   },
 };
 
+export const DEFAULT_META_SPEND_TIERS = [
+  { label: 'Hasta S/ 10,000 / mes', addon_cents: 0, note: 'Incluido en el plan' },
+  { label: 'S/ 10,000 – S/ 50,000 / mes', addon_cents: 30000, note: '+ S/ 300 / mes' },
+  { label: 'Más de S/ 50,000 / mes', addon_cents: 80000, note: '+ S/ 800 / mes o 1% de inversión' },
+];
+
+export function normalizePlanSlug(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
 export function getPlanPreset(plan: string): SaasPlanPreset {
-  if (plan === 'Prueba') return SAAS_PLAN_PRESETS.Prueba;
-  if (plan === 'Escala') return SAAS_PLAN_PRESETS.Escala;
+  const norm = normalizePlanSlug(plan);
+  if (norm === 'prueba') return SAAS_PLAN_PRESETS.Prueba;
+  if (norm === 'crece') return SAAS_PLAN_PRESETS.Crece;
+  if (norm === 'escala') return SAAS_PLAN_PRESETS.Escala;
+  if (norm === 'ascension') return SAAS_PLAN_PRESETS.Ascensión;
   return SAAS_PLAN_PRESETS.Pro;
+}
+
+function mapCatalogRow(row: Record<string, unknown>): SaasPlanCatalogItem {
+  let features: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.features_json ?? '[]'));
+    if (Array.isArray(parsed)) {
+      features = parsed.map((item) => String(item)).filter(Boolean);
+    }
+  } catch {
+    features = [];
+  }
+
+  return {
+    slug: String(row.slug),
+    name: String(row.name),
+    sort_order: Number(row.sort_order ?? 0),
+    currency: String(row.currency || 'PEN'),
+    monthly_price_cents: Number(row.monthly_price_cents ?? 0),
+    setup_fee_cents: Number(row.setup_fee_cents ?? 0),
+    extra_user_price_cents: Number(row.extra_user_price_cents ?? 3900),
+    max_users: Number(row.max_users ?? 3),
+    max_monthly_conversations: Number(row.max_monthly_conversations ?? 1000),
+    max_storage_mb: Number(row.max_storage_mb ?? 1000),
+    ai_daily_limit: Number(row.ai_daily_limit ?? 60),
+    media_retention_days: Number(row.media_retention_days ?? 90),
+    default_trial_days: Number(row.default_trial_days ?? 0),
+    meta_ad_spend_limit_cents: Number(row.meta_ad_spend_limit_cents ?? 1000000),
+    ai_suite_included: Number(row.ai_suite_included ?? 0) === 1,
+    is_featured: Number(row.is_featured ?? 0) === 1,
+    show_on_web: Number(row.show_on_web ?? 1) === 1,
+    tax_note: String(row.tax_note || 'Sin IGV'),
+    objective: String(row.objective ?? ''),
+    headline: String(row.headline ?? ''),
+    target_audience: String(row.target_audience ?? ''),
+    base_label: String(row.base_label ?? ''),
+    features,
+    updated_at: String(row.updated_at ?? ''),
+  };
+}
+
+export async function loadPlanCatalog(db: D1Database): Promise<SaasPlanCatalogItem[]> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM saas_plan_catalog ORDER BY sort_order ASC, monthly_price_cents ASC`
+      )
+      .all<Record<string, unknown>>();
+    if (results.length > 0) {
+      return results.map(mapCatalogRow);
+    }
+  } catch {
+    // Fallback si la tabla aún no existe en algún entorno local desactualizado
+  }
+  return [];
+}
+
+export function catalogToPresetsRecord(
+  catalog: SaasPlanCatalogItem[]
+): Record<string, SaasPlanPreset> {
+  const presets: Record<string, SaasPlanPreset> = { ...SAAS_PLAN_PRESETS };
+  for (const item of catalog) {
+    presets[item.name] = {
+      plan: (item.name as TenantPlanName) || 'Pro',
+      suggested_monthly_price_pen_cents: item.monthly_price_cents,
+      max_users: item.max_users,
+      max_monthly_conversations: item.max_monthly_conversations,
+      max_storage_mb: item.max_storage_mb,
+      ai_daily_limit: item.ai_daily_limit,
+      media_retention_days: item.media_retention_days,
+      default_trial_days: item.default_trial_days,
+    };
+  }
+  return presets;
+}
+
+export async function loadPlanPresetFromDb(
+  db: D1Database,
+  planName: string
+): Promise<SaasPlanPreset> {
+  const slug = normalizePlanSlug(planName);
+  try {
+    const row = await db
+      .prepare(
+        `SELECT * FROM saas_plan_catalog WHERE slug = ? OR lower(name) = lower(?) LIMIT 1`
+      )
+      .bind(slug === 'pro' ? 'crece' : slug, planName.trim())
+      .first<Record<string, unknown>>();
+    if (row) {
+      const item = mapCatalogRow(row);
+      return {
+        plan: (item.name as TenantPlanName) || getPlanPreset(planName).plan,
+        suggested_monthly_price_pen_cents: item.monthly_price_cents,
+        max_users: item.max_users,
+        max_monthly_conversations: item.max_monthly_conversations,
+        max_storage_mb: item.max_storage_mb,
+        ai_daily_limit: item.ai_daily_limit,
+        media_retention_days: item.media_retention_days,
+        default_trial_days: item.default_trial_days,
+      };
+    }
+  } catch {
+    // Fallback a presets en memoria
+  }
+  return getPlanPreset(planName);
 }
 
 export function addDaysIsoDate(days: number, from = new Date()): string {
@@ -130,6 +301,6 @@ export async function checkTenantSeatCapacity(
     allowed,
     activeUsers,
     maxUsers,
-    plan: tenantRow?.plan ?? 'Pro',
+    plan: tenantRow?.plan ?? 'Crece',
   };
 }

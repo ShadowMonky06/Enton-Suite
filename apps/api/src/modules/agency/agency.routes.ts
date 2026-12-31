@@ -20,8 +20,11 @@ import {
   addDaysIsoDate,
   advanceNextBillingDate,
   BillingCycle,
+  catalogToPresetsRecord,
   computeDaysUntilIsoDate,
-  getPlanPreset,
+  loadPlanCatalog,
+  loadPlanPresetFromDb,
+  normalizePlanSlug,
   SAAS_PLAN_PRESETS,
 } from '../../lib/saas-plans';
 import {
@@ -209,7 +212,7 @@ const createTenantSchema = z.object({
   industry: z.string().min(2).default('Comercio y Servicios B2C'),
   currency: z.string().min(3).max(5).default('USD'),
   timezone: z.string().default('America/Lima'),
-  plan: z.enum(['Prueba', 'Pro', 'Escala']).default('Pro'),
+  plan: z.enum(['Prueba', 'Crece', 'Pro', 'Escala', 'Ascensión']).default('Crece'),
   status: z.enum(['active', 'trial', 'suspended']).optional(),
   business_model: businessModelEnum.default('B2C'),
   workspace_mode: z.enum(['suite', 'standalone']).default('suite'),
@@ -233,7 +236,7 @@ const patchTenantSchema = z.object({
   industry: z.string().min(2).optional(),
   currency: z.string().min(3).max(5).optional(),
   status: z.enum(['active', 'trial', 'suspended']).optional(),
-  plan: z.enum(['Prueba', 'Pro', 'Escala']).optional(),
+  plan: z.enum(['Prueba', 'Crece', 'Pro', 'Escala', 'Ascensión']).optional(),
   business_model: businessModelEnum.optional(),
   enabled_modules: z.array(moduleEnum).min(1).optional(),
   logo_url: z.string().nullable().optional(),
@@ -450,7 +453,7 @@ agencyRoutes.post('/tenants', async (c) => {
     pipelineStmts = built.statements;
   }
 
-  const planPreset = getPlanPreset(d.plan);
+  const planPreset = await loadPlanPresetFromDb(c.env.DB, d.plan);
   const initialBillingStatus =
     status === 'suspended'
       ? 'suspended'
@@ -1874,7 +1877,7 @@ agencyRoutes.post('/requests/:id/approve', async (c) => {
 // ============================================================================
 
 const patchTenantSubscriptionSchema = z.object({
-  plan: z.enum(['Prueba', 'Pro', 'Escala']).optional(),
+  plan: z.enum(['Prueba', 'Crece', 'Pro', 'Escala', 'Ascensión']).optional(),
   status: z.enum(['active', 'trial', 'suspended']).optional(),
   monthly_price_cents: z.number().int().min(0).max(100_000_000).optional(),
   billing_currency: z.string().min(3).max(5).optional(),
@@ -1914,7 +1917,7 @@ agencyRoutes.get('/saas/overview', async (c) => {
     .replace('T', ' ')
     .slice(0, 19);
 
-  const [tenantsRes, paymentsMonthRes, globalUsageRow] = await Promise.all([
+  const [tenantsRes, paymentsMonthRes, globalUsageRow, planCatalog] = await Promise.all([
     c.env.DB.prepare(
       `SELECT t.id, t.slug, t.name, t.industry, t.currency, t.plan, t.status,
               t.logo_url, t.brand_primary, t.brand_secondary, t.created_at,
@@ -1971,7 +1974,12 @@ agencyRoutes.get('/saas/overview', async (c) => {
       total_r2_bytes: number;
       total_d1_media_bytes: number;
     }>(),
+    loadPlanCatalog(c.env.DB),
   ]);
+
+  const aiPlanSlugs = new Set(
+    planCatalog.filter((p) => p.ai_suite_included).map((p) => p.slug)
+  );
 
   const mrrByCurrency: Record<string, number> = {};
   const collectedByCurrency: Record<string, number> = {};
@@ -2113,7 +2121,10 @@ agencyRoutes.get('/saas/overview', async (c) => {
       ai_daily_limit: aiLimit,
       ai_suite_override: Number(r.ai_suite_override ?? 0) === 1,
       ai_suite_allowed:
-        String(r.plan ?? 'Pro') === 'Escala' ||
+        aiPlanSlugs.has(normalizePlanSlug(String(r.plan ?? 'Pro'))) ||
+        (planCatalog.length === 0 &&
+          (normalizePlanSlug(String(r.plan ?? 'Pro')) === 'escala' ||
+            normalizePlanSlug(String(r.plan ?? 'Pro')) === 'ascension')) ||
         Number(r.ai_suite_override ?? 0) === 1,
       ai_preseller_enabled: Number(r.ai_preseller_enabled ?? 0) === 1,
       media_retention_days: Number(r.media_retention_days ?? 180),
@@ -2160,9 +2171,13 @@ agencyRoutes.get('/saas/overview', async (c) => {
         ? 'watch_free'
         : 'free_safe';
 
+  const livePresets =
+    planCatalog.length > 0 ? catalogToPresetsRecord(planCatalog) : SAAS_PLAN_PRESETS;
+
   return c.json({
     period_month: monthPrefix,
-    plan_presets: SAAS_PLAN_PRESETS,
+    plan_presets: livePresets,
+    plan_catalog: planCatalog,
     summary: {
       total_tenants: tenants.length,
       active_tenants: activeTenants,
@@ -2232,7 +2247,9 @@ agencyRoutes.patch('/tenants/:id/subscription', async (c) => {
 
   const d = parsed.data;
   const nextPlan = d.plan ?? String(existing.plan || 'Pro');
-  const preset = d.apply_plan_preset ? getPlanPreset(nextPlan) : null;
+  const preset = d.apply_plan_preset
+    ? await loadPlanPresetFromDb(c.env.DB, nextPlan)
+    : null;
 
   const nextBillingStatus =
     d.billing_status ?? String(existing.billing_status || 'current');
@@ -2534,4 +2551,190 @@ agencyRoutes.post('/users/:id/reset-link', async (c) => {
     },
     201
   );
+});
+
+// ============================================================================
+// 9. CATÁLOGO EDITABLE DE PLANES SAAS (FUENTE ÚNICA CRM + PÁGINA WEB PÚBLICA)
+// ============================================================================
+
+const patchPlanCatalogSchema = z.object({
+  name: z.string().min(2).max(40).optional(),
+  currency: z.string().min(3).max(5).optional(),
+  monthly_price_cents: z.number().int().min(0).max(100_000_000).optional(),
+  setup_fee_cents: z.number().int().min(0).max(100_000_000).optional(),
+  extra_user_price_cents: z.number().int().min(0).max(10_000_000).optional(),
+  max_users: z.number().int().min(0).max(500).optional(),
+  max_monthly_conversations: z.number().int().min(0).max(500_000).optional(),
+  max_storage_mb: z.number().int().min(0).max(100_000).optional(),
+  ai_daily_limit: z.number().int().min(0).max(10_000).optional(),
+  media_retention_days: z.number().int().min(0).max(3650).optional(),
+  default_trial_days: z.number().int().min(0).max(90).optional(),
+  meta_ad_spend_limit_cents: z.number().int().min(0).max(500_000_000).optional(),
+  ai_suite_included: z.boolean().optional(),
+  is_featured: z.boolean().optional(),
+  show_on_web: z.boolean().optional(),
+  tax_note: z.string().min(1).max(40).optional(),
+  objective: z.string().max(120).optional(),
+  headline: z.string().max(260).optional(),
+  target_audience: z.string().max(260).optional(),
+  base_label: z.string().max(80).optional(),
+  features: z.array(z.string().min(1).max(200)).max(20).optional(),
+  apply_to_existing_tenants: z.boolean().optional().default(false),
+});
+
+agencyRoutes.get('/plans', async (c) => {
+  const plans = await loadPlanCatalog(c.env.DB);
+  return c.json({ plans });
+});
+
+agencyRoutes.patch('/plans/:slug', async (c) => {
+  const actor = c.get('user');
+  const slug = normalizePlanSlug(c.req.param('slug'));
+  const body = await c.req.json().catch(() => null);
+  const parsed = patchPlanCatalogSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: 'Datos del plan inválidos.', details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const catalog = await loadPlanCatalog(c.env.DB);
+  const existing = catalog.find((p) => p.slug === slug);
+  if (!existing) {
+    return c.json({ error: 'Plan no encontrado en el catálogo.' }, 404);
+  }
+
+  const d = parsed.data;
+  const next = {
+    name: d.name !== undefined ? d.name.trim() : existing.name,
+    currency: (d.currency ?? existing.currency).toUpperCase(),
+    monthly_price_cents: d.monthly_price_cents ?? existing.monthly_price_cents,
+    setup_fee_cents: d.setup_fee_cents ?? existing.setup_fee_cents,
+    extra_user_price_cents: d.extra_user_price_cents ?? existing.extra_user_price_cents,
+    max_users: d.max_users ?? existing.max_users,
+    max_monthly_conversations:
+      d.max_monthly_conversations ?? existing.max_monthly_conversations,
+    max_storage_mb: d.max_storage_mb ?? existing.max_storage_mb,
+    ai_daily_limit: d.ai_daily_limit ?? existing.ai_daily_limit,
+    media_retention_days: d.media_retention_days ?? existing.media_retention_days,
+    default_trial_days: d.default_trial_days ?? existing.default_trial_days,
+    meta_ad_spend_limit_cents:
+      d.meta_ad_spend_limit_cents ?? existing.meta_ad_spend_limit_cents,
+    ai_suite_included:
+      d.ai_suite_included !== undefined
+        ? d.ai_suite_included
+        : existing.ai_suite_included,
+    is_featured: d.is_featured !== undefined ? d.is_featured : existing.is_featured,
+    show_on_web: d.show_on_web !== undefined ? d.show_on_web : existing.show_on_web,
+    tax_note: d.tax_note !== undefined ? d.tax_note.trim() : existing.tax_note,
+    objective: d.objective !== undefined ? d.objective.trim() : existing.objective,
+    headline: d.headline !== undefined ? d.headline.trim() : existing.headline,
+    target_audience:
+      d.target_audience !== undefined
+        ? d.target_audience.trim()
+        : existing.target_audience,
+    base_label:
+      d.base_label !== undefined ? d.base_label.trim() : existing.base_label,
+    features: d.features !== undefined ? d.features.map((f) => f.trim()).filter(Boolean) : existing.features,
+  };
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE saas_plan_catalog
+       SET name = ?, currency = ?, monthly_price_cents = ?, setup_fee_cents = ?,
+           extra_user_price_cents = ?, max_users = ?, max_monthly_conversations = ?,
+           max_storage_mb = ?, ai_daily_limit = ?, media_retention_days = ?,
+           default_trial_days = ?, meta_ad_spend_limit_cents = ?,
+           ai_suite_included = ?, is_featured = ?, show_on_web = ?,
+           tax_note = ?, objective = ?, headline = ?, target_audience = ?,
+           base_label = ?, features_json = ?, updated_at = datetime('now')
+       WHERE slug = ?`
+    ).bind(
+      next.name,
+      next.currency,
+      next.monthly_price_cents,
+      next.setup_fee_cents,
+      next.extra_user_price_cents,
+      next.max_users,
+      next.max_monthly_conversations,
+      next.max_storage_mb,
+      next.ai_daily_limit,
+      next.media_retention_days,
+      next.default_trial_days,
+      next.meta_ad_spend_limit_cents,
+      next.ai_suite_included ? 1 : 0,
+      next.is_featured ? 1 : 0,
+      next.show_on_web ? 1 : 0,
+      next.tax_note,
+      next.objective,
+      next.headline,
+      next.target_audience,
+      next.base_label,
+      JSON.stringify(next.features),
+      slug
+    ),
+  ];
+
+  // Si se marcó como destacado, desmarcar los demás para mantener 1 solo plan estrella
+  if (d.is_featured === true) {
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE saas_plan_catalog SET is_featured = 0 WHERE slug != ?`
+      ).bind(slug)
+    );
+  }
+
+  let updatedTenantsCount = 0;
+  if (d.apply_to_existing_tenants) {
+    const matchRes = await c.env.DB.prepare(
+      `SELECT id FROM tenants WHERE lower(plan) = lower(?) OR lower(plan) = lower(?)`
+    )
+      .bind(existing.name, next.name)
+      .all<{ id: string }>();
+
+    updatedTenantsCount = matchRes.results.length;
+    for (const t of matchRes.results) {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE tenants
+           SET plan = ?, monthly_price_cents = ?, billing_currency = ?,
+               max_users = ?, max_monthly_conversations = ?, max_storage_mb = ?
+           WHERE id = ?`
+        ).bind(
+          next.name,
+          next.monthly_price_cents,
+          next.currency,
+          next.max_users,
+          next.max_monthly_conversations,
+          next.max_storage_mb,
+          t.id
+        ),
+        c.env.DB.prepare(
+          `UPDATE tenant_settings
+           SET ai_daily_limit = ?, media_retention_days = ?, updated_at = datetime('now')
+           WHERE tenant_id = ?`
+        ).bind(next.ai_daily_limit, next.media_retention_days, t.id)
+      );
+    }
+  }
+
+  await c.env.DB.batch(stmts);
+
+  await recordAuditLog(c.env.DB, {
+    tenantId: null,
+    actorUserId: actor.userId,
+    category: 'TENANT',
+    event: 'SAAS_PLAN_CATALOG_UPDATED',
+    message: `${actor.name} actualizó el plan "${next.name}" (${next.currency} ${(next.monthly_price_cents / 100).toFixed(0)} · ${next.tax_note})${updatedTenantsCount > 0 ? ` y lo aplicó a ${updatedTenantsCount} empresa(s)` : ''}.`,
+  });
+
+  const updatedCatalog = await loadPlanCatalog(c.env.DB);
+  const updatedPlan = updatedCatalog.find((p) => p.slug === slug);
+  return c.json({
+    ok: true,
+    plan: updatedPlan,
+    plans: updatedCatalog,
+    updated_tenants_count: updatedTenantsCount,
+  });
 });

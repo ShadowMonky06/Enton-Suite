@@ -7,12 +7,15 @@ import {
   Building2,
   CheckCircle2,
   Cloud,
+  Copy,
   Cpu,
   CreditCard,
   Database,
   ExternalLink,
+  Globe,
   HardDrive,
   MessageCircle,
+  Pencil,
   Search,
   Settings2,
   ShieldCheck,
@@ -42,6 +45,7 @@ import {
   AgencySaasTenantRow,
   BillingCycle,
   BillingStatus,
+  SaasPlanCatalogItem,
   Tenant,
   TenantPlan,
 } from '../../types/api';
@@ -124,6 +128,105 @@ export const AgencySaasPage: React.FC = () => {
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [advanceCycle, setAdvanceCycle] = useState(true);
+
+  // Modal editar catálogo global de planes (CRM + Web Pública /planes)
+  const [editingCatalogPlan, setEditingCatalogPlan] =
+    useState<SaasPlanCatalogItem | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catPrice, setCatPrice] = useState('');
+  const [catSetup, setCatSetup] = useState('');
+  const [catExtraUser, setCatExtraUser] = useState('39');
+  const [catTaxNote, setCatTaxNote] = useState('Sin IGV');
+  const [catMaxUsers, setCatMaxUsers] = useState('3');
+  const [catMaxConvs, setCatMaxConvs] = useState('1000');
+  const [catMaxStorage, setCatMaxStorage] = useState('1000');
+  const [catAiLimit, setCatAiLimit] = useState('60');
+  const [catRetention, setCatRetention] = useState('90');
+  const [catObjective, setCatObjective] = useState('');
+  const [catHeadline, setCatHeadline] = useState('');
+  const [catAudience, setCatAudience] = useState('');
+  const [catBaseLabel, setCatBaseLabel] = useState('');
+  const [catFeatures, setCatFeatures] = useState('');
+  const [catAiIncluded, setCatAiIncluded] = useState(false);
+  const [catFeatured, setCatFeatured] = useState(false);
+  const [catShowOnWeb, setCatShowOnWeb] = useState(true);
+  const [catApplyExisting, setCatApplyExisting] = useState(false);
+
+  const openCatalogPlanModal = (plan: SaasPlanCatalogItem) => {
+    setEditingCatalogPlan(plan);
+    setCatName(plan.name);
+    setCatPrice(String(Math.round(plan.monthly_price_cents / 100)));
+    setCatSetup(String(Math.round(plan.setup_fee_cents / 100)));
+    setCatExtraUser(String(Math.round(plan.extra_user_price_cents / 100)));
+    setCatTaxNote(plan.tax_note || 'Sin IGV');
+    setCatMaxUsers(String(plan.max_users));
+    setCatMaxConvs(String(plan.max_monthly_conversations));
+    setCatMaxStorage(String(plan.max_storage_mb));
+    setCatAiLimit(String(plan.ai_daily_limit));
+    setCatRetention(String(plan.media_retention_days));
+    setCatObjective(plan.objective);
+    setCatHeadline(plan.headline);
+    setCatAudience(plan.target_audience);
+    setCatBaseLabel(plan.base_label);
+    setCatFeatures(plan.features.join('\n'));
+    setCatAiIncluded(plan.ai_suite_included);
+    setCatFeatured(plan.is_featured);
+    setCatShowOnWeb(plan.show_on_web);
+    setCatApplyExisting(false);
+  };
+
+  const updateCatalogPlanMutation = useMutation({
+    mutationFn: () => {
+      if (!editingCatalogPlan) throw new Error('Sin plan seleccionado');
+      return apiClient.updateAgencyPlan(editingCatalogPlan.slug, {
+        name: catName.trim(),
+        monthly_price_cents: Math.round((Number(catPrice) || 0) * 100),
+        setup_fee_cents: Math.round((Number(catSetup) || 0) * 100),
+        extra_user_price_cents: Math.round((Number(catExtraUser) || 0) * 100),
+        tax_note: catTaxNote.trim() || 'Sin IGV',
+        max_users: Math.max(0, Math.floor(Number(catMaxUsers) || 0)),
+        max_monthly_conversations: Math.max(
+          0,
+          Math.floor(Number(catMaxConvs) || 0)
+        ),
+        max_storage_mb: Math.max(0, Math.floor(Number(catMaxStorage) || 0)),
+        ai_daily_limit: Math.max(0, Math.floor(Number(catAiLimit) || 0)),
+        media_retention_days: Math.max(0, Math.floor(Number(catRetention) || 0)),
+        objective: catObjective.trim(),
+        headline: catHeadline.trim(),
+        target_audience: catAudience.trim(),
+        base_label: catBaseLabel.trim(),
+        features: catFeatures
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean),
+        ai_suite_included: catAiIncluded,
+        is_featured: catFeatured,
+        show_on_web: catShowOnWeb,
+        apply_to_existing_tenants: catApplyExisting,
+      });
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['agency-saas-overview'] });
+      qc.invalidateQueries({ queryKey: ['public-plans'] });
+      toast({
+        title: `Plan "${res.plan.name}" actualizado`,
+        description:
+          res.updated_tenants_count > 0
+            ? `Sincronizado con la web pública y ${res.updated_tenants_count} empresa(s).`
+            : 'Ya se refleja en la web pública (/planes) y en los presets del CRM.',
+        variant: 'success',
+      });
+      setEditingCatalogPlan(null);
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'No se pudo actualizar el plan',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
 
   const { data, isLoading } = useQuery({
     queryKey: ['agency-saas-overview'],
@@ -525,6 +628,122 @@ export const AgencySaasPage: React.FC = () => {
         </div>
       </section>
 
+      {/* 2b. Catálogo Global de Planes (Editable: CRM + Página Web Pública /planes) */}
+      {(data.plan_catalog ?? []).length > 0 && (
+        <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Globe className="h-4 w-4 text-emerald-400" />
+                Catálogo de Planes (CRM + Página Web Pública)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Edita precios, límites, IGV, IA y textos desde aquí. Se reflejan en vivo en <code className="text-emerald-300">/planes</code> y en la API pública.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  const apiBase =
+                    import.meta.env.VITE_API_URL ||
+                    'https://api-entonsuite.monniagency.com';
+                  navigator.clipboard?.writeText(
+                    `${apiBase.replace(/\/$/, '')}/api/v1/public/plans`
+                  );
+                  toast({
+                    title: 'URL de API pública copiada',
+                    description: 'Puedes consumir este JSON desde tu landing HTML externa.',
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copiar API JSON
+              </button>
+              <a
+                href="/planes"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Ver /planes
+              </a>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {(data.plan_catalog ?? []).map((p) => (
+              <div
+                key={p.slug}
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                  p.is_featured
+                    ? 'bg-indigo-500/10 border-indigo-500/40'
+                    : 'bg-slate-950/60 border-slate-800/80'
+                }`}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-100">
+                      {p.name}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {p.is_featured && (
+                        <StatusBadge label="★ Estrella" variant="indigo" />
+                      )}
+                      <StatusBadge
+                        label={p.show_on_web ? 'Web ON' : 'Interno'}
+                        variant={p.show_on_web ? 'emerald' : 'slate'}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-xl font-extrabold text-slate-100 tabular-nums">
+                      {formatMoneyFromCents(p.monthly_price_cents, p.currency)}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      /mes · {p.tax_note}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Setup {formatMoneyFromCents(p.setup_fee_cents, p.currency)} · Extra {formatMoneyFromCents(p.extra_user_price_cents, p.currency)}/u.
+                  </p>
+                  <div className="pt-1 flex flex-wrap gap-1.5 text-[10.5px] text-slate-300">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                      {p.max_users} u.
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                      {p.max_monthly_conversations.toLocaleString('es-PE')} convs
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                      {p.ai_daily_limit} IA/d
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border ${
+                        p.ai_suite_included
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {p.ai_suite_included ? 'Suite IA ON' : 'Suite IA OFF'}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCatalogPlanModal(p)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 transition-colors"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Editar plan
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* 3. Cartera SaaS por Empresa: Suscripción, Límites Reales, Consumo y Cobranza */}
       <section className="surface-card rounded-2xl border border-slate-800/90 bg-slate-900/85 overflow-hidden">
         <div className="p-4 border-b border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -849,8 +1068,8 @@ export const AgencySaasPage: React.FC = () => {
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Plan y preset rápido (aplica límites sugeridos)
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['Prueba', 'Pro', 'Escala'] as const).map((p) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['Prueba', 'Crece', 'Escala', 'Ascensión'] as const).map((p) => (
                 <button
                   key={p}
                   type="button"
@@ -1253,6 +1472,230 @@ export const AgencySaasPage: React.FC = () => {
             )}
           </div>
         </div>
+      </Modal>
+
+      {/* Modal 3: Editar Plan del Catálogo Global (CRM + Página Web Pública) */}
+      <Modal
+        open={Boolean(editingCatalogPlan)}
+        onClose={() => setEditingCatalogPlan(null)}
+        title={`Editar plan · ${editingCatalogPlan?.name ?? ''}`}
+        subtitle="Los cambios se publican al instante en /planes y en la API pública para tu web."
+        size="lg"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateCatalogPlanMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block text-xs text-slate-300 mb-1">Nombre</label>
+              <input
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Mensual (S/)</label>
+              <input
+                type="number"
+                min={0}
+                value={catPrice}
+                onChange={(e) => setCatPrice(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Instalación (S/)</label>
+              <input
+                type="number"
+                min={0}
+                value={catSetup}
+                onChange={(e) => setCatSetup(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Usuario extra (S/)</label>
+              <input
+                type="number"
+                min={0}
+                value={catExtraUser}
+                onChange={(e) => setCatExtraUser(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">Nota IGV</label>
+              <input
+                value={catTaxNote}
+                onChange={(e) => setCatTaxNote(e.target.value)}
+                placeholder="Sin IGV"
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">Máx. usuarios</label>
+              <input
+                type="number"
+                min={0}
+                value={catMaxUsers}
+                onChange={(e) => setCatMaxUsers(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">Convs/mes</label>
+              <input
+                type="number"
+                min={0}
+                value={catMaxConvs}
+                onChange={(e) => setCatMaxConvs(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">MB R2</label>
+              <input
+                type="number"
+                min={0}
+                value={catMaxStorage}
+                onChange={(e) => setCatMaxStorage(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">IA / día</label>
+              <input
+                type="number"
+                min={0}
+                value={catAiLimit}
+                onChange={(e) => setCatAiLimit(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">Retención (d)</label>
+              <input
+                type="number"
+                min={0}
+                value={catRetention}
+                onChange={(e) => setCatRetention(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Objetivo corto (ceja web)</label>
+              <input
+                value={catObjective}
+                onChange={(e) => setCatObjective(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Base (ej. Todo lo de Crece)</label>
+              <input
+                value={catBaseLabel}
+                onChange={(e) => setCatBaseLabel(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">Titular comercial</label>
+              <input
+                value={catHeadline}
+                onChange={(e) => setCatHeadline(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">Público objetivo</label>
+              <input
+                value={catAudience}
+                onChange={(e) => setCatAudience(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">
+                Beneficios mostrados en la web (1 por línea)
+              </label>
+              <textarea
+                rows={4}
+                value={catFeatures}
+                onChange={(e) => setCatFeatures(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catAiIncluded}
+                onChange={(e) => setCatAiIncluded(e.target.checked)}
+                className="rounded border-slate-600"
+              />
+              <span>Incluye Suite IA (Pre-vendedor y Auditoría)</span>
+            </label>
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catFeatured}
+                onChange={(e) => setCatFeatured(e.target.checked)}
+                className="rounded border-slate-600"
+              />
+              <span>Marcar como plan destacado (★ Estrella)</span>
+            </label>
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catShowOnWeb}
+                onChange={(e) => setCatShowOnWeb(e.target.checked)}
+                className="rounded border-slate-600"
+              />
+              <span>Visible en página web pública (/planes)</span>
+            </label>
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catApplyExisting}
+                onChange={(e) => setCatApplyExisting(e.target.checked)}
+                className="rounded border-amber-500"
+              />
+              <span>Aplicar también a empresas actuales en este plan</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditingCatalogPlan(null)}
+              className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:text-white"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={updateCatalogPlanMutation.isPending}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-xs font-semibold text-white"
+            >
+              {updateCatalogPlanMutation.isPending
+                ? 'Guardando...'
+                : 'Guardar y publicar'}
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

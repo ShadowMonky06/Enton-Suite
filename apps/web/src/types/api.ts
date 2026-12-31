@@ -97,7 +97,7 @@ export interface CatalogExtensionItem {
   latest_request: ExtensionRequest | null;
 }
 
-export type TenantPlan = 'Prueba' | 'Pro' | 'Escala';
+export type TenantPlan = 'Prueba' | 'Crece' | 'Pro' | 'Escala' | 'Ascensión';
 export type TenantStatus = 'active' | 'trial' | 'suspended';
 export type BusinessModel = 'B2C' | 'B2B' | 'HYBRID';
 export type LoginMotionStyle =
@@ -2608,9 +2608,53 @@ export interface TenantBillingPayment {
   created_at: string;
 }
 
+export interface SaasPlanCatalogItem {
+  slug: string;
+  name: string;
+  sort_order: number;
+  currency: string;
+  monthly_price_cents: number;
+  setup_fee_cents: number;
+  extra_user_price_cents: number;
+  max_users: number;
+  max_monthly_conversations: number;
+  max_storage_mb: number;
+  ai_daily_limit: number;
+  media_retention_days: number;
+  default_trial_days: number;
+  meta_ad_spend_limit_cents: number;
+  ai_suite_included: boolean;
+  is_featured: boolean;
+  show_on_web: boolean;
+  tax_note: string;
+  objective: string;
+  headline: string;
+  target_audience: string;
+  base_label: string;
+  features: string[];
+  updated_at: string;
+}
+
+export interface MetaSpendTier {
+  label: string;
+  addon_cents: number;
+  note: string;
+}
+
+export interface PublicPlansResponse {
+  plans: SaasPlanCatalogItem[];
+  extras: {
+    currency: string;
+    tax_note: string;
+    extra_user_price_cents: number;
+    meta_spend_tiers: MetaSpendTier[];
+  };
+}
+
 export interface AgencySaasOverviewResponse {
   period_month: string;
-  plan_presets: Record<TenantPlan, SaasPlanPreset>;
+  plan_presets: Record<string, SaasPlanPreset>;
+  plan_catalog?: SaasPlanCatalogItem[];
   summary: {
     total_tenants: number;
     active_tenants: number;

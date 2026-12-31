@@ -333,4 +333,88 @@ describe('Fase 23 — Núcleo SaaS (Planes/Límites, MRR/Cobranza, Monitor Cloud
     );
     expect(newAccessToken.length).toBeGreaterThan(20);
   });
+
+  it('expone catálogo público de planes en soles y permite editarlo desde Agencia reflejándose al instante', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = { DB: db, JWT_SECRET: TEST_JWT_SECRET };
+
+    // 1. Público ve Crece, Escala, Ascensión (NO Prueba)
+    const pubBefore = await app.fetch(
+      new Request('http://localhost/api/v1/public/plans'),
+      env
+    );
+    expect(pubBefore.status).toBe(200);
+    const pubBeforeJson = (await pubBefore.json()) as {
+      plans: Array<{
+        slug: string;
+        name: string;
+        monthly_price_cents: number;
+        tax_note: string;
+        ai_suite_included: boolean;
+      }>;
+    };
+    expect(pubBeforeJson.plans.map((p) => p.slug)).toEqual([
+      'crece',
+      'escala',
+      'ascension',
+    ]);
+    expect(pubBeforeJson.plans[0].monthly_price_cents).toBe(26900);
+    expect(pubBeforeJson.plans[1].monthly_price_cents).toBe(49900);
+    expect(pubBeforeJson.plans[2].monthly_price_cents).toBe(99900);
+
+    // 2. Agencia edita el plan Escala (precio, nota fiscal e IA)
+    const agencyToken = await loginAs(db, 'admin@entoncrm.com');
+    const patchRes = await app.fetch(
+      new Request('http://localhost/api/v1/agency/plans/escala', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${agencyToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          monthly_price_cents: 54900,
+          tax_note: '+ IGV',
+          ai_suite_included: false,
+        }),
+      }),
+      env
+    );
+    expect(patchRes.status).toBe(200);
+
+    // 3. El endpoint público refleja el cambio al instante
+    const pubAfter = await app.fetch(
+      new Request('http://localhost/api/v1/public/plans'),
+      env
+    );
+    expect(pubAfter.status).toBe(200);
+    const pubAfterJson = (await pubAfter.json()) as {
+      plans: Array<{
+        slug: string;
+        monthly_price_cents: number;
+        tax_note: string;
+        ai_suite_included: boolean;
+      }>;
+    };
+    const escala = pubAfterJson.plans.find((p) => p.slug === 'escala');
+    expect(escala?.monthly_price_cents).toBe(54900);
+    expect(escala?.tax_note).toBe('+ IGV');
+    expect(escala?.ai_suite_included).toBe(false);
+
+    // 4. Persiste en GET /api/v1/agency/plans (incluyendo Prueba)
+    const agencyPlansRes = await app.fetch(
+      new Request('http://localhost/api/v1/agency/plans', {
+        headers: { Authorization: `Bearer ${agencyToken}` },
+      }),
+      env
+    );
+    expect(agencyPlansRes.status).toBe(200);
+    const agencyPlansJson = (await agencyPlansRes.json()) as {
+      plans: Array<{ slug: string; monthly_price_cents: number }>;
+    };
+    expect(agencyPlansJson.plans.length).toBe(4);
+    expect(
+      agencyPlansJson.plans.find((p) => p.slug === 'escala')?.monthly_price_cents
+    ).toBe(54900);
+  });
 });

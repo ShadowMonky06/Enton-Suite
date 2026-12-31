@@ -17,6 +17,7 @@ import {
   sanitizeSuggestedReply,
 } from './enton-ai';
 import { createId } from './ids';
+import { normalizePlanSlug } from './saas-plans';
 import {
   buildBumpInboxVersionStmt,
   publishInboxRealtimeEvent,
@@ -111,7 +112,24 @@ export async function resolveTenantAiSuiteAccess(
 
   const plan = String(row?.plan ?? 'Pro');
   const override = Number(row?.ai_suite_override ?? 0) === 1;
-  if (plan === 'Escala') {
+  const slug = normalizePlanSlug(plan);
+
+  let planIncludesAi = slug === 'escala' || slug === 'ascension';
+  try {
+    const planRow = await db
+      .prepare(
+        `SELECT ai_suite_included FROM saas_plan_catalog WHERE slug = ? OR lower(name) = lower(?) LIMIT 1`
+      )
+      .bind(slug, plan.trim())
+      .first<{ ai_suite_included: number }>();
+    if (planRow !== null) {
+      planIncludesAi = Number(planRow.ai_suite_included ?? 0) === 1;
+    }
+  } catch {
+    // Fallback si la tabla aún no existe
+  }
+
+  if (planIncludesAi) {
     return {
       allowed: true,
       plan,

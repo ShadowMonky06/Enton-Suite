@@ -754,8 +754,10 @@ export const AgencyTenantsPage: React.FC = () => {
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
               >
                 <option value="Prueba">Prueba</option>
-                <option value="Pro">Pro</option>
+                <option value="Crece">Crece</option>
                 <option value="Escala">Escala</option>
+                <option value="Ascensión">Ascensión</option>
+                <option value="Pro">Pro (Legacy)</option>
               </select>
             </div>
             <div>
