@@ -796,9 +796,20 @@ export const PublicPlansPage: React.FC = () => {
           <span>
             <strong className="text-[#111214]">EntonSuite</strong> · Un producto de Enton Developers · Lima, Perú
           </span>
-          <Link to="/login" className="hover:text-[#111214]">
-            Acceso clientes →
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link to="/privacidad" className="hover:text-[#111214]">
+              Privacidad
+            </Link>
+            <Link to="/terminos" className="hover:text-[#111214]">
+              Términos
+            </Link>
+            <Link to="/eliminar-datos" className="hover:text-[#111214]">
+              Eliminar datos
+            </Link>
+            <Link to="/login" className="hover:text-[#111214] font-semibold text-[#111214]">
+              Acceso clientes →
+            </Link>
+          </div>
         </div>
       </footer>
     </div>

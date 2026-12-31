@@ -84,6 +84,11 @@ const PublicPlansPage = lazy(() =>
     default: m.PublicPlansPage,
   }))
 );
+const PublicLegalPage = lazy(() =>
+  import('./features/public/PublicLegalPage').then((m) => ({
+    default: m.PublicLegalPage,
+  }))
+);
 const CatalogPage = lazy(() =>
   import('./features/catalog/CatalogPage').then((m) => ({
     default: m.CatalogPage,
@@ -250,6 +255,18 @@ const AppRoutes: React.FC = () => {
           <Route path="/track/:token" element={<PublicOrderTrackingPage />} />
           <Route path="/confirm/:token" element={<PublicOrderConfirmPage />} />
           <Route path="/planes" element={<PublicPlansPage />} />
+          <Route
+            path="/privacidad"
+            element={<PublicLegalPage section="privacidad" />}
+          />
+          <Route
+            path="/terminos"
+            element={<PublicLegalPage section="terminos" />}
+          />
+          <Route
+            path="/eliminar-datos"
+            element={<PublicLegalPage section="eliminar-datos" />}
+          />
 
           {/* Vista de Agencia (Multi-Tenant Super Admin) */}
           <Route
