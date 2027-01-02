@@ -77,7 +77,14 @@ function loadFacebookSdk(appId: string, version: string): Promise<void> {
     js.async = true;
     js.defer = true;
     js.crossOrigin = 'anonymous';
-    js.onerror = () => reject(new Error('No se pudo cargar el SDK oficial de Meta.'));
+    js.onerror = () => {
+      js.remove();
+      reject(
+        new Error(
+          'No se pudo cargar el SDK oficial de Meta. Revisa si hay un bloqueador de anuncios o extensión bloqueando connect.facebook.net.'
+        )
+      );
+    };
     document.head.appendChild(js);
   });
 }
@@ -135,6 +142,15 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
     staleTime: 60_000,
     enabled: canManage,
   });
+
+  // Precargar SDK oficial de Meta para que FB.login() se dispare de forma síncrona al clic (evita bloqueo de popup)
+  useEffect(() => {
+    if (!canManage || !embeddedCfg?.enabled || !embeddedCfg.app_id) return;
+    loadFacebookSdk(
+      embeddedCfg.app_id,
+      embeddedCfg.graph_version || 'v27.0'
+    ).catch(() => undefined);
+  }, [canManage, embeddedCfg?.enabled, embeddedCfg?.app_id, embeddedCfg?.graph_version]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
