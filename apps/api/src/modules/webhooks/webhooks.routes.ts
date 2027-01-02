@@ -513,6 +513,129 @@ webhooksRoutes.post('/leads/:tenant_slug', async (c) => {
 /**
  * 2A. Verificación oficial de Webhook Meta / WhatsApp Cloud API (GET).
  */
+webhooksRoutes.get('/whatsapp', async (c) => {
+  const expectedToken = c.env.META_WEBHOOK_VERIFY_TOKEN?.trim() || '';
+  const mode = c.req.query('hub.mode');
+  const token = c.req.query('hub.verify_token') || '';
+  const challenge = c.req.query('hub.challenge') || '';
+
+  if (
+    expectedToken &&
+    mode === 'subscribe' &&
+    token &&
+    (await timingSafeEqualStrings(token, expectedToken))
+  ) {
+    return c.text(challenge, 200);
+  }
+  return c.text('Forbidden', 403);
+});
+
+async function resolveTenantByMetaWhatsAppIds(
+  db: D1Database,
+  phoneNumberId?: string | null,
+  wabaId?: string | null
+) {
+  const pid = phoneNumberId?.trim() || '';
+  const wid = wabaId?.trim() || '';
+  if (!pid && !wid) return null;
+
+  const row = await db
+    .prepare(
+      `SELECT t.id, t.slug, t.currency, t.status,
+              ts.lead_webhook_secret, ts.round_robin_enabled
+       FROM tenant_channels tc
+       JOIN tenants t ON t.id = tc.tenant_id
+       LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+       WHERE tc.channel = 'WHATSAPP'
+         AND t.status != 'suspended'
+         AND (
+           (? != '' AND tc.external_id = ?)
+           OR (? != '' AND json_extract(tc.config_json, '$.waba_id') = ?)
+         )
+       ORDER BY CASE WHEN (? != '' AND tc.external_id = ?) THEN 0 ELSE 1 END
+       LIMIT 1`
+    )
+    .bind(pid, pid, wid, wid, pid, pid)
+    .first<{
+      id: string;
+      slug: string;
+      currency: string;
+      status: string;
+      lead_webhook_secret: string | null;
+      round_robin_enabled: number | null;
+    }>();
+
+  return row ?? null;
+}
+
+webhooksRoutes.post('/whatsapp', async (c) => {
+  const rawBody = await c.req.text();
+  const isProd = (c.env.APP_ENV ?? 'development') === 'production';
+  const appSecret = c.env.META_APP_SECRET?.trim() || '';
+
+  if (isProd && !appSecret) {
+    apiLogger.warn('WEBHOOKS', 'GLOBAL_WHATSAPP_APP_SECRET_MISSING', {});
+    return c.json(
+      { error: 'META_APP_SECRET no configurado en producción.' },
+      401
+    );
+  }
+
+  if (appSecret) {
+    const sigHeader = c.req.header('X-Hub-Signature-256');
+    const validSig = await verifyMetaWebhookSignature(rawBody, sigHeader, appSecret);
+    if (!validSig) {
+      apiLogger.warn('WEBHOOKS', 'GLOBAL_WHATSAPP_INVALID_SIGNATURE', {});
+      return c.json({ error: 'Firma X-Hub-Signature-256 inválida.' }, 401);
+    }
+  }
+
+  let probe: {
+    entry?: Array<{
+      id?: string;
+      changes?: Array<{
+        value?: {
+          metadata?: { phone_number_id?: string };
+        };
+      }>;
+    }>;
+  } = {};
+  try {
+    probe = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: 'Payload JSON inválido.' }, 400);
+  }
+
+  let phoneNumberId: string | null = null;
+  let wabaId: string | null = null;
+  for (const entry of probe.entry ?? []) {
+    if (!wabaId && entry.id) wabaId = entry.id;
+    for (const ch of entry.changes ?? []) {
+      const pid = ch.value?.metadata?.phone_number_id;
+      if (pid) {
+        phoneNumberId = pid;
+        break;
+      }
+    }
+    if (phoneNumberId) break;
+  }
+
+  const tenant = await resolveTenantByMetaWhatsAppIds(
+    c.env.DB,
+    phoneNumberId,
+    wabaId
+  );
+  if (!tenant) {
+    apiLogger.info('WEBHOOKS', 'GLOBAL_WHATSAPP_UNMATCHED_CHANNEL', {
+      phone_number_id: phoneNumberId,
+      waba_id: wabaId,
+    });
+    return c.json({ ok: true, ignored: 'unmatched_channel' }, 200);
+  }
+
+  return processWhatsAppWebhook(c, tenant, rawBody, true);
+});
+
 webhooksRoutes.get('/whatsapp/:tenant_slug', async (c) => {
   const slug = c.req.param('tenant_slug');
   const tenant = await resolveTenantBySlug(c.env.DB, slug);
@@ -552,7 +675,15 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
   if (!tenant) return c.json({ error: 'Tenant no encontrado.' }, 404);
 
   const rawBody = await c.req.text();
+  return processWhatsAppWebhook(c, tenant, rawBody, false);
+});
 
+async function processWhatsAppWebhook(
+  c: import('hono').Context<AppEnv>,
+  tenant: NonNullable<Awaited<ReturnType<typeof resolveTenantBySlug>>>,
+  rawBody: string,
+  signatureAlreadyVerified: boolean
+) {
   const waChannel = await c.env.DB.prepare(
     `SELECT id, config_json FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
   )
@@ -573,41 +704,43 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     ? await decryptSecret(waCfg.access_token, keyMaterial).catch(() => null)
     : null;
 
-  const isProd = (c.env.APP_ENV ?? 'development') === 'production';
-  // En producción la firma X-Hub-Signature-256 es obligatoria (fail-closed)
-  if (isProd && !waCfg.app_secret) {
-    apiLogger.warn('WEBHOOKS', 'WHATSAPP_APP_SECRET_MISSING_IN_PROD', {
-      tenant_id: tenant.id,
-    });
-    return c.json(
-      { error: 'App Secret de WhatsApp requerido en producción para validar firma.' },
-      401
-    );
-  }
-  // Si el tenant configuró App Secret de Meta, exigir firma X-Hub-Signature-256 válida
-  if (waCfg.app_secret) {
-    let decryptedAppSecret: string | null = null;
-    try {
-      decryptedAppSecret = await decryptSecret(waCfg.app_secret, keyMaterial);
-    } catch {
-      decryptedAppSecret = null;
-    }
-
-    if (!decryptedAppSecret) {
-      return c.json({ error: 'App Secret de WhatsApp no descifrable.' }, 500);
-    }
-
-    const sigHeader = c.req.header('X-Hub-Signature-256');
-    const validSig = await verifyMetaWebhookSignature(
-      rawBody,
-      sigHeader,
-      decryptedAppSecret
-    );
-    if (!validSig) {
-      apiLogger.warn('WEBHOOKS', 'WHATSAPP_INVALID_SIGNATURE', {
+  if (!signatureAlreadyVerified) {
+    const isProd = (c.env.APP_ENV ?? 'development') === 'production';
+    // En producción la firma X-Hub-Signature-256 es obligatoria (fail-closed)
+    if (isProd && !waCfg.app_secret) {
+      apiLogger.warn('WEBHOOKS', 'WHATSAPP_APP_SECRET_MISSING_IN_PROD', {
         tenant_id: tenant.id,
       });
-      return c.json({ error: 'Firma X-Hub-Signature-256 inválida.' }, 401);
+      return c.json(
+        { error: 'App Secret de WhatsApp requerido en producción para validar firma.' },
+        401
+      );
+    }
+    // Si el tenant configuró App Secret de Meta, exigir firma X-Hub-Signature-256 válida
+    if (waCfg.app_secret) {
+      let decryptedAppSecret: string | null = null;
+      try {
+        decryptedAppSecret = await decryptSecret(waCfg.app_secret, keyMaterial);
+      } catch {
+        decryptedAppSecret = null;
+      }
+
+      if (!decryptedAppSecret) {
+        return c.json({ error: 'App Secret de WhatsApp no descifrable.' }, 500);
+      }
+
+      const sigHeader = c.req.header('X-Hub-Signature-256');
+      const validSig = await verifyMetaWebhookSignature(
+        rawBody,
+        sigHeader,
+        decryptedAppSecret
+      );
+      if (!validSig) {
+        apiLogger.warn('WEBHOOKS', 'WHATSAPP_INVALID_SIGNATURE', {
+          tenant_id: tenant.id,
+        });
+        return c.json({ error: 'Firma X-Hub-Signature-256 inválida.' }, 401);
+      }
     }
   }
 
@@ -1290,7 +1423,7 @@ webhooksRoutes.post('/whatsapp/:tenant_slug', async (c) => {
     deduplicated_messages: deduplicatedMessages,
     updated_statuses: updatedStatuses,
   });
-});
+}
 
 /**
  * 3. Webhook genérico entrante (Email, Instagram DM, Webchat, n8n/Make).

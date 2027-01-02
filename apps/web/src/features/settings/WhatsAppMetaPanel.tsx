@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import React, { useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Sparkles,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -19,6 +20,67 @@ import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../lib/apiClient';
 import { formatDateTime } from '../../lib/formatters';
 import { MetaWhatsAppTemplate, TenantChannelConfig } from '../../types/api';
+
+declare global {
+  interface Window {
+    FB?: {
+      init: (opts: {
+        appId: string;
+        autoLogAppEvents: boolean;
+        xfbml: boolean;
+        version: string;
+      }) => void;
+      login: (
+        callback: (response: { authResponse?: { code?: string } }) => void,
+        options: Record<string, unknown>
+      ) => void;
+    };
+    fbAsyncInit?: () => void;
+  }
+}
+
+function loadFacebookSdk(appId: string, version: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (window.FB) {
+      window.FB.init({
+        appId,
+        autoLogAppEvents: true,
+        xfbml: true,
+        version,
+      });
+      resolve();
+      return;
+    }
+
+    const existingScript = document.getElementById('facebook-jssdk');
+    window.fbAsyncInit = () => {
+      try {
+        window.FB?.init({
+          appId,
+          autoLogAppEvents: true,
+          xfbml: true,
+          version,
+        });
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    };
+
+    if (existingScript) {
+      return;
+    }
+
+    const js = document.createElement('script');
+    js.id = 'facebook-jssdk';
+    js.src = 'https://connect.facebook.net/en_US/sdk.js';
+    js.async = true;
+    js.defer = true;
+    js.crossOrigin = 'anonymous';
+    js.onerror = () => reject(new Error('No se pudo cargar el SDK oficial de Meta.'));
+    document.head.appendChild(js);
+  });
+}
 
 interface WhatsAppMetaPanelProps {
   channel: TenantChannelConfig | null;
@@ -58,6 +120,140 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
   );
   const [registerPin, setRegisterPin] = useState('');
   const [activationError, setActivationError] = useState<string | null>(null);
+  const [coexistenceMode, setCoexistenceMode] = useState(true);
+  const [embeddedBusy, setEmbeddedBusy] = useState(false);
+  const [embeddedError, setEmbeddedError] = useState<string | null>(null);
+  const sessionIdsRef = useRef<{
+    phone_number_id?: string;
+    waba_id?: string;
+    business_id?: string;
+  }>({});
+
+  const { data: embeddedCfg } = useQuery({
+    queryKey: ['wa-embedded-signup-config'],
+    queryFn: apiClient.getWhatsAppEmbeddedSignupConfig,
+    staleTime: 60_000,
+    enabled: canManage,
+  });
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (
+        !event.origin.endsWith('facebook.com') &&
+        !event.origin.endsWith('fbcdn.net')
+      ) {
+        return;
+      }
+      try {
+        const parsed =
+          typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (parsed?.type === 'WA_EMBEDDED_SIGNUP') {
+          if (parsed.event === 'FINISH' || parsed.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
+            sessionIdsRef.current = {
+              phone_number_id: parsed.data?.phone_number_id,
+              waba_id: parsed.data?.waba_id,
+              business_id: parsed.data?.business_id,
+            };
+          } else if (parsed.event === 'CANCEL') {
+            setEmbeddedBusy(false);
+          } else if (parsed.event === 'ERROR') {
+            setEmbeddedBusy(false);
+            setEmbeddedError(
+              parsed.data?.error_message || 'Meta canceló el registro integrado.'
+            );
+          }
+        }
+      } catch {
+        // Ignorar mensajes no JSON de otras extensiones
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const handleEmbeddedSignup = async () => {
+    if (!embeddedCfg?.app_id || !embeddedCfg?.config_id) return;
+    setEmbeddedError(null);
+    setEmbeddedBusy(true);
+    sessionIdsRef.current = {};
+
+    try {
+      await loadFacebookSdk(
+        embeddedCfg.app_id,
+        embeddedCfg.graph_version || 'v27.0'
+      );
+      if (!window.FB) {
+        throw new Error('SDK de Facebook no disponible en este navegador.');
+      }
+
+      const extras: Record<string, unknown> = {
+        setup: {},
+        sessionInfoVersion: '3',
+      };
+      if (coexistenceMode) {
+        extras.featureType = 'whatsapp_business_app_onboarding';
+      }
+
+      window.FB.login(
+        (response) => {
+          const code = response?.authResponse?.code;
+          if (!code) {
+            setEmbeddedBusy(false);
+            setEmbeddedError(
+              'No se recibió autorización de Meta. Intenta nuevamente.'
+            );
+            return;
+          }
+
+          const { phone_number_id, waba_id, business_id } =
+            sessionIdsRef.current;
+          if (!phone_number_id || !waba_id) {
+            setEmbeddedBusy(false);
+            setEmbeddedError(
+              'Meta devolvió el código OAuth pero faltó phone_number_id o waba_id. Completa el flujo hasta la pantalla final.'
+            );
+            return;
+          }
+
+          apiClient
+            .exchangeWhatsAppEmbeddedSignup({
+              code,
+              phone_number_id,
+              waba_id,
+              business_id,
+            })
+            .then((res) => {
+              qc.invalidateQueries({ queryKey: ['settings-channels'] });
+              toast({
+                title: '¡WhatsApp conectado en 1 clic!',
+                description: `${res.verified_name || res.display_phone_number || res.phone_number_id} quedó conectado${res.subscribed ? ' y suscrito al webhook global.' : '.'}`,
+                variant: 'success',
+              });
+            })
+            .catch((err: Error) => {
+              setEmbeddedError(err.message);
+              toast({
+                title: 'No se pudo completar la conexión con Meta',
+                description: err.message,
+                variant: 'error',
+              });
+            })
+            .finally(() => setEmbeddedBusy(false));
+        },
+        {
+          config_id: embeddedCfg.config_id,
+          response_type: 'code',
+          override_default_response_type: true,
+          extras,
+        }
+      );
+    } catch (err) {
+      setEmbeddedBusy(false);
+      setEmbeddedError(
+        err instanceof Error ? err.message : 'Error al iniciar Meta Embedded Signup.'
+      );
+    }
+  };
 
   useEffect(() => {
     setPhoneNumberId(channel?.external_id || '');
@@ -324,6 +520,62 @@ export const WhatsAppMetaPanel: React.FC<WhatsAppMetaPanelProps> = ({
           </button>
         )}
       </div>
+
+      {/* Conexión Rápida · Meta Tech Provider (Embedded Signup v3) */}
+      {canManage && (
+        <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/35 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-indigo-200 flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
+                Conexión rápida en 1 clic · Meta Tech Provider (Embedded Signup v3)
+              </p>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Conecta tu cuenta oficial de WhatsApp Business directamente desde el popup seguro de Meta, sin copiar tokens ni entrar a Meta Developers.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={!embeddedCfg?.enabled || embeddedBusy}
+              onClick={handleEmbeddedSignup}
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] disabled:bg-slate-800 disabled:text-slate-500 text-xs font-semibold text-white transition-colors"
+            >
+              {embeddedBusy
+                ? 'Conectando con Meta...'
+                : 'Conectar WhatsApp con Facebook'}
+            </button>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={coexistenceMode}
+              onChange={(e) => setCoexistenceMode(e.target.checked)}
+              className="rounded border-slate-600"
+            />
+            <span>
+              Conservar mi app de WhatsApp Business en el celular (<em>Coexistence</em>)
+            </span>
+          </label>
+
+          {embeddedCfg && !embeddedCfg.enabled && (
+            <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
+              Falta completar en Cloudflare Workers:{' '}
+              {!embeddedCfg.config_id && <code>META_EMBEDDED_SIGNUP_CONFIG_ID </code>}
+              {!embeddedCfg.has_app_secret && <code>META_APP_SECRET </code>}
+              {!embeddedCfg.app_id && <code>META_APP_ID</code>}. Mientras tanto puedes seguir usando la conexión manual de abajo.
+            </div>
+          )}
+
+          {embeddedError && (
+            <div className="text-[11px] text-rose-200 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 flex items-start gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>{embeddedError}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Resumen verificado si ya se validó con Meta */}
       {(channel?.display_phone_number || channel?.verified_name || channel?.last_webhook_at) && (

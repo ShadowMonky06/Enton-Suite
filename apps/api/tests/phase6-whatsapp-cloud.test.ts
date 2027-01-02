@@ -1071,4 +1071,171 @@ describe('Fase 6: Meta WhatsApp Cloud API Real (Cifrado AES-GCM, Firma, Deduplic
       .first<{ delivery_status: string }>();
     expect(after?.delivery_status).toBe('read');
   });
+
+  it('soporta Embedded Signup v3 (config + exchange) y webhook global multi-tenant por phone_number_id', async () => {
+    const { db, close } = createTestD1(true);
+    closeDb = close;
+    const env = {
+      DB: db,
+      JWT_SECRET: TEST_JWT_SECRET,
+      APP_ENV: 'production',
+      META_APP_ID: '1904107570614578',
+      META_APP_SECRET: 'meta_tech_provider_secret_test',
+      META_EMBEDDED_SIGNUP_CONFIG_ID: '998877665544332',
+      META_WEBHOOK_VERIFY_TOKEN: 'global_verify_tok_2027',
+    };
+
+    const ownerToken = await loginAs(db, 'daniela@lumiaskincare.com');
+
+    // 1. Config de Embedded Signup
+    const cfgRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/settings/channels/whatsapp/embedded-signup/config',
+        { headers: { Authorization: `Bearer ${ownerToken}` } }
+      ),
+      env
+    );
+    expect(cfgRes.status).toBe(200);
+    const cfgJson = (await cfgRes.json()) as {
+      enabled: boolean;
+      app_id: string;
+      config_id: string;
+      has_app_secret: boolean;
+      has_verify_token: boolean;
+    };
+    expect(cfgJson.enabled).toBe(true);
+    expect(cfgJson.app_id).toBe('1904107570614578');
+    expect(cfgJson.config_id).toBe('998877665544332');
+
+    // 2. Canje OAuth + verificación + suscripción automática del WABA
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/oauth/access_token')) {
+        return new Response(
+          JSON.stringify({ access_token: 'EAA_TECH_PROVIDER_TOKEN' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/subscribed_apps')) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: '777888999000111',
+          display_phone_number: '+51 999 111 222',
+          verified_name: 'Lumia Tech Provider',
+          quality_rating: 'GREEN',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const exRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/settings/channels/whatsapp/embedded-signup/exchange',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${ownerToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            code: 'AQ_OAUTH_CODE_12345',
+            phone_number_id: '777888999000111',
+            waba_id: '555666777888999',
+          }),
+        }
+      ),
+      env
+    );
+    expect(exRes.status).toBe(200);
+    const exJson = (await exRes.json()) as {
+      ok: boolean;
+      subscribed: boolean;
+      verified_name: string;
+    };
+    expect(exJson.ok).toBe(true);
+    expect(exJson.subscribed).toBe(true);
+    expect(exJson.verified_name).toBe('Lumia Tech Provider');
+
+    // 3. Verificación GET del webhook global
+    const challengeRes = await app.fetch(
+      new Request(
+        'http://localhost/api/v1/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=global_verify_tok_2027&hub.challenge=CHALLENGE_OK'
+      ),
+      env
+    );
+    expect(challengeRes.status).toBe(200);
+    expect(await challengeRes.text()).toBe('CHALLENGE_OK');
+
+    // 4. POST global firmado con META_APP_SECRET enruta al tenant por phone_number_id
+    const bodyStr = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: '555666777888999',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                messaging_product: 'whatsapp',
+                metadata: { phone_number_id: '777888999000111' },
+                contacts: [{ profile: { name: 'Cliente Global' }, wa_id: '51987000111' }],
+                messages: [
+                  {
+                    id: 'wamid.global.001',
+                    from: '51987000111',
+                    type: 'text',
+                    text: { body: 'Hola vía webhook global Tech Provider' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const sigKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode('meta_tech_provider_secret_test'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuf = await crypto.subtle.sign(
+      'HMAC',
+      sigKey,
+      new TextEncoder().encode(bodyStr)
+    );
+    const sigHex = Array.from(new Uint8Array(sigBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const postRes = await app.fetch(
+      new Request('http://localhost/api/v1/webhooks/whatsapp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': `sha256=${sigHex}`,
+        },
+        body: bodyStr,
+      }),
+      env
+    );
+    expect(postRes.status).toBe(200);
+    const postJson = (await postRes.json()) as { processed_messages: number };
+    expect(postJson.processed_messages).toBe(1);
+
+    const savedMsg = await db
+      .prepare(
+        `SELECT body, tenant_id FROM messages WHERE external_message_id = 'wamid.global.001'`
+      )
+      .first<{ body: string; tenant_id: string }>();
+    expect(savedMsg?.tenant_id).toBe('ten_lumia_b2c');
+    expect(savedMsg?.body).toBe('Hola vía webhook global Tech Provider');
+  });
 });

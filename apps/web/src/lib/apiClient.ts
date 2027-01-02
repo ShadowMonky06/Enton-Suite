@@ -122,6 +122,7 @@ import {
   UserAccountStatus,
   UserNotificationPreferences,
   VerifyInstagramChannelResponse,
+  WhatsAppEmbeddedSignupConfig,
   WonSalePayload,
   WorkflowActionType,
   WorkflowsListResponse,
@@ -1135,6 +1136,33 @@ export const apiClient = {
       meta_api_version?: string;
       verified_at: string;
     }>('/api/v1/settings/channels/whatsapp/verify', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getWhatsAppEmbeddedSignupConfig: () =>
+    request<WhatsAppEmbeddedSignupConfig>(
+      '/api/v1/settings/channels/whatsapp/embedded-signup/config'
+    ),
+
+  exchangeWhatsAppEmbeddedSignup: (payload: {
+    code: string;
+    phone_number_id: string;
+    waba_id: string;
+    business_id?: string;
+    pin?: string;
+    display_name?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      phone_number_id: string;
+      waba_id: string;
+      display_phone_number: string | null;
+      verified_name: string | null;
+      quality_rating: string | null;
+      subscribed: boolean;
+      registered: boolean;
+    }>('/api/v1/settings/channels/whatsapp/embedded-signup/exchange', {
       method: 'POST',
       body: payload,
     }),

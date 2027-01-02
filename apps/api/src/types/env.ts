@@ -98,6 +98,10 @@ export type ApiBindings = Pick<Env, 'DB'> & {
   APP_ENV?: string;
   CORS_ORIGINS?: string;
   GROWTH_API?: Fetcher;
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_EMBEDDED_SIGNUP_CONFIG_ID?: string;
+  META_WEBHOOK_VERIFY_TOKEN?: string;
 };
 
 export interface ApiVariables {

@@ -3039,3 +3039,13 @@ export interface TenantUsageResponse {
   };
   alerts: TenantUsageAlert[];
 }
+
+export interface WhatsAppEmbeddedSignupConfig {
+  enabled: boolean;
+  app_id: string | null;
+  config_id: string | null;
+  has_app_secret: boolean;
+  has_verify_token: boolean;
+  graph_version: string;
+  global_webhook_url: string;
+}

@@ -1608,3 +1608,48 @@ export function parseMetaInboundMessage(msg: MetaRawInboundMessage): {
     metadata: baseMeta,
   };
 }
+
+/**
+ * Intercambia el código temporal OAuth (`code`) devuelto por Meta Embedded Signup v3
+ * por un token de acceso de negocio del cliente (Tech Provider).
+ */
+export async function exchangeMetaEmbeddedSignupCode(params: {
+  appId: string;
+  appSecret: string;
+  code: string;
+}): Promise<{ ok: boolean; access_token?: string; error?: string; error_code?: number }> {
+  const appId = params.appId.trim();
+  const appSecret = params.appSecret.trim();
+  const code = params.code.trim();
+  if (!appId || !appSecret || !code) {
+    return {
+      ok: false,
+      error: 'Faltan META_APP_ID, META_APP_SECRET o código OAuth de Meta.',
+    };
+  }
+
+  const url = `${META_GRAPH_BASE}/oauth/access_token?client_id=${encodeURIComponent(appId)}&client_secret=${encodeURIComponent(appSecret)}&code=${encodeURIComponent(code)}`;
+  try {
+    const res = await fetch(url, { method: 'GET' });
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: { message?: string; code?: number };
+    };
+    if (!res.ok || !data.access_token) {
+      return {
+        ok: false,
+        error: data.error?.message || `Meta rechazó el canje OAuth (HTTP ${res.status}).`,
+        error_code: data.error?.code,
+      };
+    }
+    return {
+      ok: true,
+      access_token: data.access_token,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error de red al canjear código OAuth de Meta.',
+    };
+  }
+}

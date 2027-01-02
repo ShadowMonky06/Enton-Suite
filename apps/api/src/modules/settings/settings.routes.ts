@@ -27,6 +27,7 @@ import {
   checkMetaWabaSubscription,
   createMetaWhatsAppTemplate,
   deleteMetaWhatsAppTemplate,
+  exchangeMetaEmbeddedSignupCode,
   fetchMetaWhatsAppTemplates,
   META_GRAPH_VERSION,
   registerMetaPhoneNumber,
@@ -2018,6 +2019,226 @@ settingsRoutes.post('/ai-preseller/simulate', requireOwnerOrAgency, async (c) =>
 
   return c.json({ ok: true, ...res });
 });
+
+// ============================================================================
+// META TECH PROVIDER · EMBEDDED SIGNUP V3 (CONEXIÓN EN 1 CLIC)
+// ============================================================================
+
+const embeddedSignupExchangeSchema = z.object({
+  code: z.string().min(4, 'Código OAuth de Meta requerido.'),
+  phone_number_id: z.string().min(4, 'Phone Number ID requerido.').max(64),
+  waba_id: z.string().min(4, 'WABA ID requerido.').max(64),
+  business_id: z.string().max(64).optional(),
+  pin: z
+    .string()
+    .regex(/^\d{6}$/, 'El PIN debe tener exactamente 6 dígitos.')
+    .optional(),
+  display_name: z.string().max(100).optional(),
+});
+
+settingsRoutes.get(
+  '/channels/whatsapp/embedded-signup/config',
+  requireOwnerOrAgency,
+  async (c) => {
+    const appId = c.env.META_APP_ID?.trim() || '';
+    const configId = c.env.META_EMBEDDED_SIGNUP_CONFIG_ID?.trim() || '';
+    const hasAppSecret = Boolean(c.env.META_APP_SECRET?.trim());
+    const hasVerifyToken = Boolean(c.env.META_WEBHOOK_VERIFY_TOKEN?.trim());
+    const enabled = Boolean(appId && configId && hasAppSecret);
+
+    return c.json({
+      enabled,
+      app_id: appId || null,
+      config_id: configId || null,
+      has_app_secret: hasAppSecret,
+      has_verify_token: hasVerifyToken,
+      graph_version: META_GRAPH_VERSION,
+      global_webhook_url:
+        'https://api-entonsuite.monniagency.com/api/v1/webhooks/whatsapp',
+    });
+  }
+);
+
+settingsRoutes.post(
+  '/channels/whatsapp/embedded-signup/exchange',
+  requireOwnerOrAgency,
+  async (c) => {
+    const tenantId = c.get('tenantId');
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => null);
+    const parsed = embeddedSignupExchangeSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error:
+            parsed.error.issues[0]?.message ||
+            'Datos incompletos de Meta Embedded Signup.',
+        },
+        400
+      );
+    }
+
+    const appId = c.env.META_APP_ID?.trim() || '';
+    const appSecret = c.env.META_APP_SECRET?.trim() || '';
+    if (!appId || !appSecret) {
+      return c.json(
+        {
+          error:
+            'Faltan configurar META_APP_ID o META_APP_SECRET en Cloudflare Workers para completar el registro integrado.',
+          code: 'META_TECH_PROVIDER_NOT_CONFIGURED',
+        },
+        503
+      );
+    }
+
+    const d = parsed.data;
+    const exchange = await exchangeMetaEmbeddedSignupCode({
+      appId,
+      appSecret,
+      code: d.code,
+    });
+    if (!exchange.ok || !exchange.access_token) {
+      return c.json(
+        {
+          ok: false,
+          error: exchange.error || 'No se pudo canjear el código OAuth con Meta.',
+          error_code: exchange.error_code,
+        },
+        400
+      );
+    }
+
+    const rawToken = exchange.access_token;
+    const phoneCheck = await verifyMetaWhatsAppConnection({
+      phoneNumberId: d.phone_number_id,
+      accessToken: rawToken,
+    });
+
+    const existing = await c.env.DB.prepare(
+      `SELECT * FROM tenant_channels WHERE tenant_id = ? AND channel = 'WHATSAPP'`
+    )
+      .bind(tenantId)
+      .first<Record<string, unknown>>();
+
+    let prevCfg: Record<string, string> = {};
+    if (existing?.config_json) {
+      try {
+        prevCfg = JSON.parse(String(existing.config_json)) as Record<string, string>;
+      } catch {
+        prevCfg = {};
+      }
+    }
+
+    const keyMaterial = resolveSecretKeyMaterial(c.env);
+    const subRes = await subscribeMetaWabaApp({
+      wabaId: d.waba_id,
+      accessToken: rawToken,
+    });
+
+    let registered = false;
+    if (d.pin) {
+      const regRes = await registerMetaPhoneNumber({
+        phoneNumberId: d.phone_number_id,
+        accessToken: rawToken,
+        pin: d.pin,
+      });
+      registered = regRes.ok;
+    }
+
+    const nextCfg: Record<string, string> = {
+      ...prevCfg,
+      waba_id: d.waba_id.trim(),
+      business_id: d.business_id?.trim() || prevCfg.business_id || '',
+      access_token: keyMaterial
+        ? await encryptSecret(rawToken, keyMaterial)
+        : rawToken,
+      app_secret: keyMaterial
+        ? await encryptSecret(appSecret, keyMaterial)
+        : appSecret,
+      verified_name:
+        (phoneCheck.ok ? phoneCheck.verified_name : undefined) ||
+        prevCfg.verified_name ||
+        '',
+      display_phone_number:
+        (phoneCheck.ok ? phoneCheck.display_phone_number : undefined) ||
+        prevCfg.display_phone_number ||
+        '',
+      quality_rating:
+        (phoneCheck.ok ? phoneCheck.quality_rating : undefined) ||
+        prevCfg.quality_rating ||
+        '',
+      code_verification_status:
+        (phoneCheck.ok ? phoneCheck.code_verification_status : undefined) ||
+        prevCfg.code_verification_status ||
+        '',
+      waba_subscribed: subRes.ok ? 'true' : prevCfg.waba_subscribed || 'false',
+      onboarding_mode: 'embedded_signup',
+      verified_at: new Date().toISOString(),
+    };
+
+    const displayName =
+      d.display_name?.trim() ||
+      (phoneCheck.ok ? phoneCheck.verified_name : undefined) ||
+      String(existing?.display_name || 'WhatsApp Business Cloud');
+
+    if (existing) {
+      await c.env.DB.prepare(
+        `UPDATE tenant_channels
+         SET provider = 'WHATSAPP_CLOUD',
+             status = 'connected',
+             display_name = ?,
+             external_id = ?,
+             config_json = ?,
+             updated_at = datetime('now')
+         WHERE id = ? AND tenant_id = ?`
+      )
+        .bind(
+          displayName,
+          d.phone_number_id.trim(),
+          JSON.stringify(nextCfg),
+          existing.id,
+          tenantId
+        )
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO tenant_channels (
+           id, tenant_id, channel, provider, status, display_name, external_id,
+           webhook_secret, verify_token, config_json
+         ) VALUES (?, ?, 'WHATSAPP', 'WHATSAPP_CLOUD', 'connected', ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          createId('chn'),
+          tenantId,
+          displayName,
+          d.phone_number_id.trim(),
+          generateSecretToken('whsec'),
+          generateSecretToken('verify'),
+          JSON.stringify(nextCfg)
+        )
+        .run();
+    }
+
+    await recordAuditLog(c.env.DB, {
+      tenantId,
+      actorUserId: user.userId,
+      category: 'TENANT',
+      event: 'WHATSAPP_EMBEDDED_SIGNUP_CONNECTED',
+      message: `WhatsApp conectado vía Meta Embedded Signup (Phone ID: ${d.phone_number_id}, WABA: ${d.waba_id}, suscrito: ${subRes.ok ? 'sí' : 'no'}).`,
+    });
+
+    return c.json({
+      ok: true,
+      phone_number_id: d.phone_number_id.trim(),
+      waba_id: d.waba_id.trim(),
+      display_phone_number: nextCfg.display_phone_number || null,
+      verified_name: nextCfg.verified_name || displayName,
+      quality_rating: nextCfg.quality_rating || null,
+      subscribed: subRes.ok,
+      registered,
+    });
+  }
+);
 
 function buildUsageMetric(used: number, limit: number): {
   used: number;

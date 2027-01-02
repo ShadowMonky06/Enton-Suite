@@ -20,7 +20,8 @@
   },
   "vars": {
     "APP_ENV": "production",
-    "CORS_ORIGINS": "https://entonsuite.monniagency.com,https://monniagency.com"
+    "CORS_ORIGINS": "https://entonsuite.monniagency.com,https://monniagency.com",
+    "META_APP_ID": "1904107570614578"
   },
   "routes": [
     {
